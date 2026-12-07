@@ -1,0 +1,59 @@
+diff --git a/src/dawn/native/d3d/D3DError.h b/src/dawn/native/d3d/D3DError.h
+index 95d5b5963..9c02bf407 100644
+--- a/src/dawn/native/d3d/D3DError.h
++++ b/src/dawn/native/d3d/D3DError.h
+@@ -28,6 +28,9 @@
+ #ifndef SRC_DAWN_NATIVE_D3D_D3DERROR_H_
+ #define SRC_DAWN_NATIVE_D3D_D3DERROR_H_
+ 
++// winerror.h of mingw-w64 does not define HRESULT by itself.
++#include "src/utils/windows_with_undefs.h"
++
+ #include <winerror.h>
+ 
+ #include "src/dawn/native/Error.h"
+diff --git a/src/dawn/native/d3d/d3d_platform.h b/src/dawn/native/d3d/d3d_platform.h
+index 1d3aa3349..a817fd28b 100644
+--- a/src/dawn/native/d3d/d3d_platform.h
++++ b/src/dawn/native/d3d/d3d_platform.h
+@@ -44,6 +44,14 @@
+ #include <DXProgrammableCapture.h>
+ #include <dxgidebug.h>
+ 
++#if defined(__MINGW32__)
++// Values and operators of newer Windows SDKs that the headers of mingw-w64 (v15) do not have.
++#define D3D_FEATURE_LEVEL_1_0_GENERIC (static_cast<D3D_FEATURE_LEVEL>(0x100))
++#define D3D_SHADER_MODEL_6_8 (static_cast<D3D_SHADER_MODEL>(0x68))
++#define D3D_SHADER_MODEL_6_9 (static_cast<D3D_SHADER_MODEL>(0x69))
++DEFINE_ENUM_FLAG_OPERATORS(D3D11_FENCE_FLAG)
++#endif
++
+ #include <functional>
+ #include <utility>
+ 
+diff --git a/src/dawn/native/d3d12/SharedBufferMemoryD3D12.cpp b/src/dawn/native/d3d12/SharedBufferMemoryD3D12.cpp
+index 322c8971d..962caaf68 100644
+--- a/src/dawn/native/d3d12/SharedBufferMemoryD3D12.cpp
++++ b/src/dawn/native/d3d12/SharedBufferMemoryD3D12.cpp
+@@ -285,7 +285,8 @@ ResultOrUnknownError<Ref<SharedBufferMemory>> SharedBufferMemory::Create(
+     ComPtr<ID3D12Resource> d3d12Resource = descriptor->resource;
+ 
+     ComPtr<ID3D12Device> resourceDevice;
+-    d3d12Resource->GetDevice(__uuidof(resourceDevice), &resourceDevice);
++    // __uuidof of a ComPtr works with MSVC only (it looks through the template argument); name the interface.
++    d3d12Resource->GetDevice(__uuidof(ID3D12Device), &resourceDevice);
+     DAWN_INVALID_IF(resourceDevice.Get() != device->GetD3D12Device(),
+                     "The D3D12 device of the resource and the D3D12 device of %s must be same.",
+                     device);
+diff --git a/src/tint/utils/system/env_windows.cc b/src/tint/utils/system/env_windows.cc
+index a9ab97682..5da1a67f7 100644
+--- a/src/tint/utils/system/env_windows.cc
++++ b/src/tint/utils/system/env_windows.cc
+@@ -29,6 +29,7 @@
+ 
+ #include <stdlib.h>
+ 
++#include <cstdlib>
+ #include <string_view>
+ 
+ #include "src/tint/utils/system/env.h"

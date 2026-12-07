@@ -1,0 +1,49 @@
+// The resources of the shell (CMakeLists.txt): its manifest, its icon and its version, the same in CommandersOnline.exe of
+// the site and in the suite's CommandersOnline-test.exe (SHELL_TEST_HOOKS) but for the names.
+#include <windows.h>
+#include <winver.h>
+// COMMANDERS_VERSION_*, the commit of the build (cmake/commanders_version.cmake).
+#include "CommandersVersion.h"
+
+// The manifest of the shell (CommandersOnline.manifest).
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "CommandersOnline.manifest"
+
+// The icon of the site (resources/commanders, as the lobby's Lobby.Client has it), as IDI_APPLICATION (32512): webview
+// gives that icon of the exe to its window, and Explorer shows the exe's first icon.
+32512 ICON "../../../resources/commanders/CommandersOnline.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION COMMANDERS_VERSION_NUMBERS
+PRODUCTVERSION COMMANDERS_VERSION_NUMBERS
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+	BLOCK "StringFileInfo"
+	BEGIN
+		// English (United States), Unicode.
+		BLOCK "040904B0"
+		BEGIN
+			VALUE "CompanyName", "Commanders Online"
+#ifdef SHELL_TEST_HOOKS
+			VALUE "FileDescription", "Commanders Online (the build of the tests)"
+			VALUE "InternalName", "CommandersOnline-test"
+			VALUE "OriginalFilename", "CommandersOnline-test.exe"
+#else
+			VALUE "FileDescription", "Commanders Online"
+			VALUE "InternalName", "CommandersOnline"
+			VALUE "OriginalFilename", "CommandersOnline.exe"
+#endif
+			VALUE "FileVersion", COMMANDERS_VERSION_STRING
+			VALUE "LegalCopyright", "Commanders Online, under the GNU General Public License v3"
+			VALUE "ProductName", "Commanders Online"
+			VALUE "ProductVersion", COMMANDERS_PRODUCT_VERSION_STRING
+		END
+	END
+	BLOCK "VarFileInfo"
+	BEGIN
+		VALUE "Translation", 0x0409, 1200
+	END
+END

@@ -1,0 +1,49 @@
+// TheSuperHackers @build tedovichka 09/11/2026 The resources of the engine in the builds of Commanders Online with
+// llvm-mingw (RTS.RC is MSVC's): the icon of the site for the window of the game (IDI_ApplicationIcon of WinMain.cpp) and
+// the version, the commit of the build (CommandersVersion.h, cmake/commanders_version.cmake). The native client ships the
+// engine as CommandersEngine.exe, which these names say. No manifest yet: one would change how Windows scales the window
+// of the game (dpiAware), and with asInvoker its writes into protected folders would fail where Windows redirects them
+// today; that wants a check on Windows first.
+#include <windows.h>
+#include <winver.h>
+#include "resource.h"
+#include "CommandersVersion.h"
+
+IDI_ApplicationIcon ICON "../../../resources/commanders/CommandersOnline.ico"
+
+// TheSuperHackers @feature tedovichka 10/11/2026 IBM Plex, the fonts of the lobby's page, for what the game draws over a match
+// of the native client in the page's place (LobbyFrontend::pageFont): the text, its semibold, and the condensed bold of the
+// buttons. SIL Open Font License 1.1: its text is in each font and in fonts/LICENSE-IBM-Plex.txt.
+COMMANDERS_PLEX_REGULAR RCDATA "../../../resources/commanders/fonts/IBMPlexSans-Regular.ttf"
+COMMANDERS_PLEX_SEMIBOLD RCDATA "../../../resources/commanders/fonts/IBMPlexSans-SemiBold.ttf"
+COMMANDERS_PLEX_CONDENSED_BOLD RCDATA "../../../resources/commanders/fonts/IBMPlexSansCondensed-Bold.ttf"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION COMMANDERS_VERSION_NUMBERS
+PRODUCTVERSION COMMANDERS_VERSION_NUMBERS
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+	BLOCK "StringFileInfo"
+	BEGIN
+		// English (United States), Unicode.
+		BLOCK "040904B0"
+		BEGIN
+			VALUE "CompanyName", "Commanders Online"
+			VALUE "FileDescription", "Commanders Online game engine"
+			VALUE "FileVersion", COMMANDERS_VERSION_STRING
+			VALUE "InternalName", "CommandersEngine"
+			VALUE "LegalCopyright", "Copyright (C) Electronic Arts Inc. and the contributors; GNU General Public License v3"
+			VALUE "OriginalFilename", "CommandersEngine.exe"
+			VALUE "ProductName", "Commanders Online"
+			VALUE "ProductVersion", COMMANDERS_PRODUCT_VERSION_STRING
+		END
+	END
+	BLOCK "VarFileInfo"
+	BEGIN
+		VALUE "Translation", 0x0409, 1200
+	END
+END

@@ -1,0 +1,28 @@
+# A horde of Red Guards, then nationalism: the decals under the horde in both games.
+# The player of the test is China on Tournament Tundra, with 10000 to spend, alone:
+#   --frames 18000 (5 minutes at 60 frames a second) --options 'US=0;M=00maps/tournament tundra;MC=15E28524;MS=114428;SD=12345678;C=100;SR=0;SC=10000;O=N;S=HTester,0,8088,TT,0,3,0,0,1:X:...'
+# The report shows the decals that one game sets more often than the other (DECAL of the trace,
+# TerrainDecalType of Zero Hour: 1 horde, 2 nationalism, 3 vehicle horde, 6 fanaticism, 8 none).
+# The propaganda center needs a war factory, which needs a supply center, which needs power. A
+# build takes the nearest legal place to the one given.
+2s select ChinaVehicleDozer
+2.33s build ChinaPowerPlant 432 2230
+# A dozer that gets another order leaves its structure unfinished: each waits for the last one.
+30s select ChinaVehicleDozer
+30.33s build ChinaBarracks 432 2064
+56.67s select ChinaVehicleDozer
+57s build ChinaSupplyCenter 850 2350
+# Ten Red Guards wait at the door of the barracks, which is a horde.
+60s select ChinaBarracks
+61s button Command_ConstructChinaInfantryRedguard
+62s button Command_ConstructChinaInfantryRedguard
+63s button Command_ConstructChinaInfantryRedguard
+64s button Command_ConstructChinaInfantryRedguard
+65s button Command_ConstructChinaInfantryRedguard
+86.67s select ChinaVehicleDozer
+87s build ChinaWarFactory 820 2000
+116.67s select ChinaVehicleDozer
+117s build ChinaPropagandaCenter 600 1900
+# 45 seconds to build, 60 to research.
+180s select ChinaPropagandaCenter
+181s button Command_UpgradeChinaNationalism

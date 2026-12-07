@@ -1,0 +1,31 @@
+# China builds a war factory and a propaganda center, two Dragon Tanks and three Inferno Cannons. A
+# Dragon Tank puts up a wall of fire; the Inferno Cannons shoot at one place until their fires gather
+# into a firestorm; the player places beacons.
+# The player of the test is China on Tournament Tundra, with 20000 to spend, against an easy USA:
+#   --frames 16200 (4 and a half minutes at 60 frames a second) --options 'US=0;M=00maps/tournament tundra;MC=15E28524;MS=114428;SD=12345678;C=100;SR=0;SC=20000;O=N;S=HTester,0,8088,TT,0,3,0,0,1:CE,1,2,1,1:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:;'
+# The report compares the particle systems (the flames of the Dragon Tanks and the fire of the
+# firestorm), the lines of the streams and the events of the radar (the beacons).
+# A dozer that gets another order leaves its structure unfinished: each waits for the last one.
+2s select ChinaVehicleDozer
+2.33s build ChinaPowerPlant 432 2230
+20s beacon 750 1900
+40s select ChinaVehicleDozer
+40.33s build ChinaSupplyCenter 810 2350
+70s select ChinaVehicleDozer
+70.33s build ChinaWarFactory 820 2000
+100s select ChinaWarFactory
+101s button Command_ConstructChinaTankDragon
+102s button Command_ConstructChinaTankDragon
+100s select ChinaVehicleDozer
+100.33s build ChinaPropagandaCenter 600 1900
+130s select ChinaTankDragon
+131s weapon Command_ChinaDragonTankFireWall 1000 1850
+165s select ChinaWarFactory
+166s button Command_ConstructChinaVehicleInfernoCannon
+167s button Command_ConstructChinaVehicleInfernoCannon
+168s button Command_ConstructChinaVehicleInfernoCannon
+225s selectall ChinaVehicleInfernoCannon
+226s forcefire 1050 1750
+235s selectall ChinaTankDragon
+236s weapon Command_ChinaDragonTankFireWall 950 1750
+245s beacon 300 2000

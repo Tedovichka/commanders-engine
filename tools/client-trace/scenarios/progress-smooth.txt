@@ -1,0 +1,9 @@
+# How smoothly the clock of a factory and a structure that rises move: the construction of a barracks, then
+# the research of an upgrade and a ranger in its queue. The player of the test is the Laser general of the USA
+# on Tournament Tundra, with 10000 to spend. PROGRESS lines, every drawn frame, of both games.
+1s progress Lazr_AmericaBarracks
+2s select Lazr_AmericaVehicleDozer
+2.33s build Lazr_AmericaBarracks 432 2064
+50s select Lazr_AmericaBarracks
+51s button Command_UpgradeAmericaRangerCaptureBuilding
+52s button Lazr_Command_ConstructAmericaInfantryRanger

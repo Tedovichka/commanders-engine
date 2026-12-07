@@ -1,0 +1,347 @@
+/*
+**	Command & Conquer Generals Zero Hour(tm)
+**	Copyright 2026 TheSuperHackers
+**
+**	This program is free software: you can redistribute it and/or modify
+**	it under the terms of the GNU General Public License as published by
+**	the Free Software Foundation, either version 3 of the License, or
+**	(at your option) any later version.
+**
+**	This program is distributed in the hope that it will be useful,
+**	but WITHOUT ANY WARRANTY; without even the implied warranty of
+**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**	GNU General Public License for more details.
+**
+**	You should have received a copy of the GNU General Public License
+**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+// The waits of a match frame by frame: what the browser cases wait-early, wait-kick, wait-timeout, wait-four, wait-times
+// and two-pause checked in real matches of a minute or three, here in milliseconds.
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <string>
+#include <vector>
+
+#include "MatchWaits.h"
+
+using namespace NetAuthority;
+
+namespace
+{
+
+const uint32_t FPS = 30;
+
+// The short times of a test stand of the suite.
+WaitTimes standTimes()
+{
+	WaitTimes times;
+	times.framesPerSecond = FPS;
+	times.rejoinWindowSeconds = 20;
+	times.voteWaitSeconds = 10;
+	times.pauseSeconds = 10;
+	times.pauseRequestSeconds = 5;
+	return times;
+}
+
+class Recorder : public MatchWaitsHost
+{
+public:
+	virtual void log(const std::string& line) override { lines.push_back(line); }
+	virtual void selfDestruct(int slot) override { destroyed.push_back(slot); }
+
+	bool said(const std::string& part) const
+	{
+		return std::any_of(lines.begin(), lines.end(), [&part](const std::string& line) { return line.find(part) != std::string::npos; });
+	}
+
+	std::vector<std::string> lines;
+	std::vector<int> destroyed;
+};
+
+// A match of some players, all in the game and connected, run frame by frame.
+struct Match
+{
+	explicit Match(int players, const WaitTimes& times = standTimes())
+		: inGame(static_cast<size_t>(players), true)
+		, facts(static_cast<size_t>(players))
+		, waits(players, times, host)
+		, playerSlots(players)
+	{
+		for (MatchWaits::SlotFacts& fact : facts)
+			fact.connected = true;
+	}
+
+	void frames(uint32_t count)
+	{
+		for (uint32_t i = 0; i < count; ++i)
+			waits.update(facts, playerSlots, inGame);
+	}
+
+	void seconds(uint32_t count) { frames(count * FPS); }
+
+	/// The slot goes silent: the server counts it lost after its lostAfter, which these frames start from.
+	void silent(int slot) { facts[static_cast<size_t>(slot)].lost = true; }
+
+	/// The server timed the silent slot out: its connection ended.
+	void timedOut(int slot)
+	{
+		facts[static_cast<size_t>(slot)].connected = false;
+		facts[static_cast<size_t>(slot)].lost = false;
+		waits.onDisconnected(slot, false, false, inGame);
+	}
+
+	void back(int slot)
+	{
+		facts[static_cast<size_t>(slot)].connected = true;
+		facts[static_cast<size_t>(slot)].lost = false;
+	}
+
+	const MatchWaits::Waiting* waiting(int slot) const
+	{
+		for (const MatchWaits::Waiting& waited : waits.getWaiting())
+			if (waited.slot == slot)
+				return &waited;
+		return nullptr;
+	}
+
+	uint32_t secondsLeft(int slot) const
+	{
+		const MatchWaits::Waiting* waited = waiting(slot);
+		return waited != nullptr ? (waited->framesLeft + FPS - 1) / FPS : 0;
+	}
+
+	Recorder host;
+	std::vector<bool> inGame;
+	std::vector<MatchWaits::SlotFacts> facts;
+	MatchWaits waits;
+	int playerSlots;
+};
+
+} // namespace
+
+// wait-early, wait-times: the game waits for a silent player at once with the whole rejoin window, and through the
+// timeout of his connection; each vote to wait adds the vote's seconds; back, he plays on.
+TEST(NetAuthorityMatchWaits, TheGameWaitsWithTheRejoinWindowAndAVoteToWaitAddsItsSeconds)
+{
+	Match match(2);
+	match.frames(10);
+	EXPECT_TRUE(match.waits.getWaiting().empty());
+
+	match.silent(1);
+	match.frames(1);
+	const MatchWaits::Waiting* waited = match.waiting(1);
+	ASSERT_NE(waited, nullptr);
+	EXPECT_EQ(match.secondsLeft(1), 20u);
+	EXPECT_EQ(waited->votesNeeded, 1u);
+	EXPECT_EQ(waited->waitNeeded, 1u);
+	EXPECT_EQ(match.waits.getVoters(), std::set<int>({ 0 }));
+
+	// His connection times out after a while: the game goes on waiting, with the time it had left.
+	match.seconds(3);
+	match.timedOut(1);
+	EXPECT_TRUE(match.host.said("slot 1 lost the connection, the game waits up to 16 more seconds"));
+	match.frames(1);
+	EXPECT_EQ(match.secondsLeft(1), 17u);
+
+	// The host votes to wait: +10 s at once, the 1. time.
+	match.waits.onVote(0, MatchWaits::VOTE_WAIT, 1, match.inGame);
+	match.frames(1);
+	EXPECT_EQ(match.secondsLeft(1), 27u);
+	EXPECT_TRUE(match.host.said("the players vote to wait 10 more seconds for slot 1, the 1. time"));
+	// Again, as often as the players like.
+	match.waits.onVote(0, MatchWaits::VOTE_WAIT, 1, match.inGame);
+	match.frames(1);
+	EXPECT_EQ(match.secondsLeft(1), 37u);
+	EXPECT_TRUE(match.host.said("the 2. time"));
+
+	// He comes back: the game no longer waits, and he plays on.
+	match.back(1);
+	match.frames(1);
+	EXPECT_TRUE(match.host.said("slot 1 is back"));
+	EXPECT_TRUE(match.waits.getWaiting().empty());
+	EXPECT_TRUE(match.inGame[1]);
+	EXPECT_TRUE(match.host.destroyed.empty());
+	// He votes again from the next frame on.
+	match.frames(1);
+	EXPECT_EQ(match.waits.getVoters(), std::set<int>({ 0, 1 }));
+}
+
+// wait-timeout: nobody votes; the rejoin window runs out to the frame, "did not come back in time", and his base
+// blows up (the engine then gives the others VICTORY).
+TEST(NetAuthorityMatchWaits, ARejoinWindowThatRunsOutEndsThePlayer)
+{
+	Match match(2);
+	match.silent(1);
+	match.frames(1);
+	match.timedOut(1);
+	match.frames(20 * FPS - 2);
+	EXPECT_EQ(match.secondsLeft(1), 1u);
+	EXPECT_TRUE(match.inGame[1]);
+	match.frames(1);
+	EXPECT_EQ(match.waits.getPauseLeft(1), 0u);
+	match.frames(1);
+	EXPECT_TRUE(match.host.said("slot 1 did not come back in time"));
+	EXPECT_EQ(match.host.destroyed, std::vector<int>({ 1 }));
+	EXPECT_FALSE(match.inGame[1]);
+	EXPECT_TRUE(match.waits.getWaiting().empty());
+
+	// A connection that ends with no waiting time left is a departure at once.
+	Match spent(2);
+	spent.silent(1);
+	spent.seconds(21);
+	EXPECT_TRUE(spent.waits.getWaiting().empty());
+	spent.timedOut(1);
+	EXPECT_TRUE(spent.host.said("slot 1 left the game"));
+	EXPECT_EQ(spent.host.destroyed, std::vector<int>({ 1 }));
+}
+
+// wait-kick: one who stays alone votes the lost one out, 1 of 1.
+TEST(NetAuthorityMatchWaits, OneAloneKicksTheLostOne)
+{
+	Match match(2);
+	match.silent(1);
+	match.frames(1);
+	match.waits.onVote(0, MatchWaits::VOTE_KICK, 1, match.inGame);
+	match.frames(1);
+	EXPECT_TRUE(match.host.said("slot 1 was voted out by 1 of 1 players"));
+	EXPECT_EQ(match.host.destroyed, std::vector<int>({ 1 }));
+	EXPECT_FALSE(match.inGame[1]);
+	EXPECT_TRUE(match.waits.getWaiting().empty());
+}
+
+// wait-four: of four, one lost; three vote. The first wait takes a majority (2 of 3), a wait after it all three, a kick
+// a majority. The lost one's own votes, and a vote about one the game does not wait for, count for nothing.
+TEST(NetAuthorityMatchWaits, OfFourTheMajoritiesOfWaitAndKick)
+{
+	Match match(4);
+	match.silent(3);
+	match.frames(1);
+	ASSERT_NE(match.waiting(3), nullptr);
+	EXPECT_EQ(match.waits.getVoters(), std::set<int>({ 0, 1, 2 }));
+	EXPECT_EQ(match.waiting(3)->votesNeeded, 2u);
+	EXPECT_EQ(match.waiting(3)->waitNeeded, 2u);
+
+	// The lost one votes for himself, and to kick another: neither counts.
+	match.waits.onVote(3, MatchWaits::VOTE_WAIT, 3, match.inGame);
+	match.waits.onVote(3, MatchWaits::VOTE_KICK, 0, match.inGame);
+	match.frames(1);
+	EXPECT_TRUE(match.waiting(3)->waitVoters.empty());
+
+	// The first wait: 1 of 3 is not enough, 2 of 3 are.
+	const uint32_t before = match.secondsLeft(3);
+	match.waits.onVote(0, MatchWaits::VOTE_WAIT, 3, match.inGame);
+	match.frames(1);
+	EXPECT_EQ(match.waiting(3)->waitVoters, std::set<int>({ 0 }));
+	EXPECT_LE(match.secondsLeft(3), before);
+	match.waits.onVote(1, MatchWaits::VOTE_WAIT, 3, match.inGame);
+	match.frames(1);
+	EXPECT_EQ(match.secondsLeft(3), before + 10);
+	EXPECT_TRUE(match.host.said("the 1. time"));
+
+	// The second wait takes all three.
+	match.frames(1);
+	EXPECT_EQ(match.waiting(3)->waitNeeded, 3u);
+	match.waits.onVote(0, MatchWaits::VOTE_WAIT, 3, match.inGame);
+	match.waits.onVote(1, MatchWaits::VOTE_WAIT, 3, match.inGame);
+	match.frames(1);
+	EXPECT_EQ(match.waiting(3)->waitVoters.size(), 2u);
+	EXPECT_FALSE(match.host.said("the 2. time"));
+	match.waits.onVote(2, MatchWaits::VOTE_WAIT, 3, match.inGame);
+	match.frames(1);
+	EXPECT_TRUE(match.host.said("the 2. time"));
+
+	// A kick: 1 of 3 is not enough, 2 of 3 are; the three play on.
+	match.waits.onVote(0, MatchWaits::VOTE_KICK, 3, match.inGame);
+	match.frames(1);
+	EXPECT_TRUE(match.inGame[3]);
+	match.waits.onVote(2, MatchWaits::VOTE_KICK, 3, match.inGame);
+	match.frames(1);
+	EXPECT_TRUE(match.host.said("slot 3 was voted out by 2 of 3 players"));
+	EXPECT_FALSE(match.inGame[3]);
+	EXPECT_TRUE(match.waits.getWaiting().empty());
+	EXPECT_EQ(match.host.destroyed, std::vector<int>({ 3 }));
+}
+
+// two-pause, wait-four: a pause takes two thirds of the players (3 of 4), lasts pauseSeconds unless all of them want
+// to go on before, and one asked for and not agreed to in time goes away.
+TEST(NetAuthorityMatchWaits, APauseTakesTwoThirdsLastsItsTimeAndEndsWhenAllWantToGoOn)
+{
+	Match match(4);
+	match.waits.onVote(0, MatchWaits::VOTE_PAUSE, -1, match.inGame);
+	match.frames(1);
+	EXPECT_TRUE(match.host.said("slot 0 asks for a pause"));
+	EXPECT_EQ(match.waits.getPauseRequestSlot(), 0);
+	EXPECT_EQ(match.waits.getPauseNeeded(), 3u);
+	match.waits.onVote(1, MatchWaits::VOTE_PAUSE, -1, match.inGame);
+	match.frames(1);
+	EXPECT_EQ(match.waits.getAgreedPauseFramesLeft(), 0u);
+	EXPECT_EQ(match.waits.getPauseApprovals(), std::set<int>({ 0, 1 }));
+	match.waits.onVote(2, MatchWaits::VOTE_PAUSE, -1, match.inGame);
+	match.frames(1);
+	EXPECT_TRUE(match.host.said("3 of 4 players agree to the pause that slot 0 asked for"));
+	EXPECT_EQ(match.waits.getPausedBySlot(), 0);
+	EXPECT_EQ(match.waits.getPauseRequestSlot(), -1);
+
+	// Three want to go on: not enough; the fourth: it ends at once.
+	for (int voter = 0; voter < 3; ++voter)
+		match.waits.onVote(voter, MatchWaits::VOTE_RESUME, -1, match.inGame);
+	match.frames(1);
+	EXPECT_GT(match.waits.getAgreedPauseFramesLeft(), 0u);
+	match.waits.onVote(3, MatchWaits::VOTE_RESUME, -1, match.inGame);
+	match.frames(1);
+	EXPECT_TRUE(match.host.said("every player wants to go on"));
+	EXPECT_EQ(match.waits.getAgreedPauseFramesLeft(), 0u);
+	EXPECT_EQ(match.waits.getPausedBySlot(), -1);
+
+	// Agreed again, nobody wants to go on: it lasts its 10 s to the frame.
+	for (int voter = 0; voter < 3; ++voter)
+		match.waits.onVote(voter, MatchWaits::VOTE_PAUSE, -1, match.inGame);
+	match.frames(1);
+	ASSERT_EQ(match.waits.getAgreedPauseFramesLeft(), 10 * FPS - 1);
+	match.frames(10 * FPS - 2);
+	EXPECT_EQ(match.waits.getAgreedPauseFramesLeft(), 1u);
+	match.frames(1);
+	EXPECT_EQ(match.waits.getAgreedPauseFramesLeft(), 0u);
+
+	// Asked for and agreed to by too few: gone after the 5 s to agree.
+	match.waits.onVote(2, MatchWaits::VOTE_PAUSE, -1, match.inGame);
+	match.frames(5 * FPS - 1);
+	EXPECT_EQ(match.waits.getPauseRequestSlot(), 2);
+	match.frames(1);
+	EXPECT_TRUE(match.host.said("too few players agreed to the pause that slot 2 asked for"));
+	EXPECT_EQ(match.waits.getPauseRequestSlot(), -1);
+}
+
+// two-pause: of two, both are two thirds; one alone is not.
+TEST(NetAuthorityMatchWaits, OfTwoAPauseTakesBoth)
+{
+	Match match(2);
+	match.waits.onVote(0, MatchWaits::VOTE_PAUSE, -1, match.inGame);
+	match.frames(1);
+	EXPECT_EQ(match.waits.getPauseNeeded(), 2u);
+	EXPECT_EQ(match.waits.getAgreedPauseFramesLeft(), 0u);
+	match.waits.onVote(1, MatchWaits::VOTE_PAUSE, -1, match.inGame);
+	match.frames(1);
+	EXPECT_TRUE(match.host.said("2 of 2 players agree to the pause that slot 0 asked for"));
+	EXPECT_GT(match.waits.getAgreedPauseFramesLeft(), 0u);
+}
+
+// Leaving on purpose, and giving the match up in the lobby, are surrenders, never waited for.
+TEST(NetAuthorityMatchWaits, LeavingOnPurposeIsASurrender)
+{
+	Match match(3);
+	match.facts[1].connected = false;
+	match.waits.onDisconnected(1, true, false, match.inGame);
+	EXPECT_TRUE(match.host.said("slot 1 left the game"));
+	match.waits.onGaveUp(2, match.inGame);
+	EXPECT_TRUE(match.host.said("slot 2 gave the match up in the lobby"));
+	match.frames(1);
+	EXPECT_EQ(match.host.destroyed, std::vector<int>({ 1, 2 }));
+	EXPECT_FALSE(match.inGame[1]);
+	EXPECT_FALSE(match.inGame[2]);
+	EXPECT_TRUE(match.waits.getWaiting().empty());
+	EXPECT_EQ(match.waits.getVoters(), std::set<int>({ 0 }));
+}

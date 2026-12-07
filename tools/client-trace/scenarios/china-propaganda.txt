@@ -1,0 +1,32 @@
+# China builds a propaganda center and a speaker tower, and gathers Red Guards and Dragon Tanks next
+# to the tower, which makes them enthusiastic, and subliminal after the upgrade of the center: the
+# cross of the tower over them, which the normal game shows even at full health.
+# The player of the test is China on Tournament Tundra, with 20000 to spend, against an easy USA:
+#   --frames 16200 (4 and a half minutes at 60 frames a second) --options 'US=0;M=00maps/tournament tundra;MC=15E28524;MS=114428;SD=12345678;C=100;SR=0;SC=20000;O=N;S=HTester,0,8088,TT,0,3,0,0,1:CE,1,2,1,1:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:;'
+# The report compares the icons over the objects: E enthusiastic, S subliminal, H healing.
+# A dozer that gets another order leaves its structure unfinished: each waits for the last one.
+2s select ChinaVehicleDozer
+2.33s build ChinaPowerPlant 432 2230
+40s select ChinaVehicleDozer
+40.33s build ChinaSupplyCenter 810 2350
+70s select ChinaVehicleDozer
+70.33s build ChinaWarFactory 820 2000
+100s select ChinaWarFactory
+101s button Command_ConstructChinaTankDragon
+102s button Command_ConstructChinaTankDragon
+100s select ChinaVehicleDozer
+100.33s build ChinaBarracks 432 2064
+120s select ChinaBarracks
+121s button Command_ConstructChinaInfantryRedguard
+122s button Command_ConstructChinaInfantryRedguard
+123s button Command_ConstructChinaInfantryRedguard
+125s select ChinaVehicleDozer
+125.33s build ChinaPropagandaCenter 600 1900
+180s select ChinaVehicleDozer
+180.33s build ChinaSpeakerTower 650 2150
+205s selectall ChinaInfantryRedguard
+205.33s click 620 2100
+207s selectall ChinaTankDragon
+207.33s click 700 2100
+215s select ChinaPropagandaCenter
+216s button Command_UpgradeChinaSubliminalMessaging

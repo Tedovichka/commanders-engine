@@ -1,0 +1,30 @@
+# China holds its base with Gattling Cannons, Red Guards and Gattling Tanks, next to a computer ally
+# of the Stealth General, against the Tank General and the USA: shots of turrets that turn and
+# pitch, at the ground and at the air, and the shots of stealthed allies, which the player sees.
+# The player of the test is China on Tournament Tundra, with 10000 to spend:
+#   --frames 36000 (10 minutes at 60 frames a second) --options 'US=0;M=00maps/tournament tundra;MC=15E28524;MS=114428;SD=12345678;C=100;SR=0;SC=10000;O=N;S=HTester,0,8088,TT,0,3,0,0,1:CH,1,13,1,0:CH,2,8,2,1:CH,3,2,3,2:X:...'
+# The report compares where the effects of the shots play and where they point, and the angles of
+# the turrets. A build takes the nearest legal place to the one given.
+2s select ChinaVehicleDozer
+2.33s build ChinaPowerPlant 432 2230
+# A dozer that gets another order leaves its structure unfinished: each waits for the last one.
+30s select ChinaVehicleDozer
+30.33s build ChinaBarracks 432 2064
+56.67s select ChinaVehicleDozer
+57s build ChinaGattlingCannon 650 2150
+60s select ChinaBarracks
+61s button Command_ConstructChinaInfantryRedguard
+62s button Command_ConstructChinaInfantryRedguard
+63s button Command_ConstructChinaInfantryRedguard
+80s select ChinaVehicleDozer
+80.33s build ChinaGattlingCannon 650 1950
+105s select ChinaVehicleDozer
+105.33s build ChinaSupplyCenter 850 2350
+135s select ChinaVehicleDozer
+135.33s build ChinaWarFactory 820 2000
+170s select ChinaVehicleDozer
+170.33s build ChinaGattlingCannon 900 1800
+180s select ChinaWarFactory
+181s button Command_ConstructChinaTankGattling
+182s button Command_ConstructChinaTankGattling
+183s button Command_ConstructChinaTankGattling

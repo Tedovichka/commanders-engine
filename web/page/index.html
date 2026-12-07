@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Commanders Online</title>
+<script>
+// ?embed=1: the page inside the frame of the lobby, with the picker of the folder and the game only.
+if (new URLSearchParams(location.search).get('embed'))
+	document.documentElement.classList.add('embed');
+</script>
+<style>
+:root {
+	--bg: #101214;
+	--panel: #1b1f23;
+	--text: #e6e6e6;
+	--muted: #9aa4ad;
+	--accent: #d9a441;
+	--error: #ff7b72;
+	color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
+body { display: flex; flex-direction: column; }
+header { padding: 12px 16px; display: flex; gap: 16px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid #2a3036; }
+header h1 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: .02em; }
+header .status { color: var(--muted); }
+main { flex: 1; display: flex; min-height: 0; }
+#start { margin: auto; max-width: 560px; padding: 24px 16px; }
+#start p { color: var(--muted); }
+button { background: var(--accent); color: #111; border: 0; border-radius: 6px; padding: 10px 18px; font-size: 15px; font-weight: 600; cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+#screen { flex: 1; display: none; align-items: center; justify-content: center; background: #000; min-width: 0; min-height: 0; overflow: hidden; }
+#screen canvas { display: block; image-rendering: auto; cursor: none; outline: none; }
+/* The fingers on the game are the game's (main.js): the browser neither scrolls, zooms nor selects there, nor offers to
+   save the picture. In the frame of the lobby the whole page is the game. */
+#screen { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.embed, .embed body { touch-action: none; overscroll-behavior: none; -webkit-user-select: none; user-select: none;
+	-webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+/* The keys of the fingers over a match (main.js): teams at the left, keys held at the right, the rest at the top, in the
+   field above the control bar of the game, which takes the lowest 30 % of the screen. */
+#screen { position: relative; }
+#touchKeys { position: absolute; inset: 0; pointer-events: none; }
+#touchKeys .touch-column { position: absolute; top: 41%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 6px; }
+#touchKeys .touch-column.left { left: max(8px, env(safe-area-inset-left)); }
+#touchKeys .touch-column.right { right: max(8px, env(safe-area-inset-right)); }
+#touchKeys .touch-row { position: absolute; top: max(8px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); display: flex; gap: 6px; }
+#touchKeys [role=button] { pointer-events: auto; width: 40px; height: 40px; border-radius: 50%; border: 1px solid rgba(217, 164, 65, .6);
+	background: rgba(16, 18, 20, .62); color: var(--text); font: 600 16px/1 system-ui, sans-serif; display: flex; align-items: center;
+	justify-content: center; touch-action: none; -webkit-user-select: none; user-select: none; }
+#touchKeys [role=button].pressed { background: rgba(217, 164, 65, .35); }
+#touchKeys [role=button].on, #touchKeys [role=button].done { background: var(--accent); color: #111; }
+#touchKeys [role=button].help { color: var(--accent); }
+#touchKeys [role=button].help.on { color: #111; }
+/* The help of the keys of the fingers (main.js, createTouchHelp): the match dimmed under the keys, the name of each key
+   next to it, and the gestures in the middle; smaller words on a low screen, a phone held sideways. */
+#touchHelp { position: absolute; inset: 0; background: rgba(6, 7, 8, .8); color: var(--text); font: 13px/1.3 system-ui, sans-serif;
+	touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+#touchHelp > * { position: absolute; }
+#touchHelp .label b { display: block; font-size: 14px; font-weight: 600; }
+#touchHelp .label span { display: block; color: var(--muted); font-size: 12.5px; }
+#touchHelp .label.held, #touchHelp .label.top { white-space: nowrap; }
+#touchHelp .label.held { text-align: right; }
+#touchHelp .label.top { text-align: center; }
+#touchHelp .label.note { width: 200px; text-align: right; color: var(--muted); font-size: 12px; }
+#touchHelp kbd { display: inline-block; margin-inline-start: 4px; padding: 2px 5px; border: 1px solid #3a424b; border-radius: 4px;
+	color: var(--muted); font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace; vertical-align: 2px; }
+#touchHelp .label.top kbd { margin: 3px 0 0; }
+#touchHelp .bracket { width: 8px; border: 1.5px solid rgba(217, 164, 65, .7); border-left: 0; border-radius: 0 6px 6px 0; }
+#touchHelp .tick { height: 1.5px; background: rgba(217, 164, 65, .7); }
+#touchHelp .stem { width: 1.5px; background: rgba(217, 164, 65, .6); }
+#touchHelp .card { padding: 10px 14px 12px; overflow: auto; touch-action: pan-y; background: rgba(27, 31, 35, .94);
+	border: 1px solid #3a424b; border-radius: 12px; }
+#touchHelp h3 { margin: 4px 0 6px; color: var(--accent); font-size: 12px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; }
+#touchHelp .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 16px; }
+#touchHelp .card.one .grid { grid-template-columns: 1fr; }
+#touchHelp .gesture { display: flex; gap: 10px; align-items: center; min-width: 0; }
+#touchHelp .gesture b { display: block; font-size: 13.5px; font-weight: 600; line-height: 1.25; }
+#touchHelp .gesture div > span { display: block; color: var(--muted); font-size: 12px; line-height: 1.25; }
+#touchHelp .picture { flex: none; width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; color: #cfd6dc;
+	background: #14171a; border: 1px solid #3a424b; border-radius: 10px; }
+#touchHelp .hint { bottom: max(10px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); color: var(--muted);
+	font-size: 12.5px; white-space: nowrap; }
+#touchHelp.short .label b { font-size: 12.5px; }
+#touchHelp.short .label span { font-size: 11.5px; }
+#touchHelp.short .label.teams { width: 150px; }
+#touchHelp.short .label.note { font-size: 11px; }
+#touchHelp.short .card { padding: 6px 10px 8px; }
+#touchHelp.short h3 { margin: 2px 0 4px; font-size: 11px; }
+#touchHelp.short .grid { gap: 4px 12px; }
+#touchHelp.short .gesture { gap: 8px; }
+#touchHelp.short .picture { width: 28px; height: 28px; }
+#touchHelp.short .picture svg { width: 18px; height: 18px; }
+#touchHelp.short .gesture b { font-size: 12px; }
+#touchHelp.short .gesture div > span { font-size: 11px; }
+#touchHelp.short .hint { bottom: max(6px, env(safe-area-inset-bottom)); font-size: 11px; }
+#touchHelp.compact .label.held { width: max-content; max-width: 110px; white-space: normal; }
+#touchHelp.compact .label.held span { display: none; }
+#log { width: 380px; max-width: 40vw; overflow: auto; margin: 0; padding: 8px 10px; background: var(--panel); font: 12px/1.35 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; }
+#log .error { color: var(--error); }
+#devPanel { position: relative; }
+#devPanel summary { cursor: pointer; color: var(--muted); }
+#devPanel .devBody { position: absolute; z-index: 10; top: 28px; left: 0; width: min(440px, calc(100vw - 32px)); padding: 12px; background: var(--panel); border: 1px solid #2a3036; border-radius: 6px; }
+#devPanel label { display: block; margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+#devPanel input[type=url], #devPanel input[type=text], #devPanel textarea { display: block; width: 100%; margin-top: 4px; background: var(--bg); color: var(--text); border: 1px solid #2a3036; border-radius: 4px; padding: 6px; font: 12px/1.35 ui-monospace, monospace; }
+#devPanel p { margin: 0 0 8px; }
+#devPanel button { padding: 6px 12px; font-size: 13px; }
+.hidden { display: none !important; }
+.embed header, .embed #log, .embed #devPanel { display: none !important; }
+/* In the frame the lobby picks the folder of the game (commanders.useFolder): the page shows the game only. */
+.embed #start { display: none !important; }
+.embed #screen { background: var(--bg); }
+@media (max-width: 700px) {
+	main { flex-direction: column; }
+	#log { width: auto; max-width: none; height: 30vh; }
+}
+</style>
+</head>
+<body>
+<header>
+	<h1>Commanders Online</h1>
+	<span class="status" id="status">The game in the browser, an experiment</span>
+	<button id="toggleLog" type="button" class="hidden">Log</button>
+	<details id="devPanel" class="hidden">
+		<summary>Match (for tests)</summary>
+		<div class="devBody">
+			<label>Lobby <input id="devLobby" type="url"></label>
+			<label>Ticket of the lobby (JSON) <textarea id="devTicket" rows="6" spellcheck="false"></textarea></label>
+			<label>Client config, if any <textarea id="devConfig" rows="3" spellcheck="false"></textarea></label>
+			<p><button id="devStart" type="button">Start the match</button> <button id="devLeave" type="button">Leave</button> <button id="devSurrender" type="button">Surrender</button></p>
+			<label>Patch: the address of its index.json <input id="devMod" type="text"></label>
+			<p><button id="devModApply" type="button">Restart with the patch</button></p>
+			<label>Maps: a folder <input id="devMaps" type="file" webkitdirectory multiple></label>
+			<p><button id="devListMaps" type="button">List the maps</button> <button id="devPause" type="button">Pause</button> <button id="devResume" type="button">Resume</button></p>
+			<p id="devState" class="status"></p>
+		</div>
+	</details>
+</header>
+<main>
+	<section id="start">
+		<p>Choose the folder where the game is installed. The game runs in this tab from your files; nothing is uploaded.</p>
+		<p><button id="pick" type="button">Choose the folder</button></p>
+		<input id="pickInput" type="file" webkitdirectory multiple class="hidden">
+		<p id="startError" class="hidden" style="color: var(--error)"></p>
+	</section>
+	<div id="screen"><canvas id="canvas" width="800" height="600" tabindex="0"></canvas></div>
+	<pre id="log" class="hidden"></pre>
+</main>
+<script type="module" src="main.js"></script>
+</body>
+</html>

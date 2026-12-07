@@ -1,0 +1,14 @@
+# The upgrade of capturing buildings at the barracks, then the ability of a ranger.
+# The player of the test is the Laser general of the USA on Tournament Tundra, with 10000 to spend.
+# Seconds of the game. The report shows the ACTION lines of the client of the server and the
+# message of the finished upgrade in both games.
+2s select Lazr_AmericaVehicleDozer
+2.33s build Lazr_AmericaBarracks 432 2064
+# The barracks is up after about 30 seconds.
+50s select Lazr_AmericaBarracks
+51s button Command_UpgradeAmericaRangerCaptureBuilding
+52s button Lazr_Command_ConstructAmericaInfantryRanger
+# The research takes 30 seconds and the ranger comes after it, at about 91 seconds; it then has the
+# button of the ability, which recharges for 15 seconds from then on, as for every new ranger.
+110s select Lazr_AmericaInfantryRanger
+111s button Command_AmericaRangerCaptureBuilding

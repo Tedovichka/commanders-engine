@@ -1,0 +1,15 @@
+# The Air Force General calls a Spectre Gunship over its base and steers it with clicks at the ground:
+# the logic selects the gunship for its player as it comes, and a click of the player with the gunship
+# selected moves its orbit (MSG_DO_SPECIAL_POWER_OVERRIDE_DESTINATION).
+# The science of the gunship needs the third rank: the mod of the tests lets the player buy it at the
+# first (make-test-mod.py, which writes TestSciences.big; give its folder on the PC to --mod).
+# The player of the test is the Air Force General on Tournament Tundra, against China:
+#   --frames 4800 (80 seconds at 60 frames a second) --options 'US=0;M=00maps/tournament tundra;MC=15E28524;MS=114428;SD=12345678;C=100;SR=0;SC=10000;O=N;S=HTester,0,8088,TT,0,7,0,0,1:CH,1,3,1,1:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:;'
+# The report compares the selections on the screen and what the clicks at the ground gave.
+2s science SCIENCE_SpectreGunship1
+3s select AirF_AmericaCommandCenter
+4s button AirF_Command_SpectreGunship
+4.33s click 750 2000
+# The gunship comes from the edge of the map, then circles the target.
+25s click 450 2300
+40s click 800 2300

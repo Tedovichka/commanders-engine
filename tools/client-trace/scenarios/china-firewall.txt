@@ -1,0 +1,26 @@
+# A Dragon Tank puts up a wall of fire twice, at two points, then drives away. Its turret sweeps 60
+# degrees to each side while it fires, the flames fly out along the turret and burn where their fuel
+# ends: FireWallSegment objects in a line across, each a fire that creeps on for four seconds.
+# The player of the test is China on Tournament Tundra, with 20000 to spend, against an easy USA:
+#   --frames 10500 (2 minutes and 55 seconds at 60 frames a second) --options 'US=0;M=00maps/tournament tundra;MC=15E28524;MS=114428;SD=12345678;C=100;SR=0;SC=20000;O=N;S=HTester,0,8088,TT,0,3,0,0,1:CE,1,2,1,1:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:X:;'
+# The trace writes the tank every frame (WATCH: body, tilt, suspension, turret, points of the stream)
+# and every frame the count and the reach of the segments of the wall and of the flames (WATCHN); the
+# report compares them frame by frame.
+# A dozer that gets another order leaves its structure unfinished: each waits for the last one.
+2s select ChinaVehicleDozer
+2.33s build ChinaPowerPlant 432 2230
+40s select ChinaVehicleDozer
+40.33s build ChinaSupplyCenter 810 2350
+70s select ChinaVehicleDozer
+70.33s build ChinaWarFactory 820 2000
+100s select ChinaWarFactory
+101s button Command_ConstructChinaTankDragon
+115s watch ChinaTankDragon
+115s watchcount FireWallSegment
+115s watchcount DragonTankFlameProjectile
+120s select ChinaTankDragon
+121s weapon Command_ChinaDragonTankFireWall 1000 1850
+140s select ChinaTankDragon
+141s weapon Command_ChinaDragonTankFireWall 900 1700
+160s select ChinaTankDragon
+161s click 820 1900
