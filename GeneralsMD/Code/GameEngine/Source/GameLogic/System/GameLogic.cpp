@@ -1926,10 +1926,16 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 				DEBUG_LOG(("Clearing shroud for observer in slot %d with player index %d", i, player->getPlayerIndex()));
 				ThePartitionManager->revealMapForPlayerPermanently( player->getPlayerIndex() );
 			}
+			else if (TheGameInfo->getVision() == GameInfo::VISION_ALL)
+			{
+				// TheSuperHackers @feature tedovichka 10/12/2026 A room of the lobby that shows everything: no shroud and no
+				// fog of war, as an observer has it. The game server sends each player all that it sees then.
+				ThePartitionManager->revealMapForPlayerPermanently( player->getPlayerIndex() );
+			}
 			else
 			{
-				// remove shroud for the player in MP games
-				if (!TheMultiplayerSettings->isShroudInMultiplayer())
+				// remove shroud for the player in MP games, and in a room of the lobby with the map explored
+				if (!TheMultiplayerSettings->isShroudInMultiplayer() || TheGameInfo->getVision() == GameInfo::VISION_EXPLORED)
 					ThePartitionManager->revealMapForPlayer( player->getPlayerIndex() );
 			}
 		}

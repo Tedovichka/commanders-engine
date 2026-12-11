@@ -39,6 +39,9 @@
 #include "GameClient/GameWindow.h"
 #include "GameClient/InGameUI.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/Module/ContainModule.h"
+#include "Common/TedovichkaPatch.h"
+#include "Common/ClientTrace.h"
 
 
 
@@ -200,6 +203,76 @@ void ControlBar::addCommonCommands( Drawable *draw, Bool firstDrawable )
 }
 
 //-------------------------------------------------------------------------------------------------
+/** Whether the selection has infantry of the local player and a vehicle of its own that the
+	* infantry can board, for the button that boards them evenly (GUI_COMMAND_BOARD_EVENLY). */
+//-------------------------------------------------------------------------------------------------
+static Bool canBoardEvenly( const DrawableList *selected )
+{
+	std::vector<Object *> soldiers;
+	std::vector<ContainModuleInterface *> vehicles;
+	for( DrawableListCIt it = selected->begin(); it != selected->end(); ++it )
+	{
+		Object *obj = (*it)->getObject();
+		if( obj == nullptr || !obj->isLocallyControlled() || obj->isEffectivelyDead() )
+			continue;
+		if( obj->isKindOf( KINDOF_INFANTRY ) )
+		{
+			if( obj->getContainedBy() == nullptr )
+				soldiers.push_back( obj );
+			continue;
+		}
+		ContainModuleInterface *contain = obj->isKindOf( KINDOF_STRUCTURE ) ? nullptr : obj->getContain();
+		if( contain != nullptr && !contain->isGarrisonable() && !contain->isTunnelContain() && !contain->isHealContain() && contain->getContainMax() > 0 )
+			vehicles.push_back( contain );
+	}
+	for( size_t v = 0; v < vehicles.size(); ++v )
+	{
+		for( size_t s = 0; s < soldiers.size(); ++s )
+		{
+			if( vehicles[ v ]->isValidContainerFor( soldiers[ s ], FALSE ) )
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The soldiers of the local player in the selection that can enter something. */
+//-------------------------------------------------------------------------------------------------
+static Int countSoldiers( const DrawableList *selected )
+{
+	Int count = 0;
+	for( DrawableListCIt it = selected->begin(); it != selected->end(); ++it )
+	{
+		Object *obj = (*it)->getObject();
+		if( obj != nullptr && obj->isLocallyControlled() && !obj->isEffectivelyDead() && obj->isKindOf( KINDOF_INFANTRY )
+				&& obj->getContainedBy() == nullptr )
+			++count;
+	}
+	return count;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** A command of the Tedovichka Patch for the selection: in the last free slot of the 14 of the bar,
+	* else in a slot after them that the bar of the game has. */
+//-------------------------------------------------------------------------------------------------
+void ControlBar::addPatchCommand( const CommandButton *command )
+{
+	const Int barSlots = 14;
+	for( Int n = 0; n < MAX_COMMANDS_PER_SET; ++n )
+	{
+		const Int i = n < barSlots ? barSlots - 1 - n : n;
+		if( m_commandWindows[ i ] == nullptr || m_commonCommands[ i ] != nullptr )
+			continue;
+		m_commonCommands[ i ] = command;
+		m_commandWindows[ i ]->winHide( FALSE );
+		m_commandWindows[ i ]->winEnable( TRUE );
+		setControlCommand( m_commandWindows[ i ], command );
+		return;
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
 /** Populate the visible command bar with commands that are common to all the objects
 	* that are selected in the UI */
 //-------------------------------------------------------------------------------------------------
@@ -282,6 +355,24 @@ void ControlBar::populateMultiSelect()
 
 		}
 
+	}
+
+	// The button that boards the selected infantry into the selected vehicles evenly, of a game whose
+	// command buttons have it (Command_BoardEvenly), when the selection can board: in the last free slot of
+	// the 14 of the bar, else in a slot after them that the bar of the game has.
+	if( IsTedovichkaPatch() )
+	{
+		const CommandButton *board = findCommandButton( "Command_BoardEvenly" );
+		if( board != nullptr && board->getCommandType() == GUI_COMMAND_BOARD_EVENLY && canBoardEvenly( selectedDrawables ) )
+			addPatchCommand( board );
+		// And the button that garrisons the buildings around a point evenly, for two soldiers or more.
+		const CommandButton *garrison = findCommandButton( "Command_GarrisonEvenly" );
+		const Int soldiers = countSoldiers( selectedDrawables );
+		if( garrison != nullptr && garrison->getCommandType() == GUI_COMMAND_GARRISON_EVENLY && soldiers >= 2 )
+			addPatchCommand( garrison );
+		ClientTrace::line( "PATCHBAR selected=%d soldiers=%d board=%d garrison=%d type=%d",
+			(Int)selectedDrawables->size(), soldiers, board != nullptr ? 1 : 0, garrison != nullptr ? 1 : 0,
+			garrison != nullptr ? (Int)garrison->getCommandType() : -1 );
 	}
 
 	// set the portrait image

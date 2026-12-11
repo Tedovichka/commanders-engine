@@ -28,6 +28,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -62,6 +63,7 @@
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
+#include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/ProjectileStreamUpdate.h"
 #include "GameLogic/Object.h"
@@ -108,6 +110,10 @@ size_t s_nextAction = 0;
 /// every frame how many there are and how far they reach (watchcount).
 std::vector<std::string> s_watched;
 std::vector<std::string> s_counted;
+/// The templates of transports whose passengers the trace writes when their count changes (passengers), and the counts
+/// it wrote last, by object.
+std::vector<std::string> s_passengers;
+std::map<UnsignedInt, UnsignedInt> s_passengerCounts;
 /// The templates whose construction and production the trace writes every drawn frame (progress), with the count
 /// of drawn frames and the time since the trace started: how smoothly the clock of a factory and a structure that
 /// rises move on the screen.
@@ -423,13 +429,14 @@ void selectObject(const std::string& name)
 void pressButton(const std::string& name)
 {
 	const CommandButton* button = TheControlBar->findCommandButton(AsciiString(name.c_str()));
+	// The visible button of the command: a hidden one keeps the command it had for a selection before.
 	GameWindow* window = nullptr;
-	for (Int i = 0; button != nullptr && i < MAX_COMMANDS_PER_SET && window == nullptr; ++i)
+	for (Int i = 0; button != nullptr && i < MAX_COMMANDS_PER_SET && (window == nullptr || window->winIsHidden()); ++i)
 	{
 		AsciiString windowName;
 		windowName.format("ControlBar.wnd:ButtonCommand%02d", i + 1);
 		GameWindow* candidate = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey(windowName.str()));
-		if (candidate != nullptr && GadgetButtonGetData(candidate) == button)
+		if (candidate != nullptr && GadgetButtonGetData(candidate) == button && (window == nullptr || !candidate->winIsHidden()))
 			window = candidate;
 	}
 	const Bool shown = window != nullptr && !window->winIsHidden();
@@ -459,6 +466,21 @@ void pressButton(const std::string& name)
 	Int status = -1;
 	if (enabled)
 		status = static_cast<Int>(TheControlBar->processContextSensitiveButtonClick(window, GBM_SELECTED));
+	if (button != nullptr && !shown)
+	{
+		// What the bar shows instead: the commands of its visible buttons.
+		std::string bar;
+		for (Int i = 0; i < MAX_COMMANDS_PER_SET; ++i)
+		{
+			AsciiString windowName;
+			windowName.format("ControlBar.wnd:ButtonCommand%02d", i + 1);
+			GameWindow* candidate = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey(windowName.str()));
+			const CommandButton* shownButton = candidate != nullptr && !candidate->winIsHidden() ? (const CommandButton*)GadgetButtonGetData(candidate) : nullptr;
+			if (shownButton != nullptr)
+				bar += std::to_string(i + 1) + ":" + shownButton->getName().str() + " ";
+		}
+		ClientTrace::line("ACTION bar of %s type=%d: %s", name.c_str(), static_cast<Int>(button->getCommandType()), bar.c_str());
+	}
 	ClientTrace::line("ACTION button name=%s known=%d shown=%d enabled=%d status=%d upgraded=%d ready=%d readyFrame=%u percent=%.5f",
 		name.c_str(), button != nullptr ? 1 : 0, shown ? 1 : 0, enabled ? 1 : 0, status, upgraded, ready, readyFrame, static_cast<double>(percent));
 }
@@ -531,6 +553,26 @@ void clickGround(Real x, Real y)
 #endif
 }
 
+/// The click of the button of the Tedovichka Patch that garrisons the buildings around a point evenly, while it waits
+/// for its point (GUICommandTranslator), at the first object of the player of a template.
+void garrisonAt(const std::string& name)
+{
+	const CommandButton* pending = TheInGameUI->getGUICommand();
+	Object* at = nullptr;
+	for (Object* object = TheGameLogic->getFirstObject(); object != nullptr && at == nullptr; object = object->getNextObject())
+		if (object->isLocallyControlled() && object->getTemplate()->getName().compare(name.c_str()) == 0)
+			at = object;
+	if (pending == nullptr || pending->getCommandType() != GUI_COMMAND_GARRISON_EVENLY || at == nullptr)
+	{
+		ClientTrace::line("ACTION garrisonat t=%s pending=%d found=%d", name.c_str(), pending != nullptr ? 1 : 0, at != nullptr ? 1 : 0);
+		return;
+	}
+	GameMessage* msg = TheMessageStream->appendMessage(GameMessage::MSG_DO_GARRISON_EVENLY);
+	msg->appendLocationArgument(*at->getPosition());
+	TheInGameUI->setGUICommand(nullptr);
+	ClientTrace::line("ACTION garrisonat t=%s at=%s", name.c_str(), ClientTrace::position(at->getPosition()));
+}
+
 /// The selected objects fire the weapon of a command button at the ground, as the click at it does
 /// while the button waits for its target (doFireWeaponCommand): the wall of fire of a Dragon Tank.
 void fireWeaponAt(const std::string& name, Real x, Real y)
@@ -593,10 +635,12 @@ void usePowerAt(const std::string& name, const std::string& anchorName, Real dx,
 		static_cast<unsigned>(anchor->getID()), ClientTrace::position(&at));
 }
 
-/// The player selects all its objects of a template, as a double click at one of them does.
-void selectAll(const std::string& name)
+/// The player selects all its objects of a template, as a double click at one of them does; with add, adds them to
+/// the selection, as a double click with the key that adds does.
+void selectAll(const std::string& name, Bool add)
 {
-	TheInGameUI->deselectAllDrawables();
+	if (!add)
+		TheInGameUI->deselectAllDrawables();
 	GameMessage* msg = nullptr;
 	Int count = 0;
 	for (Object* object = TheGameLogic->getFirstObject(); object != nullptr; object = object->getNextObject())
@@ -608,12 +652,12 @@ void selectAll(const std::string& name)
 		if (msg == nullptr)
 		{
 			msg = TheMessageStream->appendMessage(GameMessage::MSG_CREATE_SELECTED_GROUP);
-			msg->appendBooleanArgument(TRUE);
+			msg->appendBooleanArgument(add ? FALSE : TRUE);
 		}
 		msg->appendObjectIDArgument(object->getID());
 		++count;
 	}
-	ClientTrace::line("ACTION selectall t=%s n=%d", name.c_str(), count);
+	ClientTrace::line("ACTION %s t=%s n=%d", add ? "selectadd" : "selectall", name.c_str(), count);
 }
 
 /// A force attack of the selected objects at the ground, as a click with the key of the force attack.
@@ -645,6 +689,23 @@ void placeBeacon(Real x, Real y)
 /// that sweeps, a body that shakes or fires that live a few seconds.
 void writeWatched()
 {
+	// The passengers of each transport of the passengers templates, when their count changes (PASSENGERS).
+	for (size_t i = 0; i < s_passengers.size(); ++i)
+	{
+		for (Object* object = TheGameLogic->getFirstObject(); object != nullptr; object = object->getNextObject())
+		{
+			if (object->getTemplate()->getName().compare(s_passengers[i].c_str()) != 0)
+				continue;
+			const ContainModuleInterface* contain = object->getContain();
+			const UnsignedInt count = contain != nullptr ? contain->getContainCount() : 0u;
+			const UnsignedInt id = static_cast<UnsignedInt>(object->getID());
+			const std::map<UnsignedInt, UnsignedInt>::const_iterator before = s_passengerCounts.find(id);
+			if (before != s_passengerCounts.end() && before->second == count)
+				continue;
+			s_passengerCounts[id] = count;
+			ClientTrace::line("PASSENGERS id=%u t=%s n=%u", id, s_passengers[i].c_str(), count);
+		}
+	}
 	if (s_watched.empty() && s_counted.empty())
 		return;
 	struct Extent
@@ -806,7 +867,7 @@ void runActions(UnsignedInt frame)
 	while (s_nextAction < s_actions.size() && s_actions[s_nextAction].frame <= frame)
 	{
 		const TracedAction& action = s_actions[s_nextAction++];
-		const Bool watching = action.verb == "watch" || action.verb == "watchcount" || action.verb == "progress";
+		const Bool watching = action.verb == "watch" || action.verb == "watchcount" || action.verb == "progress" || action.verb == "passengers";
 		// A replay has the commands of the player from the game; it only watches as the client did.
 		if (!watching && TheRecorder != nullptr && TheRecorder->isPlaybackMode())
 			continue;
@@ -822,7 +883,11 @@ void runActions(UnsignedInt frame)
 		else if (action.verb == "science" && action.args.size() == 1)
 			purchaseScience(action.args[0]);
 		else if (action.verb == "selectall" && action.args.size() == 1)
-			selectAll(action.args[0]);
+			selectAll(action.args[0], FALSE);
+		else if (action.verb == "selectadd" && action.args.size() == 1)
+			selectAll(action.args[0], TRUE);
+		else if (action.verb == "garrisonat" && action.args.size() == 1)
+			garrisonAt(action.args[0]);
 		else if (action.verb == "forcefire" && action.args.size() == 2)
 			forceFire(static_cast<Real>(std::atof(action.args[0].c_str())), static_cast<Real>(std::atof(action.args[1].c_str())));
 		else if (action.verb == "beacon" && action.args.size() == 2)
@@ -834,7 +899,8 @@ void runActions(UnsignedInt frame)
 				static_cast<Real>(std::atof(action.args[3].c_str())));
 		else if (watching && action.args.size() == 1)
 		{
-			(action.verb == "watch" ? s_watched : action.verb == "progress" ? s_progress : s_counted).push_back(action.args[0]);
+			(action.verb == "watch" ? s_watched : action.verb == "progress" ? s_progress : action.verb == "passengers" ? s_passengers
+				: s_counted).push_back(action.args[0]);
 			ClientTrace::line("ACTION %s t=%s", action.verb.c_str(), action.args[0].c_str());
 		}
 		else

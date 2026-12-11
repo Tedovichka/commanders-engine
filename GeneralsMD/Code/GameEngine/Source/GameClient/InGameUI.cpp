@@ -2029,7 +2029,18 @@ void InGameUI::update()
 		Bool wantShowIncome = TheGlobalData->m_showMoneyPerMinute;
 		Bool canShowIncome = TheGlobalData->m_allowMoneyPerMinuteForPlayer || TheControlBar->isObserverControlBarOn();
 		Bool doShowIncome = wantShowIncome && canShowIncome;
-		if (!doShowIncome)
+		// TheSuperHackers @feature tedovichka 10/12/2026 Money that never runs out, a choice of the room of the lobby:
+		// the bar shows the sign of infinity, not the million it starts at.
+		const UnsignedInt infiniteMark = ~0u - 1;
+		if (TheGameInfo != nullptr && TheGameInfo->isInfiniteMoney())
+		{
+			if( lastMoney != infiniteMark )
+			{
+				GadgetStaticTextSetText( moneyWin, UnicodeString( L"$ \x221E" ) );
+				lastMoney = infiniteMark;
+			}
+		}
+		else if (!doShowIncome)
 		{
 			UnsignedInt currentMoney = money->countMoney();
 			if( lastMoney != currentMoney )

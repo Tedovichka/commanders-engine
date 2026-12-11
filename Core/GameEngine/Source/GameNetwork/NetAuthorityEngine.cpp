@@ -1811,9 +1811,14 @@ void WriteOwnedObjectBody(Object& object, Bool includeProgress, std::vector<uint
 		}
 	}
 
+	// The lock of the queue (GUI_COMMAND_LOCK_QUEUE), for its button. It goes last and only while it is on, so a
+	// game without the button sends what it always sent.
+	const Bool queueLocked = production != nullptr && production->isQueueLocked();
+
 	out.clear();
 	if (queue.empty() && upgrades.empty() && powers.empty() && parkingFreeSpaces < 0 && rallyPoint == nullptr && waypoints.empty()
-		&& battlePlanOption == 0 && !idleWorker && ammo < 0 && !steerable && oclNext == 0 && stuckTo == nullptr && !hasDozerTasks)
+		&& battlePlanOption == 0 && !idleWorker && ammo < 0 && !steerable && oclNext == 0 && stuckTo == nullptr && !hasDozerTasks
+		&& !queueLocked)
 		return;
 
 	ByteWriter writer;
@@ -1886,6 +1891,8 @@ void WriteOwnedObjectBody(Object& object, Bool includeProgress, std::vector<uint
 		for (Int task = 0; task < REPLICATED_DOZER_TASKS; ++task)
 			writer.writeVarU64(dozerTaskTargets[task]);
 	}
+	if (queueLocked)
+		writer.writeU8(1);
 	out.swap(writer.getBytes());
 }
 
@@ -2011,6 +2018,13 @@ bool ReadOwnedObjectEvent(const std::vector<uint8_t>& event, ReplicatedOwnedObje
 		}
 	}
 	if (!reader.isAtEnd())
+	{
+		uint8_t queueLocked;
+		if (!reader.readU8(queueLocked) || queueLocked != 1)
+			return false;
+		result.queueLocked = TRUE;
+	}
+	if (!reader.isAtEnd())
 		return false;
 	out = result;
 	return true;
@@ -2026,6 +2040,11 @@ Bool ApplyOwnedObject(Object& object, const ReplicatedOwnedObject& state, Bool a
 		const ReplicatedProductionEntry* entries = state.queue.empty() ? nullptr : &state.queue[0];
 		if (production->friend_setReplicatedQueue(entries, static_cast<Int>(state.queue.size())))
 			rebuildControlBar = TRUE;
+		if (production->isQueueLocked() != state.queueLocked)
+		{
+			production->setQueueLocked(state.queueLocked);
+			rebuildControlBar = TRUE;
+		}
 	}
 
 	// TheSuperHackers @bugfix tedovichka 05/11/2026 Through the module that took an upgrade away on the server, where one

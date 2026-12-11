@@ -20,7 +20,8 @@ namespace
 // The languages of the patch, as the language archives of Zero Hour name them, English last: an installation of another
 // language may have the English archives too (CommunityPatch.cs).
 const char* const LANGUAGES[] = { "Arabic", "Brazilian", "Chinese", "French", "German", "Italian", "Korean", "Polish", "Russian", "Spanish", "English" };
-const char* const LANGUAGE_ARCHIVES[] = { "600_900_SuperPatch_CoreAudio", "600_900_SuperPatch_CoreLang" };
+// The Tedovichka Patch has its texts in one archive for each language too (tools/tedovichka-patch/build-overlay.py).
+const char* const LANGUAGE_ARCHIVES[] = { "600_900_SuperPatch_CoreAudio", "600_900_SuperPatch_CoreLang", "550_TedovichkaPatch_Lang" };
 
 bool startsWithNoCase(const std::string& text, const std::string& prefix)
 {

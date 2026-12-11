@@ -432,6 +432,20 @@ GameMessageDisposition GUICommandTranslator::translateGameMessage(const GameMess
 					}
 
 					//---------------------------------------------------------------------------------------
+					case GUI_COMMAND_GARRISON_EVENLY:
+					{
+						// The Tedovichka Patch: the selected infantry garrisons the buildings around the point evenly.
+						Coord3D worldPos;
+						if( TheTacticalView->screenToTerrain( &mouse, &worldPos ) )
+						{
+							GameMessage *garrison = TheMessageStream->appendMessage( GameMessage::MSG_DO_GARRISON_EVENLY );
+							garrison->appendLocationArgument( worldPos );
+						}
+						commandStatus = COMMAND_COMPLETE;
+						break;
+					}
+
+					//---------------------------------------------------------------------------------------
 					case GUI_COMMAND_GUARD:
 					{
 						commandStatus = doGuardCommand( command, GUARDMODE_NORMAL, &mouse );

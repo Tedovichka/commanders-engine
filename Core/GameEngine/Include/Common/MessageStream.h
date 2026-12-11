@@ -606,6 +606,9 @@ public:
 		MSG_LOGIC_CRC,															///< CRC from the logic passed around in a network game
 		MSG_SET_MINE_CLEARING_DETAIL,								///< Order selected unit(s) to clear mines
 		MSG_ENABLE_RETALIATION_MODE,								///< Turn retaliation mode on or off.
+		MSG_DO_BOARD_EVENLY,												///< The selected infantry boards the selected vehicles, as evenly as they hold it
+		MSG_SET_QUEUE_LOCK,													///< Turn the lock of the queue of the selected producers on or off (a Bool)
+		MSG_DO_GARRISON_EVENLY,											///< The selected infantry garrisons the buildings around a location, evenly
 
 		MSG_BEGIN_DEBUG_NETWORK_MESSAGES = 1900,		///< network messages that exist only in debug/internal builds. all grouped separately.
 

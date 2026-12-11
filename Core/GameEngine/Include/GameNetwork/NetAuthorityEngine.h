@@ -358,9 +358,10 @@ struct ReplicatedOwnedObject
 	UnsignedInt detonationFrame;      ///< When a timed bomb goes off, in server frames, 0 for one that waits to be detonated
 	Int dozerTask;                    ///< The task a dozer or a worker attends to now, a DozerTask, -1 for none
 	UnsignedInt dozerTaskTargets[REPLICATED_DOZER_TASKS]; ///< The object of each task it has to do, by DozerTask, 0 for none
+	Bool queueLocked;                 ///< The lock of the production queue is on (GUI_COMMAND_LOCK_QUEUE)
 
 	ReplicatedOwnedObject() : objectID(0), serverFrame(0), localFrame(0), parkingFreeSpaces(-1), hasRallyPoint(FALSE), battlePlan(0), idleWorker(FALSE),
-		ammo(-1), oclStarted(0), oclNext(0), steerable(FALSE), charges(0), stuckTo(0), detonationFrame(0), dozerTask(-1), dozerTaskTargets() { rallyPoint.zero(); }
+		ammo(-1), oclStarted(0), oclNext(0), steerable(FALSE), charges(0), stuckTo(0), detonationFrame(0), dozerTask(-1), dozerTaskTargets(), queueLocked(FALSE) { rallyPoint.zero(); }
 };
 
 /// Writes the private state of an object without the event header. Writes nothing for objects without it.

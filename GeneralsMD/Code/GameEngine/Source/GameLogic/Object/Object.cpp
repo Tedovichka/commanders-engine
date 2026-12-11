@@ -35,6 +35,7 @@
 #include <vector>
 #endif
 #include "Common/BitFlagsIO.h"
+#include "Common/TedovichkaPatch.h"
 #include "Common/BuildAssistant.h"
 #include "Common/Dict.h"
 #include "Common/GameEngine.h"
@@ -3291,7 +3292,12 @@ Bool Object::isSelectable() const
 //-------------------------------------------------------------------------------------------------
 Bool Object::isMassSelectable() const
 {
-	return isSelectable() && !isKindOf(KINDOF_STRUCTURE);
+	// TheSuperHackers @feature tedovichka 10/12/2026 The Tedovichka Patch selects factories together: a double click at one
+	// selects those of its kind, the server keeps them in one group, and a unit goes into the shortest of their queues
+	// (GameLogic::onQueueUnitCreate). A selection box still leaves structures out (SelectionTranslator::selectFriends).
+	if (isKindOf(KINDOF_STRUCTURE))
+		return isSelectable() && IsTedovichkaPatch() && const_cast<Object*>(this)->getProductionUpdateInterface() != nullptr;
+	return isSelectable();
 }
 
 //-------------------------------------------------------------------------------------------------

@@ -1,0 +1,18 @@
+{
+  "English": {
+    "CONTROLBAR:TPBoardEvenly": "Board Evenly",
+    "CONTROLBAR:ToolTipTPBoardEvenly": "The selected infantry boards the selected vehicles, evenly.",
+    "CONTROLBAR:TPLockQueue": "Lock Queue",
+    "CONTROLBAR:ToolTipTPLockQueue": "Repeat the queue: every unit that comes out is ordered again.",
+    "CONTROLBAR:TPGarrisonEvenly": "Garrison Evenly",
+    "CONTROLBAR:ToolTipTPGarrisonEvenly": "The selected infantry garrisons the buildings around the point, evenly."
+  },
+  "Russian": {
+    "CONTROLBAR:TPBoardEvenly": "Сесть поровну",
+    "CONTROLBAR:ToolTipTPBoardEvenly": "Выделенная пехота садится в выделенную технику поровну.",
+    "CONTROLBAR:TPLockQueue": "Закрепить очередь",
+    "CONTROLBAR:ToolTipTPLockQueue": "Очередь повторяется: каждый готовый юнит заказывается снова.",
+    "CONTROLBAR:TPGarrisonEvenly": "Занять здания поровну",
+    "CONTROLBAR:ToolTipTPGarrisonEvenly": "Выделенная пехота поровну занимает здания вокруг точки."
+  }
+}

@@ -223,6 +223,10 @@ enum GUICommandType CPP_11(: Int)
 
 	GUI_COMMAND_SELECT_ALL_UNITS_OF_TYPE,
 
+	GUI_COMMAND_BOARD_EVENLY,							///< the selected infantry boards the selected vehicles, evenly
+	GUI_COMMAND_LOCK_QUEUE,								///< lock the production queue: what comes out is queued again
+	GUI_COMMAND_GARRISON_EVENLY,					///< the selected infantry garrisons the buildings around a location, evenly
+
 	// add more commands here, don't forget to update the string command list below too ...
 
 	GUI_COMMAND_NUM_COMMANDS
@@ -276,6 +280,9 @@ static const char *const TheGuiCommandNames[] =
 	"SPECIAL_POWER_CONSTRUCT",
 	"SPECIAL_POWER_CONSTRUCT_FROM_SHORTCUT",
 	"SELECT_ALL_UNITS_OF_TYPE",
+	"BOARD_EVENLY",
+	"LOCK_QUEUE",
+	"GARRISON_EVENLY",
 
 	nullptr
 };
@@ -701,6 +708,7 @@ public:
 
 	/// find existing command button if present
 	const CommandButton *findCommandButton( const AsciiString& name );
+	void addPatchCommand( const CommandButton *command );	///< a command of the Tedovichka Patch into a free slot of the multi select
 
 	/// find existing command set
 	const CommandSet *findCommandSet( const AsciiString& name );

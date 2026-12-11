@@ -52,6 +52,7 @@
 #include "Common/PlayerList.h"
 #include "Common/Xfer.h"
 #include "GameLogic/GameLogic.h"
+#include "GameNetwork/GameInfo.h"
 
 // ------------------------------------------------------------------------------------------------
 UnsignedInt Money::withdraw(UnsignedInt amountToWithdraw, Bool playSound)
@@ -72,6 +73,11 @@ UnsignedInt Money::withdraw(UnsignedInt amountToWithdraw, Bool playSound)
 	{
 		triggerAudioEvent(TheAudio->getMiscAudio()->m_moneyWithdrawSound);
 	}
+
+	// TheSuperHackers @feature tedovichka 10/12/2026 A room of the lobby with money that never runs out: what is paid
+	// is paid, and the money stays.
+	if (TheGameInfo != nullptr && TheGameInfo->isInfiniteMoney())
+		return amountToWithdraw;
 
 	m_money -= amountToWithdraw;
 

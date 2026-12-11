@@ -36,6 +36,7 @@
 #define DEFINE_RADIUSCURSOR_NAMES
 
 #include "Common/ActionManager.h"
+#include "Common/TedovichkaPatch.h"
 #include "Common/FramePacer.h"
 #include "Common/GameType.h"
 #include "Common/MultiplayerSettings.h"
@@ -1869,6 +1870,26 @@ void ControlBar::evaluateContextUI()
 		// so we must isolate and evaluate only the Nexus
 		drawToEvaluateFor = TheGameClient->findDrawableByID( TheInGameUI->getSoloNexusSelectedDrawableID() ) ;
 		multiSelect = ( drawToEvaluateFor == nullptr );
+
+		// The Tedovichka Patch: several factories of one kind show the bar of the first, as one does; the server puts a
+		// unit into the shortest of their queues and a rally point on all of them (GameLogic::onQueueUnitCreate).
+		if( multiSelect && IsTedovichkaPatch() )
+		{
+			const Drawable *first = selectedDrawables->front();
+			Bool alike = first != nullptr && first->getObject() != nullptr;
+			for( DrawableListCIt it = selectedDrawables->begin(); it != selectedDrawables->end() && alike; ++it )
+			{
+				Object *obj = (*it)->getObject();
+				alike = obj != nullptr && obj->isLocallyControlled() && obj->isKindOf( KINDOF_STRUCTURE )
+					&& obj->getTemplate() == first->getObject()->getTemplate() && obj->getProductionUpdateInterface() != nullptr
+					&& !obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) && !obj->testStatus( OBJECT_STATUS_SOLD );
+			}
+			if( alike )
+			{
+				drawToEvaluateFor = selectedDrawables->front();
+				multiSelect = FALSE;
+			}
+		}
 
 	}
 	else // get the first and only drawble in the selection list

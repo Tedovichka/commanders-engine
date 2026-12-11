@@ -330,6 +330,8 @@ void GameInfo::reset()
 	m_mapSize = 0;
   m_superweaponRestriction = 0;
   m_startingCash = TheGlobalData->m_defaultStartingCash;
+	m_vision = VISION_NORMAL;
+	m_infiniteMoney = FALSE;
 
 	for (Int i=0; i<MAX_SLOTS; ++i)
 	{
@@ -1007,6 +1009,15 @@ static AsciiString buildGameInfoAsciiString(const GameInfo& game, const AsciiStr
 	optionsString.format("US=%d;M=%2.2x%s;MC=%X;MS=%d;SD=%d;C=%d;SR=%u;SC=%u;O=%c;", game.getUseStats(), game.getMapContentsMask(), newMapName.str(),
 		game.getMapCRC(), game.getMapSize(), game.getSeed(), game.getCRCInterval(), game.getSuperweaponRestriction(),
 		game.getStartingCash().countMoney(), game.oldFactionsOnly() ? 'Y' : 'N' );
+	// Only when they are not the game's own, so the options of a game without them stay as they were.
+	if (game.getVision() != GameInfo::VISION_NORMAL)
+	{
+		AsciiString vision;
+		vision.format("FW=%d;", game.getVision());
+		optionsString.concat(vision);
+	}
+	if (game.isInfiniteMoney())
+		optionsString.concat("IM=1;");
 #endif
 
 	//add player info for each slot
@@ -1142,6 +1153,8 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
 	Int useStats = TRUE;
   Money startingCash = TheGlobalData->m_defaultStartingCash;
   UnsignedShort restriction = 0; // Always the default
+	Int vision = GameInfo::VISION_NORMAL;
+	Bool infiniteMoney = FALSE;
 
 	Bool sawMap = FALSE;
 	Bool sawMapCRC = FALSE;
@@ -1261,6 +1274,18 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
       oldFactionsOnly = ( val.compareNoCase( "Y" ) == 0 );
       sawOldFactions = TRUE;
     }
+		// TheSuperHackers @feature tedovichka 10/12/2026 The vision and the money of a room of the lobby, which its options
+		// carry only when they are not the game's own.
+		else if (key.compare("FW") == 0)
+		{
+			vision = atoi(val.str());
+			if (vision < GameInfo::VISION_NORMAL || vision > GameInfo::VISION_ALL)
+				vision = GameInfo::VISION_NORMAL;
+		}
+		else if (key.compare("IM") == 0)
+		{
+			infiniteMoney = atoi(val.str()) != 0;
+		}
 		else if (key.getLength() == 1 && *key.str() == slotListID)
 		{
 			sawSlotlist = true;
@@ -1639,6 +1664,8 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
 		game->setSuperweaponRestriction(restriction);
 		game->setStartingCash(startingCash);
 		game->setOldFactionsOnly(oldFactionsOnly);
+		game->setVision(vision);
+		game->setInfiniteMoney(infiniteMoney);
 
 		return true;
 	}

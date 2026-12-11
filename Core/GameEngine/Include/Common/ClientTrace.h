@@ -47,6 +47,13 @@
 //                                watch <template>         from then on writes its objects every frame (WATCH)
 //                                watchcount <template>    from then on writes every frame how many there
 //                                                         are and how far they reach (WATCHN)
+//                                passengers <template>    from then on writes the passengers of each of its
+//                                                         objects when their count changes (PASSENGERS)
+//                                selectadd <template>     adds all the objects of the player of that template
+//                                                         to the selection (selectall selects them alone)
+//                                garrisonat <template>    the click of Garrison Evenly (Tedovichka Patch), whose
+//                                                         button waits for its point, at the first object of
+//                                                         the player of that template
 //                                progress <template>      from then on writes every drawn frame the
 //                                                         construction percent of its objects and the
 //                                                         percent of the first entry of their production

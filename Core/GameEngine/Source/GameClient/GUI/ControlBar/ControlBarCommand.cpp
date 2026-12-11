@@ -1521,6 +1521,18 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 			//We can *always* select a unit :)
 			return COMMAND_AVAILABLE;
 		}
+
+		case GUI_COMMAND_LOCK_QUEUE:
+		{
+			ProductionUpdateInterface *production = obj->getProductionUpdateInterface();
+			if( production == nullptr )
+				return COMMAND_HIDDEN;
+			return production->isQueueLocked() ? COMMAND_ACTIVE : COMMAND_AVAILABLE;
+		}
+
+		case GUI_COMMAND_BOARD_EVENLY:
+		case GUI_COMMAND_GARRISON_EVENLY:
+			return COMMAND_AVAILABLE;
 	}
 
 	// all is well with the command

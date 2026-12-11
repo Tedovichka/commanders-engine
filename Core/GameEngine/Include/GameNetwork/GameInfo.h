@@ -233,6 +233,15 @@ public:
   inline Bool oldFactionsOnly() const;
   inline void setOldFactionsOnly( Bool oldFactionsOnly );
 
+	/// What the players see of the map, a choice of the room of the lobby (key FW of the options): its fog of war and shroud
+	/// as the game has them, a map explored from the start with its fog of war, or everything on it.
+	enum Vision { VISION_NORMAL = 0, VISION_EXPLORED = 1, VISION_ALL = 2 };
+	Int getVision() const { return m_vision; }
+	void setVision( Int vision ) { m_vision = vision; }
+	/// Money that never runs out, a choice of the room of the lobby (key IM of the options): what is built costs nothing.
+	Bool isInfiniteMoney() const { return m_infiniteMoney; }
+	void setInfiniteMoney( Bool infinite ) { m_infiniteMoney = infinite; }
+
 protected:
 	Int m_preorderMask;
 	Int m_crcInterval;
@@ -254,6 +263,8 @@ protected:
   Money         m_startingCash;
   UnsignedShort m_superweaponRestriction;
   Bool m_oldFactionsOnly; // Only USA, China, GLA -- not USA Air Force General, GLA Toxic General, et al
+	Int m_vision;           ///< Vision
+	Bool m_infiniteMoney;   ///< money that never runs out
 };
 
 extern GameInfo *TheGameInfo;

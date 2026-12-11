@@ -94,6 +94,9 @@ static const ModelConditionFlagType theWaitingToCloseFlags[] =
 };
 static_assert(ARRAY_SIZE(theWaitingToCloseFlags) == DOOR_COUNT_MAX, "Incorrect array size");
 
+/// How often the lock of the queue tries again the units that could not be queued again, as for money: half a second.
+static const UnsignedInt LOCK_RETRY_FRAMES = LOGICFRAMES_PER_SECOND / 2;
+
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 ProductionUpdateModuleData::ProductionUpdateModuleData()
@@ -199,6 +202,8 @@ ProductionUpdate::ProductionUpdate( Thing *thing, const ModuleData* moduleData )
 	m_setFlags.clear();
 	m_flagsDirty = FALSE;
 	m_specialPowerConstructionCommandButton = nullptr;
+	m_queueLocked = FALSE;
+	m_lockRetryFrame = 0;
 
 }
 
@@ -615,6 +620,13 @@ UpdateSleepTime ProductionUpdate::update()
 
 	}
 
+	// the units of the lock of the queue that waited for money go into the queue as soon as they can
+	if( m_queueLocked && !m_lockWaiting.empty() && now >= m_lockRetryFrame && !us->getStatusBits().test( OBJECT_STATUS_SOLD ) )
+	{
+		queueWaitingAgain();
+		production = m_productionQueue;
+	}
+
 	// if nothing in the queue get outta here
 	if( production == nullptr )
 		return UPDATE_SLEEP_NONE;
@@ -826,11 +838,17 @@ UpdateSleepTime ProductionUpdate::update()
 
 				if( production->getProductionQuantityRemaining() == 0 )
 				{
+					const ThingTemplate *finished = production->m_objectToProduce;
+
 					// remove this production entry so we can go on to the next if we are totally finished
 					removeFromProductionQueue( production );
 
 					// delete the production entry
 					deleteInstance(production);
+
+					// the lock of the queue puts it at the end of the queue again
+					if( m_queueLocked )
+						queueAgain( finished );
 				}
 
 			}
@@ -940,6 +958,49 @@ UpdateSleepTime ProductionUpdate::update()
 	}
 
 	return UPDATE_SLEEP_NONE;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The lock of the queue: on, every unit that comes out is queued again; off, the units that waited
+	* for money are forgotten. */
+//-------------------------------------------------------------------------------------------------
+void ProductionUpdate::setQueueLocked( Bool locked )
+{
+	m_queueLocked = locked;
+	if( !locked )
+		m_lockWaiting.clear();
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Queue a unit that came out again, as it would be ordered: it costs its price. A unit that cannot
+	* be queued now, as for money or a full queue, waits for its turn after the others that wait. */
+//-------------------------------------------------------------------------------------------------
+void ProductionUpdate::queueAgain( const ThingTemplate *unitType )
+{
+	if( unitType == nullptr )
+		return;
+	if( m_lockWaiting.empty() && TheBuildAssistant->canMakeUnit( getObject(), unitType ) == CANMAKE_OK
+			&& queueCreateUnit( unitType, requestUniqueUnitID() ) )
+		return;
+	m_lockWaiting.push_back( unitType );
+	m_lockRetryFrame = TheGameLogic->getFrame() + LOCK_RETRY_FRAMES;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Queue the waiting units of the lock in their order, until one cannot be queued yet. */
+//-------------------------------------------------------------------------------------------------
+void ProductionUpdate::queueWaitingAgain()
+{
+	size_t queued = 0;
+	while( queued < m_lockWaiting.size() )
+	{
+		const ThingTemplate *unitType = m_lockWaiting[ queued ];
+		if( TheBuildAssistant->canMakeUnit( getObject(), unitType ) != CANMAKE_OK || !queueCreateUnit( unitType, requestUniqueUnitID() ) )
+			break;
+		++queued;
+	}
+	m_lockWaiting.erase( m_lockWaiting.begin(), m_lockWaiting.begin() + queued );
+	m_lockRetryFrame = TheGameLogic->getFrame() + LOCK_RETRY_FRAMES;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1258,13 +1319,14 @@ void ProductionUpdate::crc( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Xfer method
 	* Version Info:
-	* 1: Initial version */
+	* 1: Initial version
+	* 2: The lock of the queue */
 // ------------------------------------------------------------------------------------------------
 void ProductionUpdate::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 1;
+	XferVersion currentVersion = 2;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -1428,6 +1490,35 @@ void ProductionUpdate::xfer( Xfer *xfer )
 
 	// flags dirty
 	xfer->xferBool( &m_flagsDirty );
+
+	// the lock of the queue and the units it waits to queue again
+	if( version >= 2 )
+	{
+		xfer->xferBool( &m_queueLocked );
+		xfer->xferUnsignedInt( &m_lockRetryFrame );
+		UnsignedShort waiting = (UnsignedShort)m_lockWaiting.size();
+		xfer->xferUnsignedShort( &waiting );
+		if( xfer->getXferMode() == XFER_SAVE )
+		{
+			for( size_t i = 0; i < m_lockWaiting.size(); ++i )
+			{
+				AsciiString name = m_lockWaiting[ i ]->getName();
+				xfer->xferAsciiString( &name );
+			}
+		}
+		else
+		{
+			m_lockWaiting.clear();
+			for( UnsignedShort i = 0; i < waiting; ++i )
+			{
+				AsciiString name;
+				xfer->xferAsciiString( &name );
+				const ThingTemplate *unitType = TheThingFactory->findTemplate( name );
+				if( unitType != nullptr )
+					m_lockWaiting.push_back( unitType );
+			}
+		}
+	}
 
 }
 

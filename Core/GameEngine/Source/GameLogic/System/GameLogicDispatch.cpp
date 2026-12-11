@@ -31,6 +31,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/CRCDebug.h"
+#include "Common/TedovichkaPatch.h"
 #include "Common/FramePacer.h"
 #include "Common/GameAudio.h"
 #include "Common/GameEngine.h"
@@ -540,7 +541,7 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 		}
 		case GameMessage::MSG_SET_RALLY_POINT:
 		{
-			onSetRallyPoint(msg);
+			onSetRallyPoint(msg, currentlySelectedGroup);
 			break;
 		}
 		case GameMessage::MSG_DO_WEAPON:
@@ -784,6 +785,21 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 		case GameMessage::MSG_TOGGLE_OVERCHARGE:
 		{
 			onToggleOvercharge(msg, currentlySelectedGroup);
+			break;
+		}
+		case GameMessage::MSG_DO_BOARD_EVENLY:
+		{
+			onBoardEvenly(msg, currentlySelectedGroup);
+			break;
+		}
+		case GameMessage::MSG_SET_QUEUE_LOCK:
+		{
+			onSetQueueLock(msg, currentlySelectedGroup);
+			break;
+		}
+		case GameMessage::MSG_DO_GARRISON_EVENLY:
+		{
+			onGarrisonEvenly(msg, currentlySelectedGroup);
 			break;
 		}
 
@@ -1049,7 +1065,7 @@ bool GameLogic::onEndPathBuild(MAYBE_UNUSED GameMessage *msg)
 	return true;
 }
 
-bool GameLogic::onSetRallyPoint(MAYBE_UNUSED GameMessage *msg)
+bool GameLogic::onSetRallyPoint(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &currentlySelectedGroup)
 {
 	Object *obj = findObjectByID( msg->getArgument( 0 )->objectID );
 	Coord3D dest = msg->getArgument( 1 )->location;
@@ -1071,6 +1087,21 @@ bool GameLogic::onSetRallyPoint(MAYBE_UNUSED GameMessage *msg)
 #endif
 
 	doSetRallyPoint( obj, dest );
+
+	// The Tedovichka Patch: the same point for the other selected buildings of the player that have one, as several
+	// factories of a kind selected show the bar of one (ControlBar::evaluateContextUI).
+	if( currentlySelectedGroup && IsTedovichkaPatch() )
+	{
+		const VecObjectID &ids = currentlySelectedGroup->getAllIDs();
+		for( size_t i = 0; i < ids.size(); ++i )
+		{
+			Object *other = findObjectByID( ids[ i ] );
+			if( other == nullptr || other == obj || other->isEffectivelyDead() || other->getControllingPlayer() != obj->getControllingPlayer()
+					|| !other->isKindOf( KINDOF_STRUCTURE ) || other->getObjectExitInterface() == nullptr )
+				continue;
+			doSetRallyPoint( other, dest );
+		}
+	}
 
 	return true;
 }
@@ -1939,12 +1970,28 @@ bool GameLogic::onCancelUpgrade(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &curre
 {
 	Player *msgPlayer = getMessagePlayer(msg);
 
-#if RETAIL_COMPATIBLE_AIGROUP
-	Object *producer = getSingleObjectFromSelection(currentlySelectedGroup);
-#else
-	Object *producer = getSingleObjectFromSelection(currentlySelectedGroup.Peek());
-#endif
 	const UpgradeTemplate *upgradeT = TheUpgradeCenter->findUpgradeByKey( (NameKeyType)(msg->getArgument( 0 )->integer) );
+	Object *producer = nullptr;
+	if( currentlySelectedGroup && currentlySelectedGroup->getAllIDs().size() > 1 && IsTedovichkaPatch() )
+	{
+		// The Tedovichka Patch: of several selected factories, the one that has the upgrade in its queue.
+		const VecObjectID &ids = currentlySelectedGroup->getAllIDs();
+		for( size_t i = 0; i < ids.size() && producer == nullptr && upgradeT != nullptr; ++i )
+		{
+			Object *factory = findObjectByID( ids[ i ] );
+			ProductionUpdateInterface *queue = factory != nullptr ? factory->getProductionUpdateInterface() : nullptr;
+			if( queue != nullptr && queue->isUpgradeInQueue( upgradeT ) )
+				producer = factory;
+		}
+	}
+	else
+	{
+#if RETAIL_COMPATIBLE_AIGROUP
+		producer = getSingleObjectFromSelection(currentlySelectedGroup);
+#else
+		producer = getSingleObjectFromSelection(currentlySelectedGroup.Peek());
+#endif
+	}
 
 	// sanity
 	if( producer == nullptr || upgradeT == nullptr )
@@ -1981,17 +2028,45 @@ static void logRefusedUnitOrder(const Player *player, const Object *producer, co
 
 bool GameLogic::onQueueUnitCreate(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &currentlySelectedGroup)
 {
-#if RETAIL_COMPATIBLE_AIGROUP
-	Object *producer = getSingleObjectFromSelection(currentlySelectedGroup);
-#else
-	Object *producer = getSingleObjectFromSelection(currentlySelectedGroup.Peek());
-#endif
 	const ThingTemplate *whatToCreate;
 	ProductionID productionID;
 
 	// get data from the message
 	whatToCreate = TheThingFactory->findByTemplateID( msg->getArgument( 0 )->integer );
 	productionID = (ProductionID)msg->getArgument( 1 )->integer;
+
+	Object *producer = nullptr;
+	if( currentlySelectedGroup && currentlySelectedGroup->getAllIDs().size() > 1 && IsTedovichkaPatch() && whatToCreate != nullptr )
+	{
+		// The Tedovichka Patch: of several selected factories, the one with the shortest queue that can build it, with
+		// a production id of its own (the client named one of the factory whose bar it shows).
+		Player *msgPlayer = getMessagePlayer(msg);
+		const VecObjectID &ids = currentlySelectedGroup->getAllIDs();
+		UnsignedInt shortest = 0;
+		for( size_t i = 0; i < ids.size(); ++i )
+		{
+			Object *factory = findObjectByID( ids[ i ] );
+			ProductionUpdateInterface *queue = factory != nullptr ? factory->getProductionUpdateInterface() : nullptr;
+			if( queue == nullptr || factory->getControllingPlayer() != msgPlayer || factory->isEffectivelyDead()
+					|| queue->canQueueCreateUnit( whatToCreate ) != CANMAKE_OK )
+				continue;
+			if( producer == nullptr || queue->getProductionCount() < shortest )
+			{
+				producer = factory;
+				shortest = queue->getProductionCount();
+			}
+		}
+		if( producer != nullptr )
+			productionID = producer->getProductionUpdateInterface()->requestUniqueUnitID();
+	}
+	else
+	{
+#if RETAIL_COMPATIBLE_AIGROUP
+		producer = getSingleObjectFromSelection(currentlySelectedGroup);
+#else
+		producer = getSingleObjectFromSelection(currentlySelectedGroup.Peek());
+#endif
+	}
 
 	// sanity
 	if ( producer == nullptr || whatToCreate == nullptr )
@@ -2035,11 +2110,22 @@ bool GameLogic::onCancelUnitCreate(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &cu
 {
 	Player *msgPlayer = getMessagePlayer(msg);
 
+	Object *producer = nullptr;
+	if( currentlySelectedGroup && currentlySelectedGroup->getAllIDs().size() > 1 && IsTedovichkaPatch() )
+	{
+		// The Tedovichka Patch: of several selected factories, the one whose queue the client shows, which it names.
+		if( msg->getArgumentCount() >= 2 && msg->getArgumentDataType( 1 ) == ARGUMENTDATATYPE_OBJECTID
+				&& currentlySelectedGroup->isMember( findObjectByID( msg->getArgument( 1 )->objectID ) ) )
+			producer = findObjectByID( msg->getArgument( 1 )->objectID );
+	}
+	else
+	{
 #if RETAIL_COMPATIBLE_AIGROUP
-	Object *producer = getSingleObjectFromSelection(currentlySelectedGroup);
+		producer = getSingleObjectFromSelection(currentlySelectedGroup);
 #else
-	Object *producer = getSingleObjectFromSelection(currentlySelectedGroup.Peek());
+		producer = getSingleObjectFromSelection(currentlySelectedGroup.Peek());
 #endif
+	}
 	ProductionID productionID = (ProductionID)msg->getArgument( 0 )->integer;
 
 	// sanity
@@ -2169,6 +2255,210 @@ bool GameLogic::onToggleOvercharge(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &cu
 	// use the selected group
 	if( currentlySelectedGroup )
 		currentlySelectedGroup->groupToggleOvercharge( CMD_FROM_PLAYER );
+
+	return true;
+}
+
+// ------------------------------------------------------------------------------------------------
+/** A vehicle of the selection that the selected infantry can board: a transport of the player's own,
+	* not a building, a tunnel or a hospital. */
+// ------------------------------------------------------------------------------------------------
+static ContainModuleInterface *boardableVehicle( Object *obj, const Player *player )
+{
+	if( obj == nullptr || obj->isEffectivelyDead() || obj->getControllingPlayer() != player || obj->isKindOf( KINDOF_STRUCTURE )
+			|| obj->isKindOf( KINDOF_INFANTRY ) || obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) || obj->testStatus( OBJECT_STATUS_SOLD ) )
+		return nullptr;
+	ContainModuleInterface *contain = obj->getContain();
+	if( contain == nullptr || contain->isGarrisonable() || contain->isTunnelContain() || contain->isHealContain() || contain->getContainMax() <= 0 )
+		return nullptr;
+	return contain;
+}
+
+// ------------------------------------------------------------------------------------------------
+/** A container that soldiers take evenly, with its free seats and the soldiers it takes. */
+// ------------------------------------------------------------------------------------------------
+struct EvenSeats
+{
+	Object *obj;
+	ContainModuleInterface *contain;
+	Int freeSlots;
+	Int taking;
+};
+
+// ------------------------------------------------------------------------------------------------
+/** Soldiers enter containers as evenly as they hold them: each turn the container with the fewest new
+	* soldiers takes its nearest soldier that fits in it, until no soldier fits in any. Who does not fit
+	* stays where it is. */
+// ------------------------------------------------------------------------------------------------
+static void enterEvenly( const std::vector<Object *> &soldiers, std::vector<EvenSeats> &seats )
+{
+	std::vector<Bool> placed( soldiers.size(), FALSE );
+	std::vector<Bool> full( seats.size(), FALSE );
+	size_t left = soldiers.size();
+	while( left > 0 )
+	{
+		// the container with the fewest new soldiers that can still take one
+		Int pick = -1;
+		for( size_t c = 0; c < seats.size(); ++c )
+		{
+			if( !full[ c ] && ( pick < 0 || seats[ c ].taking < seats[ pick ].taking ) )
+				pick = (Int)c;
+		}
+		if( pick < 0 )
+			break;
+		EvenSeats &seat = seats[ pick ];
+		const Coord3D *at = seat.obj->getPosition();
+
+		// its nearest soldier that fits
+		Int nearest = -1;
+		Real nearestDistance = 0.0f;
+		for( size_t s = 0; s < soldiers.size(); ++s )
+		{
+			if( placed[ s ] )
+				continue;
+			if( soldiers[ s ]->getTransportSlotCount() > seat.freeSlots || !seat.contain->isValidContainerFor( soldiers[ s ], FALSE ) )
+				continue;
+			const Coord3D *pos = soldiers[ s ]->getPosition();
+			const Real dx = pos->x - at->x;
+			const Real dy = pos->y - at->y;
+			const Real distance = dx * dx + dy * dy;
+			if( nearest < 0 || distance < nearestDistance )
+			{
+				nearest = (Int)s;
+				nearestDistance = distance;
+			}
+		}
+		if( nearest < 0 )
+		{
+			full[ pick ] = TRUE;
+			continue;
+		}
+
+		Object *soldier = soldiers[ nearest ];
+		placed[ nearest ] = TRUE;
+		--left;
+		seat.freeSlots -= soldier->getTransportSlotCount();
+		++seat.taking;
+		if( seat.freeSlots <= 0 )
+			full[ pick ] = TRUE;
+		soldier->getAIUpdateInterface()->aiEnter( seat.obj, CMD_FROM_PLAYER );
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
+/** The selected infantry of the player that can enter something: not inside anything, with an AI. */
+// ------------------------------------------------------------------------------------------------
+static std::vector<Object *> selectedSoldiers( const VecObjectID &ids, const Player *player )
+{
+	std::vector<Object *> soldiers;
+	for( size_t i = 0; i < ids.size(); ++i )
+	{
+		Object *obj = TheGameLogic->findObjectByID( ids[ i ] );
+		if( obj != nullptr && !obj->isEffectivelyDead() && obj->getControllingPlayer() == player && obj->isKindOf( KINDOF_INFANTRY )
+				&& obj->getContainedBy() == nullptr && obj->getAIUpdateInterface() != nullptr )
+			soldiers.push_back( obj );
+	}
+	return soldiers;
+}
+
+// ------------------------------------------------------------------------------------------------
+/** The selected infantry boards the selected vehicles, as evenly as they hold it (enterEvenly). */
+// ------------------------------------------------------------------------------------------------
+bool GameLogic::onBoardEvenly(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &currentlySelectedGroup)
+{
+	Player *msgPlayer = getMessagePlayer(msg);
+	if( !currentlySelectedGroup || msgPlayer == nullptr || !IsTedovichkaPatch() )
+		return false;
+
+	const VecObjectID &ids = currentlySelectedGroup->getAllIDs();
+	std::vector<EvenSeats> vehicles;
+	for( size_t i = 0; i < ids.size(); ++i )
+	{
+		Object *obj = findObjectByID( ids[ i ] );
+		if( ContainModuleInterface *contain = boardableVehicle( obj, msgPlayer ) )
+		{
+			const Int freeSlots = contain->getContainMax() - (Int)contain->getContainCount() - contain->getExtraSlotsInUse();
+			if( freeSlots > 0 )
+			{
+				EvenSeats seat = { obj, contain, freeSlots, 0 };
+				vehicles.push_back( seat );
+			}
+		}
+	}
+	const std::vector<Object *> soldiers = selectedSoldiers( ids, msgPlayer );
+	if( vehicles.empty() || soldiers.empty() )
+		return false;
+	enterEvenly( soldiers, vehicles );
+	return true;
+}
+
+/// How far from the location of the order the buildings are that the infantry garrisons evenly.
+static const Real GARRISON_EVENLY_RADIUS = 250.0f;
+
+// ------------------------------------------------------------------------------------------------
+/** The selected infantry garrisons the buildings around the location of the order as evenly as they hold
+	* it (enterEvenly): the player's own and those of nobody, not those of an enemy, with room. */
+// ------------------------------------------------------------------------------------------------
+bool GameLogic::onGarrisonEvenly(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &currentlySelectedGroup)
+{
+	Player *msgPlayer = getMessagePlayer(msg);
+	if( !currentlySelectedGroup || msgPlayer == nullptr || !IsTedovichkaPatch() || msg->getArgumentCount() < 1
+			|| msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_LOCATION )
+		return false;
+	const Coord3D where = msg->getArgument( 0 )->location;
+
+	std::vector<EvenSeats> buildings;
+	for( Object *obj = getFirstObject(); obj != nullptr; obj = obj->getNextObject() )
+	{
+		if( !obj->isKindOf( KINDOF_STRUCTURE ) || obj->isEffectivelyDead() || obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION )
+				|| obj->testStatus( OBJECT_STATUS_SOLD ) )
+			continue;
+		ContainModuleInterface *contain = obj->getContain();
+		if( contain == nullptr || !contain->isGarrisonable() || contain->getContainMax() <= 0 )
+			continue;
+		const Coord3D *pos = obj->getPosition();
+		const Real dx = pos->x - where.x;
+		const Real dy = pos->y - where.y;
+		if( dx * dx + dy * dy > GARRISON_EVENLY_RADIUS * GARRISON_EVENLY_RADIUS )
+			continue;
+		if( obj->getControllingPlayer() != msgPlayer && msgPlayer->getRelationship( obj->getTeam() ) == ENEMIES )
+			continue;
+		const Int freeSlots = contain->getContainMax() - (Int)contain->getContainCount();
+		if( freeSlots > 0 )
+		{
+			EvenSeats seat = { obj, contain, freeSlots, 0 };
+			buildings.push_back( seat );
+		}
+	}
+	const std::vector<Object *> soldiers = selectedSoldiers( currentlySelectedGroup->getAllIDs(), msgPlayer );
+	if( buildings.empty() || soldiers.empty() )
+		return false;
+	enterEvenly( soldiers, buildings );
+	return true;
+}
+
+// ------------------------------------------------------------------------------------------------
+/** The lock of the queue of the selected producers, on or off as the message says. */
+// ------------------------------------------------------------------------------------------------
+bool GameLogic::onSetQueueLock(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &currentlySelectedGroup)
+{
+	Player *msgPlayer = getMessagePlayer(msg);
+	if( !currentlySelectedGroup || msgPlayer == nullptr || !IsTedovichkaPatch() || msg->getArgumentCount() < 1
+			|| msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_BOOLEAN )
+		return false;
+	const Bool locked = msg->getArgument( 0 )->boolean;
+
+	const VecObjectID &ids = currentlySelectedGroup->getAllIDs();
+	for( size_t i = 0; i < ids.size(); ++i )
+	{
+		Object *obj = findObjectByID( ids[ i ] );
+		if( obj == nullptr || obj->isEffectivelyDead() || obj->getControllingPlayer() != msgPlayer
+				|| obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) || obj->testStatus( OBJECT_STATUS_SOLD ) )
+			continue;
+		ProductionUpdateInterface *production = obj->getProductionUpdateInterface();
+		if( production != nullptr )
+			production->setQueueLocked( locked );
+	}
 
 	return true;
 }

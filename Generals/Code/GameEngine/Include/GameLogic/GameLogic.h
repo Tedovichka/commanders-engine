@@ -286,7 +286,7 @@ private:
 	bool onLogicCrcForPlayback(GameMessage *msg);
 	bool onBeginPathBuild(GameMessage *msg);
 	bool onEndPathBuild(GameMessage *msg);
-	bool onSetRallyPoint(GameMessage *msg);
+	bool onSetRallyPoint(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
 	bool onDoWeapon(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
 	bool onCombatdropAtObject(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
 	bool onCombatdropAtLocation(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
@@ -336,6 +336,9 @@ private:
 	bool onDozerCancelConstruct(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
 	bool onSell(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
 	bool onToggleOvercharge(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
+	bool onBoardEvenly(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
+	bool onSetQueueLock(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
+	bool onGarrisonEvenly(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
 #ifdef ALLOW_SURRENDER
 	bool onDoSurrender(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
 	bool onPickUpPrisoner(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);

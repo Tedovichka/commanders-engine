@@ -2009,8 +2009,9 @@ async function modEntries(archives) {
 }
 
 // Whether an archive of the Community Patch is for all languages or for the one of the game
-// (CommunityPatch.BelongsTo of the lobby): the game would load the archives of every language.
-const LANGUAGE_ARCHIVES = ['600_900_SuperPatch_CoreAudio', '600_900_SuperPatch_CoreLang'];
+// (CommunityPatch.BelongsTo of the lobby): the game would load the archives of every language. The Tedovichka Patch
+// has its texts in one archive for each language too (tools/tedovichka-patch/build-overlay.py).
+const LANGUAGE_ARCHIVES = ['600_900_SuperPatch_CoreAudio', '600_900_SuperPatch_CoreLang', '550_TedovichkaPatch_Lang'];
 function belongsTo(archive, language) {
 	const name = archive.replace(/\.[^.]*$/, '').toLowerCase();
 	for (const prefix of LANGUAGE_ARCHIVES) {

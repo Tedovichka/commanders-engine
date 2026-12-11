@@ -189,6 +189,11 @@ public:
 	virtual const CommandButton* getSpecialPowerConstructionCommandButton() const = 0;
 	virtual void setSpecialPowerConstructionCommandButton( const CommandButton *commandButton ) = 0;
 
+	/** The lock of the queue (the LOCK_QUEUE command button): while it is on, every unit that comes out is queued again,
+		so the queue repeats until the lock is off. Only producers that keep a queue have it. */
+	virtual Bool isQueueLocked() const { return FALSE; }
+	virtual void setQueueLocked( Bool locked ) {}
+
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	/** Replaces the queue with the one the authoritative server sent, without costs or any other
 		side effects. Returns TRUE when entries were added or removed, FALSE when only progress changed. */
@@ -254,6 +259,9 @@ public:
 	virtual const CommandButton* getSpecialPowerConstructionCommandButton() const override { return m_specialPowerConstructionCommandButton; }
 	virtual void setSpecialPowerConstructionCommandButton( const CommandButton *commandButton ) override { m_specialPowerConstructionCommandButton = commandButton; }
 
+	virtual Bool isQueueLocked() const override { return m_queueLocked; }
+	virtual void setQueueLocked( Bool locked ) override;
+
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	virtual Bool friend_setReplicatedQueue( const ReplicatedProductionEntry *entries, Int count ) override;
 #endif
@@ -270,6 +278,9 @@ protected:
 	Bool cancelUnitCreate( ProductionEntry *production );
 
 	void updateDoors();														///< update the door behavior
+
+	void queueAgain( const ThingTemplate *unitType );						///< queue a finished unit again, for the lock of the queue
+	void queueWaitingAgain();														///< queue the units of the lock that waited, as money allows
 
 	struct DoorInfo
 	{
@@ -289,5 +300,8 @@ protected:
 	ModelConditionFlags m_clearFlags;										///< flags to clear from model
 	ModelConditionFlags m_setFlags;											///< flags to set in model
 	Bool								m_flagsDirty;										///< clearFlags/setFlags needs to be set into the model
+	Bool								m_queueLocked;									///< every unit that comes out is queued again
+	std::vector<const ThingTemplate*> m_lockWaiting;		///< units of the lock that could not be queued again yet, as for money, in order
+	UnsignedInt					m_lockRetryFrame;								///< when the waiting units of the lock are tried again
 
 };

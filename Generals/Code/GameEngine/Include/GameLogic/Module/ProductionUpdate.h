@@ -189,6 +189,10 @@ public:
 	virtual const CommandButton* getSpecialPowerConstructionCommandButton() const = 0;
 	virtual void setSpecialPowerConstructionCommandButton( const CommandButton *commandButton ) = 0;
 
+	/** The lock of the queue (the LOCK_QUEUE command button), which only Zero Hour's producers keep. */
+	virtual Bool isQueueLocked() const { return FALSE; }
+	virtual void setQueueLocked( Bool locked ) {}
+
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	/** Replaces the queue with the one the authoritative server sent, without costs or any other
 		side effects. Returns TRUE when entries were added or removed, FALSE when only progress changed. */

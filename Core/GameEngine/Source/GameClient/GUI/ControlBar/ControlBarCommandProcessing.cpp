@@ -32,6 +32,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/BuildAssistant.h"
+#include "Common/TedovichkaPatch.h"
 #include "Common/Money.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
@@ -491,6 +492,9 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 			// send a message to cancel that particular production entry
 			GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_CANCEL_UNIT_CREATE );
 			msg->appendIntegerArgument( productionIDToCancel );
+			// The Tedovichka Patch: several factories selected show the queue of one, which the server is told.
+			if( obj != nullptr && TheInGameUI->getSelectCount() > 1 && IsTedovichkaPatch() )
+				msg->appendObjectIDArgument( obj->getID() );
 
 			break;
 
@@ -773,6 +777,34 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 		{
 
 			TheMessageStream->appendMessage( GameMessage::MSG_TOGGLE_OVERCHARGE );
+			break;
+
+		}
+
+		// --------------------------------------------------------------------------------------------
+		case GUI_COMMAND_BOARD_EVENLY:
+		{
+
+			TheMessageStream->appendMessage( GameMessage::MSG_DO_BOARD_EVENLY );
+			break;
+
+		}
+
+		// --------------------------------------------------------------------------------------------
+		case GUI_COMMAND_LOCK_QUEUE:
+		{
+
+			// one click locks the queues of the selection; when any of them is locked, it unlocks them all
+			Bool anyLocked = FALSE;
+			const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
+			for( DrawableListCIt it = selected->begin(); it != selected->end() && !anyLocked; ++it )
+			{
+				Object *selectedObj = (*it)->getObject();
+				ProductionUpdateInterface *production = selectedObj ? selectedObj->getProductionUpdateInterface() : nullptr;
+				anyLocked = production != nullptr && production->isQueueLocked();
+			}
+			GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_SET_QUEUE_LOCK );
+			msg->appendBooleanArgument( !anyLocked );
 			break;
 
 		}
