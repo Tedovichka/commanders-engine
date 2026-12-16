@@ -36,7 +36,8 @@ the engine runs as a native process.
   - the page needs nothing that Edge or WebKitGTK lacks.
 - What webview does not wrap the shell reaches through its native handles: `ICoreWebView2` and the HWND on
   Windows, `WebKitWebView` on Linux. These are:
-  - the files of the game for the map previews (a virtual host of WebView2, a URI scheme of WebKit);
+  - the files of the game for the map previews (WebView2's WebResourceRequested on a host of its own, a URI scheme
+    of WebKit), served from the folder the shell has when the page asks;
   - bringing the window to the front;
   - turning off the browser's own accelerators and DevTools in a release.
 - **Under Wine (measured on 3 November).** In a copy of Zero Hour's Proton prefix, with Proton Experimental 11

@@ -60,6 +60,14 @@ if (NOT IS_VS6_BUILD)
         if(CMAKE_SIZEOF_VOID_P EQUAL 4)
             add_compile_options(-msse2 -mfpmath=sse)
         endif()
+        # TheSuperHackers @tweak tedovichka 16/12/2026 __FILE__ names a source file by its path in the tree, not by the
+        # absolute path of the machine that built it: the engines that the site and the releases give out kept the
+        # folders of the build machine in their assertion and log strings. Debug information keeps its full paths.
+        include(CheckCXXCompilerFlag)
+        check_cxx_compiler_flag("-fmacro-prefix-map=/a/=" RTS_HAS_MACRO_PREFIX_MAP)
+        if(RTS_HAS_MACRO_PREFIX_MAP)
+            add_compile_options("-fmacro-prefix-map=${CMAKE_SOURCE_DIR}/=")
+        endif()
     endif()
 else()
     if(RTS_BUILD_OPTION_VC6_FULL_DEBUG)

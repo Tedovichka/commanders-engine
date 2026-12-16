@@ -11,7 +11,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <functional>
+#include <mutex>
 
 namespace
 {
@@ -25,7 +27,25 @@ const GUID IID_NavigationStarting = { 0x9adbe429, 0xf36d, 0x432b, { 0x9d, 0xdc, 
 #ifdef SHELL_TEST_HOOKS
 const GUID IID_CapturePreviewCompleted = { 0x697e05e9, 0x3d8f, 0x45fa, { 0x96, 0xf4, 0x8f, 0xfe, 0x1e, 0xde, 0xda, 0xf5 } };
 #endif
-const GUID IID_WebView2_3 = { 0xa0d6df20, 0x3b92, 0x416d, { 0xaa, 0x0c, 0x43, 0x7a, 0x9c, 0x72, 0x78, 0x57 } };
+const GUID IID_WebResourceRequested = { 0xab00b74c, 0x15f1, 0x4646, { 0x80, 0xe8, 0xe7, 0x63, 0x41, 0xd2, 0x5d, 0x71 } };
+const GUID IID_WebView2_2 = { 0x9e8f0cf8, 0xe670, 0x4b5e, { 0xb2, 0xbc, 0x73, 0xe0, 0x61, 0xe3, 0x18, 0x4c } };
+
+/// An address with each %XX made the byte it stands for.
+std::string percentDecoded(const std::string& text)
+{
+	std::string out;
+	for (size_t i = 0; i < text.size(); ++i)
+	{
+		if (text[i] == '%' && i + 2 < text.size() && isxdigit(static_cast<unsigned char>(text[i + 1])) && isxdigit(static_cast<unsigned char>(text[i + 2])))
+		{
+			out += static_cast<char>(std::stoi(text.substr(i + 1, 2), nullptr, 16));
+			i += 2;
+		}
+		else
+			out += text[i];
+	}
+	return out;
+}
 
 /// A COM handler of WebView2 around a function.
 template <typename Interface, typename... Args>
@@ -123,6 +143,22 @@ public:
 			settings->put_IsZoomControlEnabled(FALSE);
 			settings->Release();
 		}
+		// The files of the game (gameFilesBase) come from the folders the shell has when the page asks for them, as on Linux
+		// (WindowGtk.cpp). Not a virtual host mapped to the folder: the folder is found once the page has loaded and asked for
+		// the engine, and WebView2 applies a mapping set then only to the pages loaded after it, so the lobby's had no previews.
+		ICoreWebView2_2* webview2 = nullptr;
+		if (SUCCEEDED(m_webview->QueryInterface(IID_WebView2_2, reinterpret_cast<void**>(&webview2))) && webview2 != nullptr)
+		{
+			webview2->get_Environment(&m_environment);
+			webview2->Release();
+		}
+		for (const wchar_t* host : { ZH_HOST, GENERALS_HOST })
+			m_webview->AddWebResourceRequestedFilter((std::wstring(L"https://") + host + L"/*").c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+		m_webview->add_WebResourceRequested(new Handler<ICoreWebView2WebResourceRequestedEventHandler, ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs*>(
+			IID_WebResourceRequested, [this](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) {
+				serveGameFile(args);
+				return S_OK;
+			}), &token);
 	}
 
 	std::string pageOrigin() override
@@ -137,19 +173,12 @@ public:
 		return origin;
 	}
 
-	/// The files of the game as https://zh.game.commanders.invalid/... for the page, read only.
+	/// The files of the game as https://zh.game.commanders.invalid/... for the page, read only (serveGameFile).
 	void mapGameFiles(const shell::GameFolder& game) override
 	{
-		if (m_webview == nullptr)
-			return;
-		ICoreWebView2_3* webview3 = nullptr;
-		if (FAILED(m_webview->QueryInterface(IID_WebView2_3, reinterpret_cast<void**>(&webview3))) || webview3 == nullptr)
-			return;
-		if (!game.zeroHour.empty())
-			webview3->SetVirtualHostNameToFolderMapping(ZH_HOST, game.zeroHour.c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW);
-		if (!game.generals.empty())
-			webview3->SetVirtualHostNameToFolderMapping(GENERALS_HOST, game.generals.c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW);
-		webview3->Release();
+		std::lock_guard<std::mutex> lock(m_filesLock);
+		m_zeroHour = game.zeroHour;
+		m_generals = game.generals;
 	}
 
 	std::string gameFilesBase(const char* which) override
@@ -332,6 +361,65 @@ private:
 		SetForegroundWindow(m_window);
 	}
 
+	/// The file of the game folder that an address of gameFilesBase names, when it is there; empty otherwise.
+	std::wstring gameFilePath(const std::string& address)
+	{
+		const std::string zh = "https://" + shell::narrow(ZH_HOST) + "/";
+		const std::string generals = "https://" + shell::narrow(GENERALS_HOST) + "/";
+		std::wstring folder;
+		std::string rest;
+		{
+			std::lock_guard<std::mutex> lock(m_filesLock);
+			if (address.rfind(zh, 0) == 0)
+			{
+				folder = m_zeroHour;
+				rest = address.substr(zh.size());
+			}
+			else if (address.rfind(generals, 0) == 0)
+			{
+				folder = m_generals;
+				rest = address.substr(generals.size());
+			}
+		}
+		std::string relative = percentDecoded(rest.substr(0, rest.find_first_of("?#")));
+		if (folder.empty() || relative.empty() || relative.find("..") != std::string::npos || relative.find(':') != std::string::npos
+			|| relative[0] == '/' || relative[0] == '\\')
+			return std::wstring();
+		std::replace(relative.begin(), relative.end(), '/', '\\');
+		const std::wstring path = shell::join(folder, shell::widen(relative));
+		return shell::fileExists(path) ? path : std::wstring();
+	}
+
+	/// https://zh.game.commanders.invalid/<file> or https://generals.game.commanders.invalid/<file>: a file of the game
+	/// folder, read only, for any origin (the fetch of the page), as WindowGtk.cpp serves commanders-game://.
+	void serveGameFile(ICoreWebView2WebResourceRequestedEventArgs* args)
+	{
+		if (m_environment == nullptr)
+			return;
+		ICoreWebView2WebResourceRequest* request = nullptr;
+		if (FAILED(args->get_Request(&request)) || request == nullptr)
+			return;
+		LPWSTR uri = nullptr;
+		const HRESULT got = request->get_Uri(&uri);
+		request->Release();
+		if (FAILED(got) || uri == nullptr)
+			return;
+		const std::wstring path = gameFilePath(shell::narrow(uri));
+		CoTaskMemFree(uri);
+		IStream* stream = nullptr;
+		if (!path.empty() && FAILED(SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_NONE, FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, &stream)))
+			stream = nullptr;
+		ICoreWebView2WebResourceResponse* response = nullptr;
+		if (SUCCEEDED(m_environment->CreateWebResourceResponse(stream, stream != nullptr ? 200 : 404, stream != nullptr ? L"OK" : L"Not Found",
+				L"Content-Type: application/octet-stream\nAccess-Control-Allow-Origin: *", &response)) && response != nullptr)
+		{
+			args->put_Response(response);
+			response->Release();
+		}
+		if (stream != nullptr)
+			stream->Release();
+	}
+
 	/// The engine's window over the client area, which the engine sets itself.
 	void fitEngine()
 	{
@@ -386,6 +474,10 @@ private:
 	HWND m_window = nullptr;
 	ICoreWebView2Controller* m_controller = nullptr;
 	ICoreWebView2* m_webview = nullptr;
+	ICoreWebView2Environment* m_environment = nullptr; ///< Of the webview: the responses of serveGameFile
+	std::mutex m_filesLock;
+	std::wstring m_zeroHour;       ///< The folders of the game for serveGameFile, empty while none was found
+	std::wstring m_generals;
 	WINDOWPLACEMENT m_placement = { sizeof(WINDOWPLACEMENT) };
 	LONG_PTR m_style = 0;
 	bool m_matchMode = false;      ///< An engine of before plays a match: the whole screen
