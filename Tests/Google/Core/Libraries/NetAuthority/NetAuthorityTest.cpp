@@ -1250,6 +1250,79 @@ TEST(NetAuthorityInterest, GhostBecomesLiveWhenSeenAgain)
 	EXPECT_EQ(interest.getView(0).find(2)->second.health, 10);
 }
 
+// An enemy's infantry captures the player's oil derrick, whose sight was the player's only one there: the ghost shows
+// the derrick as the enemy's, not as the player's own, which the player's infantry would never capture back.
+TEST(NetAuthorityInterest, OwnStructureCapturedOutOfSightShowsItsNewOwner)
+{
+	std::vector<EntityInfo> entities;
+	entities.push_back(makeEntity(1, makeTank(0, 5000.0f, 0.0f)));      // a unit of player 0, far away
+	entities.push_back(makeEntity(2, makeTank(0, 50.0f, 0.0f), true));  // the derrick of player 0
+
+	TestOracle oracle(&entities);
+	InterestManager interest(2);
+	interest.update(entities, oracle);
+	ASSERT_EQ(interest.getView(0).count(2), 1u);
+	EXPECT_FALSE(interest.isGhost(0, 2));
+
+	entities[1].state.owner = 1;
+	interest.update(entities, oracle);
+	ASSERT_EQ(interest.getView(0).count(2), 1u);
+	EXPECT_TRUE(interest.isGhost(0, 2));
+	EXPECT_EQ(interest.getView(0).find(2)->second.owner, 1);
+	EXPECT_FALSE(interest.isGhost(1, 2));
+
+	// What happens to it later stays out of sight.
+	entities[1].state.health = 10;
+	interest.update(entities, oracle);
+	EXPECT_TRUE(interest.isGhost(0, 2));
+	EXPECT_EQ(interest.getView(0).find(2)->second.health, UINT8_MAX);
+
+	// The player comes back and sees it as it is.
+	entities[0].state.x = quantizePosition(0.0f);
+	interest.update(entities, oracle);
+	EXPECT_FALSE(interest.isGhost(0, 2));
+	EXPECT_EQ(interest.getView(0).find(2)->second.owner, 1);
+	EXPECT_EQ(interest.getView(0).find(2)->second.health, 10);
+}
+
+// The same for a structure of an ally (players 0 and 2 are allies).
+TEST(NetAuthorityInterest, AlliedStructureCapturedOutOfSightShowsItsNewOwner)
+{
+	std::vector<EntityInfo> entities;
+	entities.push_back(makeEntity(1, makeTank(0, 5000.0f, 0.0f)));
+	entities.push_back(makeEntity(2, makeTank(2, 50.0f, 0.0f), true));
+
+	TestOracle oracle(&entities);
+	InterestManager interest(3);
+	interest.update(entities, oracle);
+	entities[1].state.owner = 1;
+	interest.update(entities, oracle);
+
+	ASSERT_EQ(interest.getView(0).count(2), 1u);
+	EXPECT_TRUE(interest.isGhost(0, 2));
+	EXPECT_EQ(interest.getView(0).find(2)->second.owner, 1);
+}
+
+// An enemy structure seen once and captured by another player out of sight keeps the state the player last saw.
+TEST(NetAuthorityInterest, EnemyStructureCapturedOutOfSightStaysAsLastSeen)
+{
+	std::vector<EntityInfo> entities;
+	entities.push_back(makeEntity(1, makeTank(0, 0.0f, 0.0f)));
+	entities.push_back(makeEntity(2, makeTank(1, 50.0f, 0.0f), true));
+
+	TestOracle oracle(&entities);
+	InterestManager interest(4);
+	interest.update(entities, oracle);
+	entities[0].state.x = quantizePosition(5000.0f);
+	interest.update(entities, oracle);
+	ASSERT_TRUE(interest.isGhost(0, 2));
+
+	entities[1].state.owner = 3;
+	interest.update(entities, oracle);
+	EXPECT_TRUE(interest.isGhost(0, 2));
+	EXPECT_EQ(interest.getView(0).find(2)->second.owner, 1);
+}
+
 TEST(NetAuthorityInterest, MapStructuresInTheFogAreKnownFrozen)
 {
 	std::vector<EntityInfo> entities;

@@ -202,7 +202,8 @@ void InterestManager::updatePlayer(int player, const VisibilityOracle& oracle)
 	// stays a ghost with its last seen state, until the player sees its location again.
 	// TheSuperHackers @performance tedovichka 01/11/2026 The location of a ghost stays the same, and so
 	// does its key, which the oracle answers for without finding the place of the location every frame.
-	const auto keepGhost = [&](size_t index)
+	// TheSuperHackers @bugfix tedovichka 18/12/2026 With now, the state the ghost takes instead of the last seen one.
+	const auto keepGhost = [&](size_t index, const EntityState* now = nullptr)
 	{
 		if ((old.flags[index] & KNOWN_STRUCTURE) == 0)
 			return;
@@ -212,7 +213,7 @@ void InterestManager::updatePlayer(int player, const VisibilityOracle& oracle)
 			key = oracle.locationKey(entry.second.x, entry.second.y);
 		if (oracle.canSeeLocationKey(player, key, entry.second.x, entry.second.y))
 			return;
-		nextView.pushBack(entry.first, entry.second);
+		nextView.pushBack(entry.first, now != nullptr ? *now : entry.second);
 		nextFlags.push_back(KNOWN_STRUCTURE | KNOWN_GHOST);
 		nextKeys.push_back(key);
 	};
@@ -246,7 +247,16 @@ void InterestManager::updatePlayer(int player, const VisibilityOracle& oracle)
 		}
 		else if (knownBefore)
 		{
-			keepGhost(o);
+			// TheSuperHackers @bugfix tedovichka 18/12/2026 A structure of the player or of an ally that another
+			// player captured, like an oil derrick that an enemy's infantry took: the structure gave the player its
+			// sight, which the capture took away in the same frame, so the ghost kept the last seen state, the
+			// player's own. The client went on showing it as the player's, which its infantry would not capture,
+			// until the player saw the place again. The game tells the victim of the loss (EVA's building stolen): the
+			// ghost takes the state of the structure as it went out of sight.
+			const EntityState& last = oldIt->second;
+			const bool lostToOther = (old.flags[o] & KNOWN_GHOST) == 0 && isOwnOrAlliedNow(player, last.owner, oracle)
+				&& !isOwnOrAlliedNow(player, entity.state.owner, oracle);
+			keepGhost(o, lostToOther ? &entity.state : nullptr);
 		}
 
 		if (knownBefore)

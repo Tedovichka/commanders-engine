@@ -1596,9 +1596,13 @@ Bool ActionManager::canDoSpecialPowerAtLocation( const Object *obj, const Coord3
 #if RETAIL_COMPATIBLE_CRC
 				return ThePartitionManager->getShroudStatusForPlayer( obj->getControllingPlayer()->getPlayerIndex(), loc ) != CELLSHROUD_SHROUDED;
 #else
+				// TheSuperHackers @bugfix tedovichka 18/12/2026 Without a ReferenceObject the module names no building to
+				// place, as mods leave it out for powers of their own that put down an object, like the laser fences
+				// of Contra's Laser General or the tunnel trap of its Demolition General: the game has nothing to
+				// test the placement with, and every one of them was refused. Those get the check of the retail game.
 				const ThingTemplate* referenceThing = mod->getReferenceThingTemplate();
 				if (!referenceThing)
-					return FALSE;
+					return ThePartitionManager->getShroudStatusForPlayer( obj->getControllingPlayer()->getPlayerIndex(), loc ) != CELLSHROUD_SHROUDED;
 
 				const Real angle = referenceThing->getPlacementViewAngle();
 

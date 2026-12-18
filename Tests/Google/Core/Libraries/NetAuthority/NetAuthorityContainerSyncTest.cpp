@@ -130,6 +130,34 @@ void makeBikeWithRebel(Puppet& puppet)
 	puppet.m_changed.clear();
 }
 
+/// AuthoritativeClient::matchWorldToView destroys an object that the view no longer has, before it applies the
+/// containers: releaseVanishedRider first, then GameLogic::destroyObject, whose Object::onDestroy takes the object out of
+/// a container that still has it as an ordinary removal.
+void destroyVanished(Puppet& puppet, EntityId id)
+{
+	Thing& thing = puppet[id];
+	releaseVanishedRider(puppet, thing);
+	if (Thing* container = puppet.containerOf(thing))
+		puppet.remove(*container, thing, false);
+	thing.destroyed = true;
+}
+
+const EntityId WIDOW = 60;
+const EntityId WALK_RIDER = 61; ///< The rider of the Widow's mode on the ground, its initial payload
+const EntityId JUMP_RIDER = 62; ///< The rider that the jump makes inside it
+const EntityId LAND_RIDER = 63; ///< The rider of the landing after the jump
+
+/// A unit whose mode a rider of its own sets, like Contra's Widow or Omega Cannon: a RiderChangeContain.
+void makeWidow(Puppet& puppet)
+{
+	puppet.make(WIDOW, true, true);
+	puppet.make(WALK_RIDER);
+	puppet.make(JUMP_RIDER);
+	puppet.make(LAND_RIDER);
+	applyContainers(puppet, viewOf({ { WIDOW, 0 }, { WALK_RIDER, WIDOW } }));
+	puppet.m_changed.clear();
+}
+
 } // namespace
 
 TEST(NetAuthorityContainerSync, RiderGetsOnBike)
@@ -270,4 +298,72 @@ TEST(NetAuthorityContainerSync, MissingContainer)
 	EXPECT_EQ(puppet[REBEL].in, 0u);
 	EXPECT_FALSE(puppet[REBEL].held);
 	EXPECT_EQ(puppet.m_changed, std::vector<EntityId>({ REBEL }));
+}
+
+// Contra X, a Cybernetic General's Widow jumps (SpecialAbilityWidowJump): the jump's rider gets in, the server evacuates
+// the rider it had, who dies outside within a frame. The next view has no old rider at all. The client took him out of
+// the Widow as one who got off, scuttled it, and the Widow was unselectable for the rest of the match.
+TEST(NetAuthorityContainerSync, RiderOfModeVanishesKeepsUnitSelectable)
+{
+	Puppet puppet;
+	makeWidow(puppet);
+
+	destroyVanished(puppet, WALK_RIDER);
+	applyContainers(puppet, viewOf({ { WIDOW, 0 }, { JUMP_RIDER, WIDOW } }));
+
+	EXPECT_FALSE(puppet[WIDOW].unselectable);
+	EXPECT_EQ(puppet[WIDOW].riders, std::vector<EntityId>({ JUMP_RIDER }));
+	EXPECT_EQ(puppet[JUMP_RIDER].in, WIDOW);
+	EXPECT_TRUE(puppet[JUMP_RIDER].held);
+	EXPECT_EQ(puppet.find(WALK_RIDER), nullptr);
+}
+
+// The mode switches again and again, as the Omega Cannon's rider of its normal mode after each shot: the unit stays
+// selectable.
+TEST(NetAuthorityContainerSync, RidersOfModeVanishOneAfterAnother)
+{
+	Puppet puppet;
+	makeWidow(puppet);
+
+	destroyVanished(puppet, WALK_RIDER);
+	applyContainers(puppet, viewOf({ { WIDOW, 0 }, { JUMP_RIDER, WIDOW } }));
+	destroyVanished(puppet, JUMP_RIDER);
+	applyContainers(puppet, viewOf({ { WIDOW, 0 }, { LAND_RIDER, WIDOW } }));
+
+	EXPECT_FALSE(puppet[WIDOW].unselectable);
+	EXPECT_EQ(puppet[WIDOW].riders, std::vector<EntityId>({ LAND_RIDER }));
+}
+
+// A Combat Cycle whose rider got off and died before any view showed him: the client does not scuttle the bike on its
+// own; the server scuttled it, and the status it sends makes the bike unselectable.
+TEST(NetAuthorityContainerSync, VanishedRiderLeavesScuttlingToServer)
+{
+	Puppet puppet;
+	makeBikeWithRebel(puppet);
+
+	destroyVanished(puppet, REBEL);
+	applyContainers(puppet, viewOf({ { BIKE, 0 }, { JARMEN, 0 } }));
+
+	EXPECT_FALSE(puppet[BIKE].unselectable);
+	EXPECT_TRUE(puppet[BIKE].riders.empty());
+}
+
+// A passenger of a transport that is no RiderChangeContain dies inside it: the release leaves it to the ordinary removal.
+TEST(NetAuthorityContainerSync, VanishedPassengerOfTransport)
+{
+	const EntityId humvee = 50;
+	const EntityId first = 51;
+	const EntityId second = 52;
+	Puppet puppet;
+	puppet.make(humvee, true);
+	puppet.make(first);
+	puppet.make(second);
+	applyContainers(puppet, viewOf({ { humvee, 0 }, { first, humvee }, { second, humvee } }));
+
+	destroyVanished(puppet, first);
+	applyContainers(puppet, viewOf({ { humvee, 0 }, { second, humvee } }));
+
+	EXPECT_EQ(puppet[humvee].riders, std::vector<EntityId>({ second }));
+	EXPECT_FALSE(puppet[humvee].unselectable);
+	EXPECT_TRUE(puppet[second].held);
 }

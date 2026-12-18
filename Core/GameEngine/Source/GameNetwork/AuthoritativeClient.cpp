@@ -2999,6 +2999,9 @@ private:
 				// the server removed it, so its death never showed. The game announces it all the same.
 				if (missing && complete && !object->isEffectivelyDead() && object->getContainedBy() == nullptr)
 					announceLoss(*object);
+				// A rider of a unit's mode that died at once outside, unseen: his unit is not scuttled.
+				ContainerWorld riders(m_applied);
+				NetAuthority::releaseVanishedRider(riders, *object);
 				TheGameLogic->destroyObject(object);
 				m_applied.erase(static_cast<EntityId>(object->getID()));
 				m_owned.erase(object->getID());

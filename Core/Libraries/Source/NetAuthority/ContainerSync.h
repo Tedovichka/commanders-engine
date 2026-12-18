@@ -43,6 +43,7 @@ namespace NetAuthority
 ///   release(rider)              lets a rider go whom a RiderChangeContain held while he rode
 ///   add(container, rider)       puts the rider in
 ///   changed(EntityId)           the rider's state is to be applied again: the container changed where and how it shows
+/// releaseVanishedRider below uses the same World.
 template <class World>
 void applyContainers(World& world, const EntityMap& view)
 {
@@ -88,6 +89,22 @@ void applyContainers(World& world, const EntityMap& view)
 		}
 		world.changed(id);
 	}
+}
+
+/// TheSuperHackers @bugfix tedovichka 18/12/2026 Before the client destroys an object that the view no longer has: a
+/// rider of a RiderChangeContain leaves it as in a swap of riders, which does not scuttle the bike. Mods switch the
+/// mode of a unit by its rider, an object of their own that a special power or a weapon makes inside the unit, like
+/// the jump of a Widow or the shield of an Omega Cannon in Contra: the new rider's entry evacuates the old one, who
+/// dies outside within a frame or two, out of the hold of the transport. No view showed him out, so the client
+/// destroyed him while he rode, and its RiderChangeContain::onRemoving scuttled the unit, which made it unselectable
+/// for good: the server never scuttled it, so its status never told the client to clear it. A bike that the server
+/// scuttled is unselectable by the status that the server sends (since protocol 16).
+template <class World, class Thing>
+void releaseVanishedRider(World& world, Thing& rider)
+{
+	auto* container = world.containerOf(rider);
+	if (container != nullptr && world.hasContain(*container) && world.isRiderChange(*container))
+		world.remove(*container, rider, true);
 }
 
 } // namespace NetAuthority
