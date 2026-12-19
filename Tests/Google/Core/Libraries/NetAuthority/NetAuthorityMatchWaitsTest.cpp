@@ -345,3 +345,186 @@ TEST(NetAuthorityMatchWaits, LeavingOnPurposeIsASurrender)
 	EXPECT_TRUE(match.waits.getWaiting().empty());
 	EXPECT_EQ(match.waits.getVoters(), std::set<int>({ 0 }));
 }
+
+namespace
+{
+
+// A match of one human in slot 0 against computer players, which the waits do not know: their slots are not in the
+// game. The pause of the solo match lasts 1 hour, as a stand may set soloPauseSeconds.
+struct SoloMatch : Match
+{
+	static WaitTimes soloTimes()
+	{
+		WaitTimes times = standTimes();
+		times.soloPauseSeconds = 3600;
+		return times;
+	}
+
+	SoloMatch()
+		: Match(4, soloTimes())
+	{
+		for (size_t slot = 1; slot < inGame.size(); ++slot)
+		{
+			inGame[slot] = false;
+			facts[slot].connected = false;
+		}
+		waits.setSolo(true);
+	}
+
+	void pause()
+	{
+		waits.onVote(0, MatchWaits::VOTE_PAUSE, -1, inGame);
+		frames(1);
+	}
+};
+
+} // namespace
+
+// One human against computer players: his pause is agreed at once, and does not end by itself after pauseSeconds. It
+// lasts until he goes on.
+TEST(NetAuthorityMatchWaits, TheSoloPauseLastsUntilThePlayerGoesOn)
+{
+	SoloMatch match;
+	match.pause();
+	EXPECT_TRUE(match.host.said("1 of 1 players agree to the pause that slot 0 asked for"));
+	EXPECT_TRUE(match.host.said("the pause of the solo match lasts until its player goes on, at most 3600 seconds"));
+	EXPECT_EQ(match.waits.getPausedBySlot(), 0);
+	EXPECT_EQ(match.waits.getAgreedPauseFramesLeft(), 3600 * FPS - 1);
+
+	// Far beyond the pauseSeconds of the others, 10 s, it goes on.
+	match.seconds(10 * 60);
+	EXPECT_EQ(match.waits.getPausedBySlot(), 0);
+	EXPECT_GT(match.waits.getAgreedPauseFramesLeft(), 0u);
+	EXPECT_TRUE(match.inGame[0]);
+
+	// He goes on: it ends at once, and he plays on.
+	match.waits.onVote(0, MatchWaits::VOTE_RESUME, -1, match.inGame);
+	match.frames(1);
+	EXPECT_TRUE(match.host.said("every player wants to go on"));
+	EXPECT_EQ(match.waits.getAgreedPauseFramesLeft(), 0u);
+	EXPECT_EQ(match.waits.getPausedBySlot(), -1);
+	EXPECT_FALSE(match.waits.hasSoloPauseRunOut());
+	EXPECT_TRUE(match.inGame[0]);
+	EXPECT_TRUE(match.host.destroyed.empty());
+}
+
+// The pause of a solo match that runs its soloPauseSeconds out ends the match, as if he had left: his base blows up, he
+// is out of the game, and the server learns that it ends the match.
+TEST(NetAuthorityMatchWaits, ASoloPauseThatRunsItsTimeOutEndsTheMatch)
+{
+	SoloMatch match;
+	match.pause();
+	match.frames(3600 * FPS - 2);
+	EXPECT_EQ(match.waits.getAgreedPauseFramesLeft(), 1u);
+	EXPECT_FALSE(match.waits.hasSoloPauseRunOut());
+	EXPECT_TRUE(match.inGame[0]);
+	match.frames(1);
+	EXPECT_TRUE(match.host.said("the pause of the solo match ran its 3600 seconds out: slot 0 leaves the match"));
+	EXPECT_TRUE(match.waits.hasSoloPauseRunOut());
+	EXPECT_EQ(match.waits.getAgreedPauseFramesLeft(), 0u);
+	EXPECT_EQ(match.waits.getPausedBySlot(), -1);
+	EXPECT_EQ(match.host.destroyed, std::vector<int>({ 0 }));
+	EXPECT_FALSE(match.inGame[0]);
+	EXPECT_TRUE(match.waits.getVoters().empty());
+
+	// The default is a day.
+	EXPECT_EQ(WaitTimes().soloPauseSeconds, 24u * 60 * 60);
+}
+
+// During the pause of a solo match its player may close the game and come back while it lasts: his rejoin window
+// stands, even spent. Away when it runs out, he leaves the match all the same.
+TEST(NetAuthorityMatchWaits, ThePlayerOfASoloPauseMayGoAwayWhileItLasts)
+{
+	SoloMatch match;
+	match.pause();
+	match.facts[0].connected = false;
+	match.waits.onDisconnected(0, false, false, match.inGame);
+	EXPECT_TRUE(match.host.said("slot 0 lost the connection during the pause of the solo match"));
+	EXPECT_TRUE(match.waits.isAwaitingRejoin(0));
+
+	// Far beyond his rejoin window of 20 s, the match waits for him, his time standing.
+	match.seconds(30 * 60);
+	ASSERT_NE(match.waiting(0), nullptr);
+	EXPECT_EQ(match.secondsLeft(0), 20u);
+	EXPECT_TRUE(match.inGame[0]);
+	EXPECT_GT(match.waits.getAgreedPauseFramesLeft(), 0u);
+
+	// Back, he goes on.
+	match.back(0);
+	match.frames(1);
+	EXPECT_TRUE(match.host.said("slot 0 is back"));
+	match.waits.onVote(0, MatchWaits::VOTE_RESUME, -1, match.inGame);
+	match.frames(1);
+	EXPECT_EQ(match.waits.getAgreedPauseFramesLeft(), 0u);
+	EXPECT_TRUE(match.inGame[0]);
+	EXPECT_TRUE(match.host.destroyed.empty());
+
+	// Away again in a new pause, with his rejoin window spent: it waits for him; he does not come back in time.
+	SoloMatch spent;
+	spent.silent(0);
+	spent.seconds(21);
+	EXPECT_EQ(spent.waits.getPauseLeft(0), 0u);
+	spent.back(0);
+	spent.frames(1);
+	spent.pause();
+	spent.facts[0].connected = false;
+	spent.waits.onDisconnected(0, false, false, spent.inGame);
+	EXPECT_FALSE(spent.host.said("slot 0 left the game"));
+	spent.frames(3600 * FPS - 2);
+	ASSERT_NE(spent.waiting(0), nullptr);
+	EXPECT_TRUE(spent.inGame[0]);
+	spent.frames(1);
+	EXPECT_TRUE(spent.host.said("slot 0 leaves the match"));
+	EXPECT_TRUE(spent.waits.hasSoloPauseRunOut());
+	EXPECT_EQ(spent.host.destroyed, std::vector<int>({ 0 }));
+	EXPECT_FALSE(spent.inGame[0]);
+	EXPECT_EQ(spent.waiting(0), nullptr);
+}
+
+// The player of a solo match who leaves on purpose during its pause surrenders: nobody is left, the pause ends at once,
+// and the server ends the match as one that every player left.
+TEST(NetAuthorityMatchWaits, TheSoloPauseEndsWhenItsPlayerLeaves)
+{
+	SoloMatch match;
+	match.pause();
+	match.facts[0].connected = false;
+	match.waits.onDisconnected(0, true, false, match.inGame);
+	EXPECT_TRUE(match.host.said("slot 0 left the game"));
+	match.frames(1);
+	EXPECT_TRUE(match.host.said("the player of the solo match left it during its pause, which ends"));
+	EXPECT_EQ(match.waits.getAgreedPauseFramesLeft(), 0u);
+	EXPECT_FALSE(match.waits.hasSoloPauseRunOut());
+	EXPECT_EQ(match.host.destroyed, std::vector<int>({ 0 }));
+}
+
+// Two humans: nothing of the solo match. Their pause takes both and lasts pauseSeconds, also when one of them goes away
+// and the other is the only one who can vote; the rejoin window of the one away runs as before.
+TEST(NetAuthorityMatchWaits, OfTwoHumansThePauseStillLastsItsSeconds)
+{
+	Match match(2);
+	EXPECT_FALSE(match.waits.isSolo());
+	match.waits.onVote(0, MatchWaits::VOTE_PAUSE, -1, match.inGame);
+	match.waits.onVote(1, MatchWaits::VOTE_PAUSE, -1, match.inGame);
+	match.frames(1);
+	ASSERT_EQ(match.waits.getAgreedPauseFramesLeft(), 10 * FPS - 1);
+	EXPECT_FALSE(match.host.said("solo match"));
+
+	// One goes away: one voter is left, the pause still lasts its 10 s, and his rejoin window runs meanwhile.
+	match.facts[1].connected = false;
+	match.waits.onDisconnected(1, false, false, match.inGame);
+	match.frames(1);
+	EXPECT_EQ(match.waits.getVoters(), std::set<int>({ 0 }));
+	match.frames(10 * FPS - 3);
+	EXPECT_EQ(match.waits.getAgreedPauseFramesLeft(), 1u);
+	EXPECT_EQ(match.secondsLeft(1), 11u);
+	match.frames(1);
+	EXPECT_EQ(match.waits.getAgreedPauseFramesLeft(), 0u);
+	EXPECT_EQ(match.waits.getPausedBySlot(), -1);
+	EXPECT_FALSE(match.waits.hasSoloPauseRunOut());
+	EXPECT_TRUE(match.inGame[0]);
+	EXPECT_TRUE(match.inGame[1]);
+	EXPECT_TRUE(match.host.destroyed.empty());
+
+	// The default of the pause of two or more stays a minute.
+	EXPECT_EQ(WaitTimes().pauseSeconds, 60u);
+}

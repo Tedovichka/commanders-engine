@@ -18,6 +18,7 @@
 
 #include "MatchWaits.h"
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <iterator>
@@ -52,12 +53,20 @@ void MatchWaits::onDisconnected(int slot, bool requested, bool defeated, std::ve
 	const size_t index = static_cast<size_t>(slot);
 	if (slot < 0 || index >= inGame.size() || !inGame[index])
 		return;
-	if (requested || m_pauseLeft[index] == 0 || defeated)
+	// The player of a solo match may go away while his pause lasts, with or without waiting time left.
+	const bool soloPause = m_solo && m_agreedPauseLeft > 0;
+	if (requested || (m_pauseLeft[index] == 0 && !soloPause) || defeated)
 	{
 		// Leaving on purpose is surrender. So is running out of waiting time.
 		logf("slot %d left the game", slot);
 		m_host.selfDestruct(slot);
 		inGame[index] = false;
+	}
+	else if (soloPause)
+	{
+		m_awaitingRejoin[index] = true;
+		logf("slot %d lost the connection during the pause of the solo match, which waits for him up to %u more seconds", slot,
+			static_cast<unsigned>(m_agreedPauseLeft / m_times.framesPerSecond));
 	}
 	else
 	{
@@ -123,6 +132,8 @@ void MatchWaits::update(const std::vector<SlotFacts>& facts, int playerSlots, st
 			m_voters.insert(slot);
 	}
 	const uint32_t votesNeeded = m_voters.empty() ? 0 : static_cast<uint32_t>(m_voters.size() / 2 + 1);
+	// While the pause of a solo match lasts, its player may be away: his waiting time neither runs nor needs to be left.
+	const bool soloPause = m_solo && m_agreedPauseLeft > 0;
 
 	// The game waits for players who lost the connection or went silent, while they have waiting time left, and until
 	// the players vote to kick them. A vote to wait gives a player more time.
@@ -142,7 +153,7 @@ void MatchWaits::update(const std::vector<SlotFacts>& facts, int playerSlots, st
 			m_awaitingRejoin[index] = false;
 			logf("slot %d is back", slot);
 		}
-		const bool waitFor = (m_awaitingRejoin[index] || fact.lost) && m_pauseLeft[index] > 0 && !fact.defeated;
+		const bool waitFor = (m_awaitingRejoin[index] || fact.lost) && (m_pauseLeft[index] > 0 || soloPause) && !fact.defeated;
 		if (!waitFor)
 		{
 			m_kickVotes[index].clear();
@@ -181,7 +192,8 @@ void MatchWaits::update(const std::vector<SlotFacts>& facts, int playerSlots, st
 				static_cast<unsigned>(m_times.voteWaitSeconds), slot, static_cast<unsigned>(m_waitExtensions[index]),
 				static_cast<unsigned>(m_waitedFrames[index] / m_times.framesPerSecond));
 		}
-		--m_pauseLeft[index];
+		if (!soloPause)
+			--m_pauseLeft[index];
 		++m_waitedFrames[index];
 		Waiting waiting;
 		waiting.slot = slot;
@@ -205,7 +217,10 @@ void MatchWaits::update(const std::vector<SlotFacts>& facts, int playerSlots, st
 			logf("%u of %u players agree to the pause that slot %d asked for", static_cast<unsigned>(m_pauseApprovals.size()),
 				static_cast<unsigned>(m_voters.size()), m_pauseRequestSlot);
 			m_pausedBySlot = m_pauseRequestSlot;
-			m_agreedPauseLeft = m_times.pauseSeconds * m_times.framesPerSecond;
+			m_agreedPauseLeft = (m_solo ? m_times.soloPauseSeconds : m_times.pauseSeconds) * m_times.framesPerSecond;
+			if (m_solo)
+				logf("the pause of the solo match lasts until its player goes on, at most %u seconds",
+					static_cast<unsigned>(m_times.soloPauseSeconds));
 			m_resumeVotes.clear();
 			m_pauseRequestSlot = -1;
 			m_pauseApprovals.clear();
@@ -226,14 +241,40 @@ void MatchWaits::update(const std::vector<SlotFacts>& facts, int playerSlots, st
 	{
 		for (std::set<int>::iterator it = m_resumeVotes.begin(); it != m_resumeVotes.end();)
 			it = m_voters.count(*it) != 0 ? std::next(it) : m_resumeVotes.erase(it);
+		bool playerInGame = false;
+		for (int slot = 0; slot < slots && slot < playerSlots; ++slot)
+			playerInGame |= inGame[static_cast<size_t>(slot)];
 		if (!m_voters.empty() && m_resumeVotes.size() >= m_voters.size())
 		{
 			logf("every player wants to go on");
 			m_agreedPauseLeft = 0;
 		}
-		else
+		else if (m_solo && !playerInGame)
 		{
-			--m_agreedPauseLeft;
+			// Nobody is left to go on: the match ends as one that every player left.
+			logf("the player of the solo match left it during its pause, which ends");
+			m_agreedPauseLeft = 0;
+		}
+		else if (--m_agreedPauseLeft == 0 && m_solo)
+		{
+			// The pause of a solo match does not end by itself: its player leaves the match, which ends.
+			for (int slot = 0; slot < slots && slot < playerSlots; ++slot)
+			{
+				const size_t index = static_cast<size_t>(slot);
+				if (!inGame[index])
+					continue;
+				logf("the pause of the solo match ran its %u seconds out: slot %d leaves the match",
+					static_cast<unsigned>(m_times.soloPauseSeconds), slot);
+				m_host.selfDestruct(slot);
+				inGame[index] = false;
+				m_awaitingRejoin[index] = false;
+				m_kickVotes[index].clear();
+				m_waitVotes[index].clear();
+				m_waiting.erase(std::remove_if(m_waiting.begin(), m_waiting.end(),
+					[slot](const Waiting& waiting) { return waiting.slot == slot; }), m_waiting.end());
+				m_voters.erase(slot);
+			}
+			m_soloPauseRanOut = true;
 		}
 		if (m_agreedPauseLeft == 0)
 		{

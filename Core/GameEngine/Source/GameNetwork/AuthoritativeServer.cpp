@@ -1227,6 +1227,9 @@ struct ServerSettings
 	// TheSuperHackers @feature tedovichka 04/11/2026 The times of the waits, set shorter by tests, which need not wait out a minute.
 	uint32_t voteWaitSeconds = VOTE_WAIT_SECONDS;         ///< What a vote to wait adds for a player the game waits for
 	uint32_t pauseSeconds = PAUSE_SECONDS;                ///< The pause that the players agreed to
+	// TheSuperHackers @feature tedovichka 19/12/2026 The pause of a match of one human against computer players: it lasts
+	// until he goes on, at most this long, then the match ends as one that every player left, which frees the game slot.
+	uint32_t soloPauseSeconds = SOLO_PAUSE_SECONDS;
 	uint32_t pauseRequestSeconds = PAUSE_REQUEST_SECONDS; ///< The time to agree to a pause that a player asked for
 	uint32_t lostAfterSeconds = 10;        ///< The silence after which the others hear of a player and the game waits for him
 	uint32_t timeoutSeconds = 15;          ///< The silence after which his session ends; he may connect again
@@ -1346,16 +1349,19 @@ void clampWaitTimes(ServerSettings& settings)
 	settings.lostAfterSeconds = within(settings.lostAfterSeconds, 2, settings.timeoutSeconds - 1);
 	settings.voteWaitSeconds = within(settings.voteWaitSeconds, 5, 600);
 	settings.pauseSeconds = within(settings.pauseSeconds, 5, 600);
+	settings.soloPauseSeconds = within(settings.soloPauseSeconds, 5, 7 * 24 * 60 * 60);
 	settings.pauseRequestSeconds = within(settings.pauseRequestSeconds, 3, 120);
 	settings.timeScale = within(settings.timeScale, 1, 8);
 	if (settings.timeScale > 1)
 		AuthorityLog("the game runs %u times as fast as the real time, for a test stand: its times in seconds are seconds of the game, "
 			"those of the connections real ones", static_cast<unsigned>(settings.timeScale));
 	AuthorityLog("a silent player is lost after %u s and his session ends after %u s; the game waits %u s in all for each who lost "
-		"the connection, a vote to wait adds %u s; a pause lasts %u s, and the others have %u s to agree to it",
+		"the connection, a vote to wait adds %u s; a pause lasts %u s, and the others have %u s to agree to it; the pause of a match "
+		"of one human against computer players lasts until he goes on, at most %u s",
 		static_cast<unsigned>(settings.lostAfterSeconds), static_cast<unsigned>(settings.timeoutSeconds),
 		static_cast<unsigned>(settings.rejoinWindowSeconds), static_cast<unsigned>(settings.voteWaitSeconds),
-		static_cast<unsigned>(settings.pauseSeconds), static_cast<unsigned>(settings.pauseRequestSeconds));
+		static_cast<unsigned>(settings.pauseSeconds), static_cast<unsigned>(settings.pauseRequestSeconds),
+		static_cast<unsigned>(settings.soloPauseSeconds));
 }
 
 bool loadSettings(const std::string& path, ServerSettings& out)
@@ -1622,6 +1628,10 @@ bool loadSettings(const std::string& path, ServerSettings& out)
 		else if (key == "pauseSeconds")
 		{
 			out.pauseSeconds = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
+		}
+		else if (key == "soloPauseSeconds")
+		{
+			out.soloPauseSeconds = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
 		}
 		else if (key == "pauseRequestSeconds")
 		{
@@ -5117,12 +5127,20 @@ Int AuthoritativeServer::run()
 	waitTimes.rejoinWindowSeconds = settings.rejoinWindowSeconds;
 	waitTimes.voteWaitSeconds = settings.voteWaitSeconds;
 	waitTimes.pauseSeconds = settings.pauseSeconds;
+	waitTimes.soloPauseSeconds = settings.soloPauseSeconds;
 	waitTimes.pauseRequestSeconds = settings.pauseRequestSeconds;
 	ServerWaitsHost waitsHost(commandSource);
 	MatchWaits waits(MAX_SLOTS, waitTimes, waitsHost);
+	// TheSuperHackers @feature tedovichka 19/12/2026 One human against computer players: nobody else waits for his pause,
+	// which does not end by itself (the clients count the humans of the game too, soloMatch of AuthoritativeClient).
+	waits.setSolo(expectedPlayers == 1);
+	if (waits.isSolo())
+		AuthorityLog("a match of one human against computer players: his pause lasts until he goes on, at most %u s",
+			static_cast<unsigned>(settings.soloPauseSeconds));
 	std::vector<MatchWaits::SlotFacts> slotFacts(MAX_SLOTS);
 	ReplicatedPause sentPause;
 	UnsignedInt commandsDuringPause = 0;
+	Bool soloPauseRanOut = FALSE;
 
 	uint32_t framesWithoutPlayers = 0;
 	// How long the server works on a frame, to know how many games one core can run.
@@ -5212,6 +5230,14 @@ Int AuthoritativeServer::run()
 			facts.defeated = isDefeated(slot);
 		}
 		waits.update(slotFacts, server.getPlayerSlotCount(), inGame);
+		// The pause of a solo match ran out: its player left the match (MatchWaits blew his base up), and the server ends
+		// it as one that every player left: nobody is connected, and the game ends after its grace.
+		if (waits.hasSoloPauseRunOut() && !soloPauseRanOut)
+		{
+			soloPauseRanOut = TRUE;
+			AuthorityLog("the pause of the solo match ran out, the match ends");
+			server.disconnectAll(DISCONNECT_GAME_OVER);
+		}
 
 		// What the players see of the waits: by the indices of the players, not the slots of the server.
 		ReplicatedPause pause;
@@ -5538,7 +5564,8 @@ Int AuthoritativeServer::run()
 					waiting[static_cast<size_t>(slot)] = true;
 				secondsLeft = std::max(secondsLeft, pause.waiting[i].secondsLeft);
 			}
-			// The world goes on when the last of the pauses ends, for players and the one the players agreed to.
+			// The world goes on when the last of the pauses ends, for players and the one the players agreed to. The player
+			// of a solo match who is away during its pause may come back while it lasts: the lobby offers him that long.
 			secondsLeft = std::max(secondsLeft, pause.pauseSecondsLeft);
 			status.write(paused ? "paused" : "running", server, settings.joinTokens, inGame, waiting, secondsLeft);
 		}

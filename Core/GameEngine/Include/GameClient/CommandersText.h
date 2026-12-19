@@ -35,6 +35,7 @@ enum CommandersTextId
 	CT_SERVER_BACK, // The server answers again.
 	CT_GAME_GOES_ON, // The game goes on.
 	CT_PAUSED, // The game is paused, %u s left.
+	CT_PAUSED_SOLO, // The game is paused until it goes on.
 	CT_PAUSED_WAITING, // Game paused: waiting for %ls to reconnect, %u s left. Orders wait until the game goes on.
 	CT_PAUSE_ASKED, // %ls asks for a pause. Esc to agree.
 	CT_SOMEONE, // A player

@@ -20,6 +20,9 @@
 // a player who lost the connection, the votes to wait longer for him or to kick him, and the pause that a player asks
 // for, which two thirds agree to and all together can end. The authoritative server runs them once a frame with what
 // it knows of each slot; the frames are their clock, so that they are tested without waiting.
+// In a match of one human against computer players nobody else waits for his pause: it lasts until he goes on, at most
+// soloPauseSeconds, and he may go away and come back meanwhile. A pause that runs that time out ends the match, as if he
+// had left it, so that a pause cannot hold the game slot of the server for ever.
 
 #pragma once
 
@@ -38,6 +41,7 @@ struct WaitTimes
 	uint32_t rejoinWindowSeconds = 180;  ///< The waiting time of each player for lost connections, for the whole game
 	uint32_t voteWaitSeconds = 60;       ///< What a vote to wait adds
 	uint32_t pauseSeconds = 60;          ///< The pause the players agreed to
+	uint32_t soloPauseSeconds = 86400;   ///< The longest pause of a match of one human against computer players
 	uint32_t pauseRequestSeconds = 30;   ///< The time to agree to a pause that a player asked for
 };
 
@@ -75,6 +79,11 @@ public:
 
 	MatchWaits(int slots, const WaitTimes& times, MatchWaitsHost& host);
 
+	/// The match has one human player, the others are computer players: his pause lasts until he goes on, at most
+	/// soloPauseSeconds, and does not end by itself after pauseSeconds. Set before the first update().
+	void setSolo(bool solo) { m_solo = solo; }
+	bool isSolo() const { return m_solo; }
+
 	/// A connection of a player in the game ended. Leaving on purpose is surrender, so is a connection lost with no
 	/// waiting time left or by a defeated player; otherwise the game waits for him to connect again.
 	void onDisconnected(int slot, bool requested, bool defeated, std::vector<bool>& inGame);
@@ -111,6 +120,8 @@ public:
 	int getPausedBySlot() const { return m_agreedPauseLeft > 0 ? m_pausedBySlot : -1; }
 	uint32_t getAgreedPauseFramesLeft() const { return m_agreedPauseLeft; }
 	const std::set<int>& getResumeVotes() const { return m_resumeVotes; }
+	/// The pause of a solo match ran soloPauseSeconds out: its player left the match, which the server ends now.
+	bool hasSoloPauseRunOut() const { return m_soloPauseRanOut; }
 
 	bool isAwaitingRejoin(int slot) const { return m_awaitingRejoin[static_cast<size_t>(slot)]; }
 	uint32_t getPauseLeft(int slot) const { return m_pauseLeft[static_cast<size_t>(slot)]; }
@@ -135,6 +146,8 @@ private:
 	int m_pausedBySlot = -1;
 	uint32_t m_agreedPauseLeft = 0;
 	std::set<int> m_resumeVotes;
+	bool m_solo = false;
+	bool m_soloPauseRanOut = false;
 	std::set<int> m_voters;
 	std::vector<Waiting> m_waiting;
 };

@@ -141,6 +141,20 @@
    "korean": "게임이 일시정지되었습니다. %u초 남았습니다."
   },
   {
+   "id": "CT_PAUSED_SOLO",
+   "english": "The game is paused until it goes on.",
+   "german": "Das Spiel ist pausiert, bis es weitergeht.",
+   "french": "La partie est en pause tant qu'elle ne reprend pas.",
+   "spanish": "La partida está en pausa hasta que continúe.",
+   "italian": "La partita è in pausa fino a quando non riprende.",
+   "polish": "Gra jest wstrzymana, dopóki nie zostanie wznowiona.",
+   "russian": "Игра на паузе, пока её не продолжат.",
+   "brazilian": "A partida está pausada até continuar.",
+   "arabic": "اللعبة متوقفة مؤقتا حتى تستمر.",
+   "chinese": "遊戲已暫停，等待繼續。",
+   "korean": "게임 일시정지: 게임이 계속되기를 기다리는 중."
+  },
+  {
    "id": "CT_PAUSED_WAITING",
    "english": "Game paused: waiting for %ls to reconnect, %u s left. Orders wait until the game goes on.",
    "german": "Spiel pausiert: Warten auf die erneute Verbindung von %ls, noch %u s. Befehle warten, bis das Spiel weitergeht.",

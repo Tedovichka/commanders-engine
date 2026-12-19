@@ -75,7 +75,9 @@
 //                  votes to wait, votes to kick needed, the player's own votes (1 kick, 2 wait), votes to
 //                  wait needed, seconds waited for him in all, color #RRGGBB, name. "request=" a pause that a player asks for, "paused=" a pause the players agreed to,
 //                  with tabs: server player index of who asked, seconds left, votes, votes needed, the
-//                  player's own vote (1), name. No lines: nothing to show, the game goes on.
+//                  player's own vote (1), name. "solo=1" after "paused=": a match of one human against computer
+//                  players, whose pause lasts until he goes on; its seconds left are how long the server keeps the
+//                  match at most, no countdown to show. No lines: nothing to show, the game goes on.
 //  13 chat         with -lobbyShell: a line that the player wrote in the game's own chat line, u8 flags (1 to the
 //                  allies), then UTF-8 text; the lobby sends it to the chat of the match
 //  14 benchmark    with -lobbyShell: u8 done, then the JSON of a benchmark's progress (0, once a second) or of its result (1),

@@ -2820,7 +2820,10 @@ private:
 		if (pause.waiting.empty())
 		{
 			UnicodeString text;
-			text.format(commandersText(CT_PAUSED), pause.pauseSecondsLeft);
+			if (soloMatch())
+				text = UnicodeString(commandersText(CT_PAUSED_SOLO));
+			else
+				text.format(commandersText(CT_PAUSED), pause.pauseSecondsLeft);
 			TheInGameUI->message(text);
 			return;
 		}
@@ -2849,6 +2852,21 @@ private:
 			if (local != nullptr && findLocalPlayer(static_cast<Int>(i)) == local)
 				return static_cast<Int>(i);
 		return -1;
+	}
+
+	// TheSuperHackers @feature tedovichka 19/12/2026 One human against computer players, as the server counts the humans
+	// of the match (its join tokens, MatchWaits::setSolo): his pause lasts until he goes on, and its seconds are how long the
+	// server keeps the match at most, a day, not a time to count down.
+	static bool soloMatch()
+	{
+		Int humans = 0;
+		for (Int slot = 0; TheGameInfo != nullptr && slot < MAX_SLOTS; ++slot)
+		{
+			const GameSlot* gameSlot = TheGameInfo->getConstSlot(slot);
+			if (gameSlot != nullptr && gameSlot->isHuman())
+				++humans;
+		}
+		return humans == 1;
 	}
 
 	static UnsignedInt countBits(UnsignedInt64 mask)
@@ -2901,6 +2919,9 @@ private:
 			line.format("paused=%d\t%u\t%u\t%u\t%d\t%s\n", pause.pausedBy, pause.pauseSecondsLeft, countBits(pause.resumeVoters),
 				pause.resumeNeeded, (pause.resumeVoters & myBit) != 0 ? 1 : 0, asking != nullptr ? Utf8(asking->getPlayerDisplayName()).str() : "?");
 			text.concat(line);
+			// The page shows no countdown for the pause of a solo match. Pages before it skip the line.
+			if (soloMatch())
+				text.concat("solo=1\n");
 		}
 		return text;
 	}

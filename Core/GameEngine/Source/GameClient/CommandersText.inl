@@ -149,6 +149,20 @@ static const WideChar* const COMMANDERS_TEXTS[CT_COUNT][11] =
 		L"\u904A\u6232\u5DF2\u66AB\u505C\uFF0C\u5269\u9918 %u \u79D2\u3002", // chinese
 		L"\uAC8C\uC784\uC774 \uC77C\uC2DC\uC815\uC9C0\uB418\uC5C8\uC2B5\uB2C8\uB2E4. %u\uCD08 \uB0A8\uC558\uC2B5\uB2C8\uB2E4.", // korean
 	},
+	// CT_PAUSED_SOLO: The game is paused until it goes on.
+	{
+		L"The game is paused until it goes on.", // english
+		L"Das Spiel ist pausiert, bis es weitergeht.", // german
+		L"La partie est en pause tant qu'elle ne reprend pas.", // french
+		L"La partida est\u00E1 en pausa hasta que contin\u00FAe.", // spanish
+		L"La partita \u00E8 in pausa fino a quando non riprende.", // italian
+		L"Gra jest wstrzymana, dop\u00F3ki nie zostanie wznowiona.", // polish
+		L"\u0418\u0433\u0440\u0430 \u043D\u0430 \u043F\u0430\u0443\u0437\u0435, \u043F\u043E\u043A\u0430 \u0435\u0451 \u043D\u0435 \u043F\u0440\u043E\u0434\u043E\u043B\u0436\u0430\u0442.", // russian
+		L"A partida est\u00E1 pausada at\u00E9 continuar.", // brazilian
+		L".\uFEAE\uFEE4\uFE98\uFEB4\uFE97 \uFEF0\uFE98\uFEA3 \uFE8E\uFE98\uFED7\uFE86\uFEE3 \uFE94\uFED4\uFED7\uFEEE\uFE98\uFEE3 \uFE94\uFE92\uFECC\uFEE0\uFEDF\u0627", // arabic
+		L"\u904A\u6232\u5DF2\u66AB\u505C\uFF0C\u7B49\u5F85\u7E7C\u7E8C\u3002", // chinese
+		L"\uAC8C\uC784 \uC77C\uC2DC\uC815\uC9C0: \uAC8C\uC784\uC774 \uACC4\uC18D\uB418\uAE30\uB97C \uAE30\uB2E4\uB9AC\uB294 \uC911.", // korean
+	},
 	// CT_PAUSED_WAITING: Game paused: waiting for %ls to reconnect, %u s left. Orders wait until the game goes on.
 	{
 		L"Game paused: waiting for %ls to reconnect, %u s left. Orders wait until the game goes on.", // english

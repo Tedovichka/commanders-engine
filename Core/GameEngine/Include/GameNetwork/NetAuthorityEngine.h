@@ -72,6 +72,9 @@ enum EngineVote
 /// The pause that a player asks for: how long it lasts, how long the others have to agree, and the share of them it takes.
 const UnsignedInt PAUSE_SECONDS = 60;
 const UnsignedInt PAUSE_REQUEST_SECONDS = 30;
+/// The pause of a match of one human against computer players lasts until he goes on, at most a day: then the server
+/// ends the match, as one that every player left.
+const UnsignedInt SOLO_PAUSE_SECONDS = 24 * 60 * 60;
 
 /// The waiting time that a vote to wait adds for a player, at any time while the game waits for him.
 const UnsignedInt VOTE_WAIT_SECONDS = 60;
