@@ -17,6 +17,7 @@
 */
 
 #include "Broadcast.h"
+#include "PlaybackControl.h"
 
 #include <algorithm>
 #include <chrono>
@@ -607,6 +608,17 @@ void BroadcastUplink::disconnect(const std::string& why, uint64_t nowMs)
 	m_lastProblem = why;
 }
 
+void BroadcastUplink::dropConnection()
+{
+	m_socket.close();
+	m_out.clear();
+	m_outStart = 0;
+	m_requestSent = false;
+	m_keyframeSent = false;
+	m_wasConnected = false;
+	m_retryAtMs = 0;
+}
+
 void BroadcastUplink::update(uint64_t nowMs)
 {
 	TcpSocket::Status status = m_socket.poll();
@@ -909,6 +921,94 @@ bool parseHttpAddress(const std::string& url, NetAddress& address, std::string& 
 	address = NetAddress(ip, static_cast<uint16_t>(port));
 	path = slash == std::string::npos ? "/" : url.substr(slash);
 	return true;
+}
+
+// ------------------------------------------------------------------------------------------------
+BroadcastControl::BroadcastControl(const NetAddress& relay, const std::string& watchPath, uint64_t ticket)
+	: m_relay(relay)
+	, m_watchPath(watchPath)
+	, m_ticket(ticket)
+	, m_busy(false)
+	, m_sent(false)
+	, m_startedMs(0)
+	, m_lastStatus(0)
+{
+}
+
+bool BroadcastControl::send(const std::string& query, uint64_t nowMs)
+{
+	if (m_busy)
+		return false;
+	const std::string path = playbackControlPath(m_watchPath, query);
+	if (path.empty())
+	{
+		m_lastStatus = -1;
+		return true;
+	}
+	m_request = "GET " + path + " HTTP/1.1\r\nHost: " + hostOf(m_relay) + "\r\nX-Watch-Ticket: " + formatToken(m_ticket)
+		+ "\r\nConnection: close\r\n\r\n";
+	m_answer.clear();
+	m_sent = false;
+	m_startedMs = nowMs;
+	if (!m_socket.connect(m_relay))
+	{
+		end(-1);
+		return true;
+	}
+	m_busy = true;
+	return true;
+}
+
+void BroadcastControl::end(int status)
+{
+	m_socket.close();
+	m_busy = false;
+	m_lastStatus = status;
+}
+
+void BroadcastControl::update(uint64_t nowMs)
+{
+	if (!m_busy)
+		return;
+	if (nowMs - m_startedMs > CONNECT_TIMEOUT_MS)
+	{
+		end(-1);
+		return;
+	}
+	const TcpSocket::Status status = m_socket.poll();
+	if (status == TcpSocket::STATUS_FAILED || status == TcpSocket::STATUS_CLOSED)
+	{
+		end(-1);
+		return;
+	}
+	if (status != TcpSocket::STATUS_CONNECTED)
+		return;
+	if (!m_sent)
+	{
+		if (m_socket.send(reinterpret_cast<const uint8_t*>(m_request.data()), m_request.size()) != static_cast<int>(m_request.size()))
+		{
+			end(-1);
+			return;
+		}
+		m_sent = true;
+	}
+	uint8_t buffer[512];
+	for (;;)
+	{
+		const int read = m_socket.receive(buffer, sizeof(buffer));
+		if (read > 0)
+		{
+			if (m_answer.size() < 4096)
+				m_answer.append(reinterpret_cast<const char*>(buffer), static_cast<size_t>(read));
+			continue;
+		}
+		// The status line is all it needs: "HTTP/1.1 204 ...".
+		const size_t space = m_answer.find(' ');
+		const bool complete = space != std::string::npos && m_answer.find("\r\n") != std::string::npos;
+		if (read < 0 || complete)
+			end(complete ? std::atoi(m_answer.c_str() + space + 1) : -1);
+		return;
+	}
 }
 
 std::string formatToken(uint64_t token)

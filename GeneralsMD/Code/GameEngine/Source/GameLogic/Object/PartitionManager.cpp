@@ -48,6 +48,12 @@
 //         Includes
 //-----------------------------------------------------------------------------
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/LogicTrace.h"
+
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+#include <map>
+#include <set>
+#endif
 
 #include "Common/ActionManager.h"
 #include "Common/DiscreteCircle.h"
@@ -1624,6 +1630,22 @@ void PartitionCell::friend_noteCoverageChange( const PartitionData* module )
 	PartitionCellOthers* others = m_head->m_others;
 	if (others != nullptr && others->m_valid && (module == nullptr || !module->isFriendProjectileOf(others->m_team, others->m_update)))
 		others->m_valid = FALSE;
+}
+
+//-----------------------------------------------------------------------------
+void PartitionCell::friend_getState( char *out ) const
+{
+	memcpy( out, m_shroudLevel, sizeof( m_shroudLevel ) );
+	memcpy( out + sizeof( m_shroudLevel ), m_threatValue, sizeof( m_threatValue ) );
+	memcpy( out + sizeof( m_shroudLevel ) + sizeof( m_threatValue ), m_cashValue, sizeof( m_cashValue ) );
+}
+
+//-----------------------------------------------------------------------------
+void PartitionCell::friend_setState( const char *in )
+{
+	memcpy( m_shroudLevel, in, sizeof( m_shroudLevel ) );
+	memcpy( m_threatValue, in + sizeof( m_shroudLevel ), sizeof( m_threatValue ) );
+	memcpy( m_cashValue, in + sizeof( m_shroudLevel ) + sizeof( m_threatValue ), sizeof( m_cashValue ) );
 }
 #endif
 
@@ -3343,6 +3365,7 @@ void PartitionManager::unRegisterGhostObject( GhostObject* object )
 */
 void PartitionManager::revealMapForPlayer( Int playerIndex )
 {
+	LOGIC_TRACE(("reveal-map %d", playerIndex));
 	// By looking and then stopping on every cell, I clear all Passive Shroud
 	// By adding a looker directly I don't hit the Ally logic of the normal look/doShroudReveal
 	for (int i = 0; i < m_totalCellCount; ++i)
@@ -3357,6 +3380,7 @@ void PartitionManager::revealMapForPlayer( Int playerIndex )
 	*/
 void PartitionManager::revealMapForPlayerPermanently( Int playerIndex )
 {
+	LOGIC_TRACE(("reveal-map-permanently %d", playerIndex));
 	// By skipping the removeLooker, I consider myself as actively looking at everything,
 	// so Shroud generation will no longer function
 	// By adding a looker directly I don't hit the Ally logic of the normal look/doShroudReveal
@@ -3371,6 +3395,7 @@ void PartitionManager::revealMapForPlayerPermanently( Int playerIndex )
 	*/
 void PartitionManager::undoRevealMapForPlayerPermanently( Int playerIndex )
 {
+	LOGIC_TRACE(("unreveal-map-permanently %d", playerIndex));
 	//First make sure no lingering looks will leave holes when they aren't wanted.
 	processEntirePendingUndoShroudRevealQueue();
 
@@ -3387,6 +3412,7 @@ void PartitionManager::undoRevealMapForPlayerPermanently( Int playerIndex )
 	*/
 void PartitionManager::shroudMapForPlayer( Int playerIndex )
 {
+	LOGIC_TRACE(("shroud-map %d", playerIndex));
 	//First make sure no lingering looks will leave holes when they aren't wanted.
 	processEntirePendingUndoShroudRevealQueue();
 
@@ -4531,6 +4557,7 @@ Bool PartitionManager::findPositionAround( const Coord3D *center,
 // allies.  They'll use the RevealWholeDamnMap series, which call addLooker directly.
 void PartitionManager::doShroudReveal(Real centerX, Real centerY, Real radius, PlayerMaskType playerMask)
 {
+	LOGIC_TRACE(("reveal %.3f %.3f %.3f %llx", centerX, centerY, radius, static_cast<unsigned long long>(playerMask)));
 	Int cellCenterX, cellCenterY;
 	worldToCell(centerX, centerY, &cellCenterX, &cellCenterY);
 
@@ -4614,6 +4641,7 @@ void PartitionManager::resetPendingUndoShroudRevealQueue()
 //-----------------------------------------------------------------------------
 void PartitionManager::undoShroudReveal(Real centerX, Real centerY, Real radius, PlayerMaskType playerMask)
 {
+	LOGIC_TRACE(("unreveal %.3f %.3f %.3f %llx", centerX, centerY, radius, static_cast<unsigned long long>(playerMask)));
 	Int cellCenterX, cellCenterY;
 	worldToCell(centerX, centerY, &cellCenterX, &cellCenterY);
 
@@ -4650,6 +4678,7 @@ void PartitionManager::undoShroudReveal(Real centerX, Real centerY, Real radius,
 //-----------------------------------------------------------------------------
 void PartitionManager::queueUndoShroudReveal(Real centerX, Real centerY, Real radius, PlayerMaskType playerMask)
 {
+	LOGIC_TRACE(("queue-unreveal %.3f %.3f %.3f %llx", centerX, centerY, radius, static_cast<unsigned long long>(playerMask)));
 	UnsignedInt now = TheGameLogic->getFrame();
 	SightingInfo *newInfo = newInstance(SightingInfo);
 
@@ -4665,6 +4694,7 @@ void PartitionManager::queueUndoShroudReveal(Real centerX, Real centerY, Real ra
 //-----------------------------------------------------------------------------
 void PartitionManager::doShroudCover(Real centerX, Real centerY, Real radius, PlayerMaskType playerMask)
 {
+	LOGIC_TRACE(("cover %.3f %.3f %.3f %llx", centerX, centerY, radius, static_cast<unsigned long long>(playerMask)));
 	Int cellCenterX, cellCenterY;
 	worldToCell(centerX, centerY, &cellCenterX, &cellCenterY);
 
@@ -4689,6 +4719,7 @@ void PartitionManager::doShroudCover(Real centerX, Real centerY, Real radius, Pl
 //-----------------------------------------------------------------------------
 void PartitionManager::undoShroudCover(Real centerX, Real centerY, Real radius, PlayerMaskType playerMask)
 {
+	LOGIC_TRACE(("uncover %.3f %.3f %.3f %llx", centerX, centerY, radius, static_cast<unsigned long long>(playerMask)));
 	Int cellCenterX, cellCenterY;
 	worldToCell(centerX, centerY, &cellCenterX, &cellCenterY);
 
@@ -5295,6 +5326,273 @@ void PartitionManager::loadPostProcess()
 
 }
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+// ------------------------------------------------------------------------------------------------
+static ObjectID objectIDOfModule( PartitionData *module )
+{
+	const Object *obj = module != nullptr ? module->getObject() : nullptr;
+	return obj != nullptr ? obj->getID() : INVALID_ID;
+}
+
+// ------------------------------------------------------------------------------------------------
+void PartitionManager::friend_getOrder( std::vector<ObjectID>& modules, std::vector<Int>& lastCells, std::vector<UnsignedInt>& cells,
+	std::vector<UnsignedInt>& dirty )
+{
+	modules.clear();
+	lastCells.clear();
+	for( PartitionData *mod = m_moduleList; mod; mod = mod->getNext() )
+	{
+		modules.push_back( objectIDOfModule( mod ) );
+		const PartitionCell *last = mod->friend_getLastCell();
+		lastCells.push_back( last != nullptr ? static_cast<Int>( last - m_cells ) : -1 );
+	}
+
+	cells.clear();
+	for( Int i = 0; i < m_totalCellCount; ++i )
+	{
+		PartitionCell *cell = &m_cells[ i ];
+		if( cell->getFirstCoiInCell() == nullptr )
+			continue;
+		cells.push_back( static_cast<UnsignedInt>( i ) );
+		const size_t countAt = cells.size();
+		cells.push_back( 0 );
+		for( CellAndObjectIntersection *coi = cell->getFirstCoiInCell(); coi; coi = coi->getNextCoi() )
+		{
+			cells.push_back( static_cast<UnsignedInt>( objectIDOfModule( coi->getModule() ) ) );
+			++cells[ countAt ];
+		}
+	}
+
+	dirty.clear();
+	for( PartitionData *mod = m_dirtyModules; mod; mod = mod->friend_getNextDirty() )
+	{
+		dirty.push_back( static_cast<UnsignedInt>( objectIDOfModule( mod ) ) );
+		dirty.push_back( mod->isInNeedOfUpdatingCells() ? 1 : 0 );
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
+Bool PartitionManager::friend_setOrder( const std::vector<ObjectID>& modules, const std::vector<Int>& lastCells,
+	const std::vector<UnsignedInt>& cells, const std::vector<UnsignedInt>& dirty, Int& mismatched )
+{
+	mismatched = 0;
+	if( lastCells.size() != modules.size() )
+		return FALSE;
+
+	// the modules of objects by their objects; those without one keep their order after the others
+	std::map<ObjectID, PartitionData *> byObject;
+	std::vector<PartitionData *> others;
+	for( PartitionData *mod = m_moduleList; mod; mod = mod->getNext() )
+	{
+		const ObjectID id = objectIDOfModule( mod );
+		if( id == INVALID_ID || !byObject.insert( std::make_pair( id, mod ) ).second )
+			others.push_back( mod );
+	}
+	std::vector<PartitionData *> order;
+	order.reserve( byObject.size() + others.size() );
+	for( size_t i = 0; i < modules.size(); ++i )
+	{
+		std::map<ObjectID, PartitionData *>::iterator it = byObject.find( modules[ i ] );
+		if( it == byObject.end() )
+			continue;
+		order.push_back( it->second );
+		byObject.erase( it );
+	}
+	if( !byObject.empty() )
+		++mismatched;
+	for( std::map<ObjectID, PartitionData *>::iterator it = byObject.begin(); it != byObject.end(); ++it )
+		order.push_back( it->second );
+	order.insert( order.end(), others.begin(), others.end() );
+	m_moduleList = order.empty() ? nullptr : order.front();
+	for( size_t i = 0; i < order.size(); ++i )
+	{
+		order[ i ]->setPrev( i > 0 ? order[ i - 1 ] : nullptr );
+		order[ i ]->setNext( i + 1 < order.size() ? order[ i + 1 ] : nullptr );
+	}
+
+	// The modules that needed their cells updated cover the cells of the save, which the update after the load replaced: those
+	// of where they were at the last update of the game, or none for those made after it.
+	std::map<ObjectID, PartitionData *> moduleOf;
+	for( PartitionData *mod = m_moduleList; mod; mod = mod->getNext() )
+	{
+		const ObjectID id = objectIDOfModule( mod );
+		if( id != INVALID_ID )
+			moduleOf[ id ] = mod;
+	}
+	std::set<ObjectID> stale;
+	for( size_t k = 0; k + 1 < dirty.size(); k += 2 )
+	{
+		if( dirty[ k + 1 ] != 0 )
+			stale.insert( static_cast<ObjectID>( dirty[ k ] ) );
+	}
+	for( std::set<ObjectID>::const_iterator it = stale.begin(); it != stale.end(); ++it )
+	{
+		std::map<ObjectID, PartitionData *>::iterator mod = moduleOf.find( *it );
+		if( mod != moduleOf.end() )
+			mod->second->friend_removeAllTouchedCells();
+	}
+	for( size_t at = 0; at + 1 < cells.size(); )
+	{
+		const UnsignedInt index = cells[ at ];
+		const UnsignedInt count = cells[ at + 1 ];
+		at += 2;
+		for( UnsignedInt k = 0; k < count && at < cells.size(); ++k, ++at )
+		{
+			const ObjectID id = static_cast<ObjectID>( cells[ at ] );
+			if( stale.count( id ) == 0 || index >= static_cast<UnsignedInt>( m_totalCellCount ) )
+				continue;
+			std::map<ObjectID, PartitionData *>::iterator mod = moduleOf.find( id );
+			if( mod != moduleOf.end() )
+				mod->second->friend_addCoverage( &m_cells[ index ] );
+		}
+	}
+	// the cell of the center of each module at its last update
+	for( size_t k = 0; k < modules.size(); ++k )
+	{
+		std::map<ObjectID, PartitionData *>::iterator mod = moduleOf.find( modules[ k ] );
+		if( mod == moduleOf.end() )
+			continue;
+		const Int last = lastCells[ k ];
+		mod->second->friend_setLastCell( last >= 0 && last < m_totalCellCount ? &m_cells[ last ] : nullptr );
+	}
+
+	// the lists of the cells
+	std::vector<CellAndObjectIntersection *> list;
+	std::vector<CellAndObjectIntersection *> ordered;
+	for( size_t at = 0; at + 1 < cells.size(); )
+	{
+		const UnsignedInt index = cells[ at ];
+		const UnsignedInt count = cells[ at + 1 ];
+		at += 2;
+		if( at + count > cells.size() )
+			return FALSE;
+		const size_t first = at;
+		at += count;
+		if( index >= static_cast<UnsignedInt>( m_totalCellCount ) )
+		{
+			++mismatched;
+			continue;
+		}
+		PartitionCell *cell = &m_cells[ index ];
+		list.clear();
+		for( CellAndObjectIntersection *coi = cell->getFirstCoiInCell(); coi; coi = coi->getNextCoi() )
+			list.push_back( coi );
+		if( list.size() != count )
+		{
+			++mismatched;
+			continue;
+		}
+		ordered.clear();
+		for( size_t k = 0; k < count; ++k )
+		{
+			const ObjectID id = static_cast<ObjectID>( cells[ first + k ] );
+			for( size_t j = 0; j < list.size(); ++j )
+			{
+				if( list[ j ] != nullptr && id != INVALID_ID && objectIDOfModule( list[ j ]->getModule() ) == id )
+				{
+					ordered.push_back( list[ j ] );
+					list[ j ] = nullptr;
+					break;
+				}
+			}
+		}
+		if( ordered.size() != count )
+		{
+			++mismatched;
+			continue;
+		}
+		for( size_t k = 0; k < ordered.size(); ++k )
+			cell->friend_removeFromCellList( ordered[ k ] );
+		for( size_t k = ordered.size(); k > 0; --k )
+			cell->friend_addToCellList( ordered[ k - 1 ] );
+		cell->friend_noteCoverageChange( nullptr );
+	}
+
+	// the dirty list: empty after the update of the load, then as it was
+	while( m_dirtyModules )
+		removeFromDirtyModules( m_dirtyModules );
+	for( size_t k = dirty.size() / 2; k > 0; --k )
+	{
+		std::map<ObjectID, PartitionData *>::iterator it = moduleOf.find( static_cast<ObjectID>( dirty[ 2 * ( k - 1 ) ] ) );
+		if( it == moduleOf.end() )
+		{
+			++mismatched;
+			continue;
+		}
+		it->second->makeDirty( dirty[ 2 * ( k - 1 ) + 1 ] != 0 );
+	}
+	return TRUE;
+}
+
+// ------------------------------------------------------------------------------------------------
+void PartitionManager::friend_getShroudSums( std::vector<UnsignedInt>& out ) const
+{
+	out.assign( 3 * MAX_PLAYER_COUNT, 0 );
+	for( Int i = 0; i < m_totalCellCount; ++i )
+	{
+		for( Int p = 0; p < MAX_PLAYER_COUNT; ++p )
+		{
+			const ShroudLevel &level = m_cells[ i ].friend_getShroudLevel( p );
+			UnsignedInt &hash = out[ 3 * p ];
+			hash = ( ( hash << 5 ) | ( hash >> 27 ) ) ^ ( static_cast<UnsignedInt>( static_cast<UnsignedShort>( level.m_currentShroud ) )
+				| ( static_cast<UnsignedInt>( static_cast<UnsignedShort>( level.m_activeShroudLevel ) ) << 16 ) );
+			if( level.m_currentShroud < 0 )
+				++out[ 3 * p + 1 ];
+			else if( level.m_currentShroud == 0 )
+				++out[ 3 * p + 2 ];
+		}
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
+void PartitionManager::friend_getCellState( std::vector<char>& cells, std::vector<SavedSighting>& undo ) const
+{
+	const size_t bytes = PartitionCell::friend_getStateBytes();
+	cells.assign( bytes * static_cast<size_t>( m_totalCellCount ), 0 );
+	for( Int i = 0; i < m_totalCellCount; ++i )
+		m_cells[ i ].friend_getState( &cells[ bytes * static_cast<size_t>( i ) ] );
+	undo.clear();
+	std::queue<SightingInfo *> copy = m_pendingUndoShroudReveals;
+	while( !copy.empty() )
+	{
+		const SightingInfo *info = copy.front();
+		copy.pop();
+		SavedSighting saved;
+		saved.where = info->m_where;
+		saved.howFar = info->m_howFar;
+		saved.forWhom = info->m_forWhom;
+		saved.data = info->m_data;
+		undo.push_back( saved );
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
+Bool PartitionManager::friend_setCellState( const std::vector<char>& cells, const std::vector<SavedSighting>& undo )
+{
+	const size_t bytes = PartitionCell::friend_getStateBytes();
+	if( cells.size() != bytes * static_cast<size_t>( m_totalCellCount ) )
+		return FALSE;
+	for( Int i = 0; i < m_totalCellCount; ++i )
+		m_cells[ i ].friend_setState( &cells[ bytes * static_cast<size_t>( i ) ] );
+	while( !m_pendingUndoShroudReveals.empty() )
+	{
+		deleteInstance( m_pendingUndoShroudReveals.front() );
+		m_pendingUndoShroudReveals.pop();
+	}
+	for( size_t i = 0; i < undo.size(); ++i )
+	{
+		SightingInfo *info = newInstance( SightingInfo );
+		info->reset();
+		info->m_where = undo[ i ].where;
+		info->m_howFar = undo[ i ].howFar;
+		info->m_forWhom = undo[ i ].forWhom;
+		info->m_data = undo[ i ].data;
+		m_pendingUndoShroudReveals.push( info );
+	}
+	return TRUE;
+}
+#endif
+
 //-----------------------------------------------------------------------------
 Real PartitionManager::getGroundOrStructureHeight(Real posx, Real posy)
 {
@@ -5468,6 +5766,7 @@ void PartitionManager::storeFoggedCells(ShroudStatusStoreRestore &outPartitionSt
 //-------------------------------------------------------------------------------------------------
 void PartitionManager::restoreFoggedCells(const ShroudStatusStoreRestore &inPartitionStore, Bool restoreToFog)
 {
+	LOGIC_TRACE(("restore-fogged-cells %d", restoreToFog ? 1 : 0));
 	Int i, j, p;
 
 	Int storeWidth = inPartitionStore.m_cellsWide;

@@ -42,6 +42,9 @@ public:
 	Bool setDestroyed(Bool destroyed);
 	Bool isUnused(); // True if it doesn't contain a bridge.
 	Bool isDestroyed() {return m_destroyed;} // True if it has been destroyed.
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	void friend_setDestroyedFlag(Bool destroyed) {m_destroyed = destroyed;} ///< For a saved game of the server: the flag alone.
+#endif
 	PathfindCell *getCell(Int x, Int y);
 	Int getZone() {return m_zone;}
 	void setZone(Int zone) {m_zone = zone;}

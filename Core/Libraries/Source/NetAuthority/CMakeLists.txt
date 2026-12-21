@@ -30,6 +30,10 @@ set(NETAUTHORITY_SRC
     Protocol.cpp
     ProgressSmoother.h
     Protocol.h
+    PlaybackControl.cpp
+    PlaybackControl.h
+    ReplayNotes.cpp
+    ReplayNotes.h
     SnapshotCodec.cpp
     SnapshotCodec.h
     SnapshotPlayout.cpp

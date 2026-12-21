@@ -74,6 +74,7 @@
 //                  waiting player, with tabs between: server player index, seconds left, votes to kick,
 //                  votes to wait, votes to kick needed, the player's own votes (1 kick, 2 wait), votes to
 //                  wait needed, seconds waited for him in all, color #RRGGBB, name. "request=" a pause that a player asks for, "paused=" a pause the players agreed to,
+//                  "saveexit=" a save and exit that a player asks for (every player who plays must agree),
 //                  with tabs: server player index of who asked, seconds left, votes, votes needed, the
 //                  player's own vote (1), name. "solo=1" after "paused=": a match of one human against computer
 //                  players, whose pause lasts until he goes on; its seconds left are how long the server keeps the

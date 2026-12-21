@@ -72,6 +72,29 @@ addToLibrary({
 		stream.abort.abort();
 	},
 
+	// The orders of the spectator for the playback of a replay (web/device/WebWatch.cpp): one short fetch each, whose status
+	// the engine asks for until it came; asked once more after that, it is gone.
+	web_watch_control: function (url, ticket) {
+		const controls = self.commandersWatchControls || (self.commandersWatchControls = { next: 1, requests: new Map() });
+		const id = controls.next++;
+		const request = { status: 0 };
+		controls.requests.set(id, request);
+		fetch(UTF8ToString(url), { headers: { 'X-Watch-Ticket': UTF8ToString(ticket) }, cache: 'no-store', credentials: 'include' })
+			.then((response) => { request.status = response.status; })
+			.catch(() => { request.status = -1; });
+		return id;
+	},
+
+	web_watch_control_status: function (id) {
+		const controls = self.commandersWatchControls;
+		const request = controls && controls.requests.get(id);
+		if (!request)
+			return -1;
+		if (request.status !== 0)
+			controls.requests.delete(id);
+		return request.status;
+	},
+
 	web_match_event: function (kind, value) {
 		postMessage({ type: 'match', kind: UTF8ToString(kind), value: value >>> 0 });
 	},

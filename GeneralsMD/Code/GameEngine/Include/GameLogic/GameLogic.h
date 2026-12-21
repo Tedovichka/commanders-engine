@@ -142,6 +142,14 @@ public:
 	// command sets, by name and sorted: the authoritative server sends them to its clients, which run no scripts.
 	void friend_getScriptOverrides(std::vector<std::pair<AsciiString, Int> >& buildable, std::vector<std::pair<AsciiString, AsciiString> >& buttons) const;
 	void friend_setScriptOverrides(const std::vector<std::pair<AsciiString, Int> >& buildable, const std::vector<std::pair<AsciiString, AsciiString> >& buttons);
+	// TheSuperHackers @feature tedovichka 21/12/2026 The sleepy updates in the order of their heap, each as its object and the
+	// place of the module among the behavior modules of the object. A load rebuilds the heap from the list of objects, which
+	// puts the modules due in the same frame in another order: a loaded game of the server puts the order of the save back
+	// (ServerSaves.cpp), so that it updates them as the game would have. False if the modules are not those of the order.
+	void friend_getSleepyOrder(std::vector<std::pair<ObjectID, Int> >& out) const;
+	Bool friend_setSleepyOrder(const std::vector<std::pair<ObjectID, Int> >& order);
+	/// For the trace of the logic: the object whose module updates now, INVALID_ID between the updates of modules.
+	ObjectID friend_getCurUpdateObjectID() const;
 #endif
 
 	//-----------------------------------------------------------------------------------------------

@@ -102,6 +102,7 @@ set(GAMEENGINE_SRC
     Include/Common/Radar.h
     Include/Common/RAMFile.h
     Include/Common/RandomValue.h
+    Include/Common/LogicTrace.h
 #    Include/Common/Recorder.h
 #    Include/Common/Registry.h
     Include/Common/ReplaySimulation.h
@@ -154,6 +155,7 @@ set(GAMEENGINE_SRC
     Include/GameClient/Color.h
     Include/GameClient/CommandersText.h
     Include/GameClient/SpectatorHud.h
+    Include/GameClient/PlaybackBar.h
     Include/GameClient/SpectatorTable.h
     Include/GameClient/CommandXlat.h
     Include/GameClient/ControlBar.h
@@ -526,6 +528,7 @@ set(GAMEENGINE_SRC
     Include/GameNetwork/AuthoritativeClient.h
     Include/GameNetwork/LobbyFrontend.h
     Include/GameNetwork/AuthoritativeServer.h
+    Include/GameNetwork/ServerSaves.h
     Include/GameNetwork/Connection.h
     Include/GameNetwork/ConnectionManager.h
     Include/GameNetwork/DisconnectManager.h
@@ -575,6 +578,7 @@ set(GAMEENGINE_SRC
     Include/GameNetwork/NetworkInterface.h
     Include/GameNetwork/networkutil.h
     Include/GameNetwork/RankPointValue.h
+    Include/GameNetwork/ServerReplay.h
     Include/GameNetwork/Transport.h
     Include/GameNetwork/udp.h
     Include/GameNetwork/User.h
@@ -728,6 +732,7 @@ set(GAMEENGINE_SRC
     Source/GameClient/CommandersText.cpp
     Source/GameClient/CommandersText.inl
     Source/GameClient/SpectatorHud.cpp
+    Source/GameClient/PlaybackBar.cpp
     Source/GameClient/SpectatorTable.cpp
     Source/GameClient/Credits.cpp
     Source/GameClient/Display.cpp
@@ -1149,6 +1154,7 @@ set(GAMEENGINE_SRC
     Source/GameLogic/System/RankInfo.cpp
     Source/GameNetwork/AuthoritativeClient.cpp
     Source/GameNetwork/AuthoritativeServer.cpp
+    Source/GameNetwork/ServerSaves.cpp
     Source/GameNetwork/LobbyFrontend.cpp
     Source/GameNetwork/Connection.cpp
     Source/GameNetwork/ConnectionManager.cpp
@@ -1195,6 +1201,7 @@ set(GAMEENGINE_SRC
     Source/GameNetwork/NetPacketStructs.cpp
     Source/GameNetwork/Network.cpp
     Source/GameNetwork/NetworkUtil.cpp
+    Source/GameNetwork/ServerReplay.cpp
     Source/GameNetwork/Transport.cpp
     Source/GameNetwork/udp.cpp
     Source/GameNetwork/User.cpp

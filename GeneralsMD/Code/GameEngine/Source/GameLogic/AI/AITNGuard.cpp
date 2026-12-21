@@ -272,7 +272,12 @@ void AITNGuardMachine::crc( Xfer *xfer )
 void AITNGuardMachine::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 2;
+#else
+  // TheSuperHackers @feature tedovichka 21/12/2026 Version 3: how it guards.
+  XferVersion currentVersion = 3;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 
@@ -283,6 +288,10 @@ void AITNGuardMachine::xfer( Xfer *xfer )
 	xfer->xferObjectID(&m_nemesisToAttack);
 	xfer->xferCoord3D(&m_positionToGuard);
 
+	if( version >= 3 )
+	{
+		xfer->xferUser( &m_guardMode, sizeof( m_guardMode ) );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -306,9 +315,22 @@ void AITNGuardInnerState::crc( Xfer *xfer )
 void AITNGuardInnerState::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 1;
+#else
+  // TheSuperHackers @bugfix tedovichka 21/12/2026 Version 2: the attack that it runs, and its exit conditions.
+  XferVersion currentVersion = 2;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
+
+	if( version >= 2 )
+	{
+		xfer->xferUnsignedInt( &m_exitConditions.m_attackGiveUpFrame );
+		xfer->xferBool( &m_scanForEnemy );
+		xferInnerAttackState( xfer, m_attackState, getMachine(), FALSE, &m_exitConditions );
+		m_loadedInner = xfer->getXferMode() == XFER_LOAD;
+	}
 
 }
 
@@ -317,6 +339,11 @@ void AITNGuardInnerState::xfer( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 void AITNGuardInnerState::loadPostProcess()
 {
+	if( m_loadedInner )
+	{
+		m_loadedInner = FALSE;
+		return;
+	}
 	onEnter();
 }
 
@@ -450,9 +477,20 @@ void AITNGuardOuterState::crc( Xfer *xfer )
 void AITNGuardOuterState::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 1;
+#else
+  // TheSuperHackers @bugfix tedovichka 21/12/2026 Version 2: the attack that it runs, and its exit conditions.
+  XferVersion currentVersion = 2;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
+
+	if( version >= 2 )
+	{
+		xfer->xferUnsignedInt( &m_exitConditions.m_attackGiveUpFrame );
+		xferInnerAttackState( xfer, m_attackState, getMachine(), FALSE, &m_exitConditions );
+	}
 
 }
 
@@ -660,11 +698,21 @@ void AITNGuardIdleState::crc( Xfer *xfer )
 void AITNGuardIdleState::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 1;
+#else
+  // TheSuperHackers @feature tedovichka 21/12/2026 Version 2: where its guardee was.
+  XferVersion currentVersion = 2;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 
 	xfer->xferUnsignedInt(&m_nextEnemyScanTime);
+
+	if( version >= 2 )
+	{
+		xfer->xferCoord3D( &m_guardeePos );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -878,15 +926,32 @@ void AITNGuardAttackAggressorState::crc( Xfer *xfer )
 void AITNGuardAttackAggressorState::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 1;
+#else
+  // TheSuperHackers @bugfix tedovichka 21/12/2026 Version 2: the attack that it runs, and its exit conditions.
+  XferVersion currentVersion = 2;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
+
+	if( version >= 2 )
+	{
+		xfer->xferUnsignedInt( &m_exitConditions.m_attackGiveUpFrame );
+		xferInnerAttackState( xfer, m_attackState, getMachine(), TRUE, &m_exitConditions );
+		m_loadedInner = xfer->getXferMode() == XFER_LOAD;
+	}
 
 }
 
 //-------------------------------------------------------------------------------------------------
 void AITNGuardAttackAggressorState::loadPostProcess()
 {
+	if( m_loadedInner )
+	{
+		m_loadedInner = FALSE;
+		return;
+	}
 	onEnter();
 }
 

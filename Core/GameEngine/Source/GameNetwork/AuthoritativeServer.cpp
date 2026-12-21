@@ -21,8 +21,11 @@
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 
 #include "GameNetwork/AuthoritativeServer.h"
+#include "GameNetwork/ServerSaves.h"
 
 #include <algorithm>
+#include <ctime>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
@@ -36,6 +39,7 @@
 #include <vector>
 
 #include "Common/GameEngine.h"
+#include "Common/LogicTrace.h"
 #include "Common/MessageStream.h"
 #include "Common/ModelState.h"
 #include "Common/Player.h"
@@ -86,6 +90,7 @@
 #include "Common/SpecialPower.h"
 #include "GameNetwork/NetAuthorityEngine.h"
 #include "GameNetwork/NetworkDefs.h"
+#include "GameNetwork/ServerReplay.h"
 
 #include "Broadcast.h"
 #include "DelayedView.h"
@@ -97,6 +102,14 @@
 #include "MotionTracker.h"
 #include "SnapshotCodec.h"
 #include "UdpSocket.h"
+
+#if defined(__linux__)
+#include <csignal>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 using namespace NetAuthority;
 
@@ -1249,6 +1262,9 @@ struct ServerSettings
 	bool viewsCheck = false;               ///< For tests: the oracle of the views also answers the slow way and counts the answers that differ
 	uint32_t profileHz = 0;                ///< Samples of the main thread a second into <config>.profile.txt, 0 for none
 	bool replay = false;                   ///< Writes the replay of the game into <config>.rep, which the normal game plays
+	std::string playReplay;                ///< A match without players that plays this replay for spectators (ServerReplay.h)
+	uint32_t playbackSnapshotSeconds = 30; ///< A playback keeps a snapshot every so many seconds of the game to go back to, 0 for none
+	uint32_t playbackSnapshots = 24;       ///< The snapshots of a playback at once, beside the one of its start
 	bool overlapStats = false;             ///< For tests of moves: the ground vehicles that stand in each other, in the 10-second lines
 	// TheSuperHackers @feature tedovichka 13/11/2026 For tests of moves: every unit that walks or drives into this file every
 	// moveTraceEvery logic frames, with what its AI does, to see who stands still and why.
@@ -1277,6 +1293,7 @@ struct ServerSettings
 	Int scenarioSlot = 0;
 	bool deterministic = false;            ///< For tests: the same game whatever the speed, with the CRC of the world in the log
 	uint32_t crcEvery = 300;               ///< For deterministic tests: the logic frames from one CRC of the world to the next
+	bool crcLog = false;                   ///< For tests of replays: the CRC of the world every crcEvery frames, without deterministic paths
 	uint32_t crcObjectsFrame = 0;          ///< For deterministic tests: the frame of the CRC of each object, and of <config>.crc<frame>.bin, 0 for none
 	uint32_t crcDumpObject = 0;            ///< For deterministic tests: the object whose CRC data goes to <config>.object<id>.bin on that frame
 	uint32_t workerThreads = 3;            ///< Threads beside the main one for the views and snapshots of the clients, 0 for none
@@ -1286,6 +1303,19 @@ struct ServerSettings
 	bool motionTracks = true;              ///< The states carry tracks of motion (MotionTracker.h); 0 sends where the objects are, for tests
 	std::string testTrace;                 ///< For tests: the views of the active players go to <testTrace>.p<player>.trace
 	uint32_t testTraceFrom = 0;            ///< from this logic frame on, at every snapshot frame
+	// TheSuperHackers @feature tedovichka 21/12/2026 The saved games of the game (ServerSaves.h): the folder of the saves, the one
+	// autosave that each overwrites, the save that the game plays on from, and for tests a save at a logic frame.
+	std::string saveDir;                   ///< The folder of the saves, <folder of the config>/saves by default
+	uint32_t autosaveSeconds = 30;         ///< An autosave every so many seconds of the game, over the one before; 0 for none
+	std::string loadGame;                  ///< A saved game to play on from, instead of a new game of the game options
+	uint32_t saveAtFrame = 0;              ///< For tests: a save at the first logic frame from this one on, 0 for none
+	uint32_t maxSaves = 10;                ///< The saves that the players asked for that the folder keeps, the oldest go first
+	bool savePathMap = true;               ///< Saves keep the map of the pathfinder too (ServerSaves::setSavePathMap), 0 for none
+	// For det4-save: the updates of the logic from frame crcTraceFrom on, crcTraceFrames of them, each with the CRCs of the
+	// parts of the world and of each object after it (<config>.trace<frame>.txt), and what the logic does in them, line by
+	// line, each with the frame and the object whose module updates (<config>.events.txt, Common/LogicTrace.h).
+	uint32_t crcTraceFrom = 0;
+	uint32_t crcTraceFrames = 0;
 };
 
 /// The slot of a key "slot<n>", -1 for other keys.
@@ -1507,6 +1537,10 @@ bool loadSettings(const std::string& path, ServerSettings& out)
 		{
 			out.deterministic = value == "1";
 		}
+		else if (key == "crcLog")
+		{
+			out.crcLog = value == "1";
+		}
 		else if (key == "crcEvery")
 		{
 			out.crcEvery = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
@@ -1532,6 +1566,38 @@ bool loadSettings(const std::string& path, ServerSettings& out)
 		else if (key == "replay")
 		{
 			out.replay = value == "1";
+		}
+		else if (key == "saveDir")
+		{
+			out.saveDir = value;
+		}
+		else if (key == "autosaveSeconds")
+		{
+			out.autosaveSeconds = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
+		}
+		else if (key == "loadGame")
+		{
+			out.loadGame = value;
+		}
+		else if (key == "saveAtFrame")
+		{
+			out.saveAtFrame = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
+		}
+		else if (key == "maxSaves")
+		{
+			out.maxSaves = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
+		}
+		else if (key == "savePathMap")
+		{
+			out.savePathMap = value != "0";
+		}
+		else if (key == "crcTraceFrom")
+		{
+			out.crcTraceFrom = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
+		}
+		else if (key == "crcTraceFrames")
+		{
+			out.crcTraceFrames = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
 		}
 		else if (key == "overlapStats")
 		{
@@ -1581,6 +1647,14 @@ bool loadSettings(const std::string& path, ServerSettings& out)
 		{
 			out.logicFramesPerSecond = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
 		}
+		else if (key == "playReplay")
+		{
+			out.playReplay = value;
+		}
+		else if (key == "playbackSnapshotSeconds")
+			out.playbackSnapshotSeconds = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
+		else if (key == "playbackSnapshots")
+			out.playbackSnapshots = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
 		else if (key == "testSpeed")
 		{
 			out.testSpeed = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
@@ -1730,7 +1804,8 @@ bool loadSettings(const std::string& path, ServerSettings& out)
 	}
 	std::fclose(file);
 
-	if (out.gameOptions.empty())
+	// A replay brings its own game options.
+	if (out.gameOptions.empty() && out.playReplay.empty())
 	{
 		AuthorityLog("gameOptions is missing");
 		ok = false;
@@ -1740,7 +1815,7 @@ bool loadSettings(const std::string& path, ServerSettings& out)
 		AuthorityLog("broadcast needs broadcastToken");
 		ok = false;
 	}
-	bool anySlot = out.testFrames > 0;
+	bool anySlot = out.testFrames > 0 || !out.playReplay.empty();
 	for (size_t i = 0; i < out.joinTokens.size(); ++i)
 		anySlot = anySlot || out.joinTokens[i] != 0;
 	if (!anySlot)
@@ -1749,6 +1824,19 @@ bool loadSettings(const std::string& path, ServerSettings& out)
 		ok = false;
 	}
 	return ok;
+}
+
+// TheSuperHackers @feature tedovichka 21/12/2026 The lines of the config that the logic of a match runs with, in the notes of its
+// replay: its playback runs with the same (ServerReplay.h). The rate of the logic is the one the game was loaded for.
+std::string replayLogicSettings(const ServerSettings& settings)
+{
+	char text[512];
+	std::snprintf(text, sizeof(text), "logicFramesPerSecond=%u\npathSearch=%s\ngroupSpots=%s\npathFollow=%s\nblockedCount=%s\n"
+		"projectilePairs=%s\nprioritySearch=%s\nstealthWake=%s\ncensus=%s\nscriptIndex=%s\ndeterministic=%d\n",
+		static_cast<unsigned>(LOGICFRAMES_PER_SECOND), settings.pathSearch.c_str(), settings.groupSpots.c_str(), settings.pathFollow.c_str(),
+		settings.blockedCount.c_str(), settings.projectilePairs.c_str(), settings.prioritySearch.c_str(), settings.stealthWake.c_str(),
+		settings.census.c_str(), settings.scriptIndex.c_str(), settings.deterministic ? 1 : 0);
+	return text;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -2640,6 +2728,38 @@ public:
 	void recordEvent(const std::vector<uint8_t>& event)
 	{
 		m_events.push_back(event);
+	}
+
+	/// TheSuperHackers @feature tedovichka 22/12/2026 For a playback that steps the logic without showing it (ServerReplay.h):
+	/// the events recorded since the last frame go, but those of the state with keepState.
+	void dropEvents(bool keepState)
+	{
+		if (!keepState)
+		{
+			m_events.clear();
+			return;
+		}
+		size_t kept = 0;
+		for (size_t i = 0; i < m_events.size(); ++i)
+		{
+			if (IsStateEvent(m_events[i]))
+			{
+				if (kept != i)
+					m_events[kept].swap(m_events[i]);
+				++kept;
+			}
+		}
+		m_events.resize(kept);
+	}
+
+	/// The snapshots of a playback: the sequence of the last frame, the records of a fork that goes on after it, and the
+	/// connection that a snapshot lets go.
+	uint32_t getSequence() const { return m_encoder.getSequence(); }
+	void continueAfter(uint32_t sequence) { m_encoder.continueAfter(sequence); }
+	void dropConnection()
+	{
+		if (m_uplink)
+			m_uplink->dropConnection();
 	}
 
 	/// Call once per server frame, after the events of the frame. entities is null when the game did
@@ -3783,9 +3903,108 @@ void LogMemoryReport()
 // For a test that finds where two builds of the same game part: the CRC of each object of the world,
 // and the data of the CRC of the world in <config>.crc<frame>.bin, as XferDeepCRC writes it; with
 // the data of one object, which shows in which of its modules the builds part.
+/// The FNV hash of the state of a snapshot, as a saved game holds it; with bytes, those of the state too.
+uint32_t hashOfSavedState(const std::string& path, Snapshot* snapshot, std::vector<char>* bytes = nullptr)
+{
+	{
+		XferSave save;
+		save.open(AsciiString(path.c_str()));
+		save.xferSnapshot(snapshot);
+		save.close();
+	}
+	uint32_t hash = 2166136261u;
+	if (bytes != nullptr)
+		bytes->clear();
+	if (FILE* file = std::fopen(path.c_str(), "rb"))
+	{
+		int c;
+		while ((c = std::fgetc(file)) != EOF)
+		{
+			hash = (hash ^ static_cast<uint32_t>(c)) * 16777619u;
+			if (bytes != nullptr)
+				bytes->push_back(static_cast<char>(c));
+		}
+		std::fclose(file);
+	}
+	return hash;
+}
+
+/// A record of <config>.states<frame>.bin: the object, the place of its module (-1 for the whole object) and the bytes.
+void writeStateRecord(FILE* file, UnsignedInt id, Int place, const std::vector<char>& bytes)
+{
+	const uint32_t head[3] = { static_cast<uint32_t>(id), static_cast<uint32_t>(place), static_cast<uint32_t>(bytes.size()) };
+	std::fwrite(head, sizeof(head), 1, file);
+	if (!bytes.empty())
+		std::fwrite(bytes.data(), 1, bytes.size(), file);
+}
+
+/// For the dumps of det4-save: a hash of the cells, bridges and zones of the pathfinder (Pathfinder::friend_getMapState).
+UnsignedInt hashOfPathMap()
+{
+	std::vector<UnsignedInt> pathMap;
+	TheAI->pathfinder()->friend_getMapState(pathMap);
+	UnsignedInt hash = 2166136261u;
+	for (size_t i = 0; i < pathMap.size(); ++i)
+		hash = (hash ^ pathMap[i]) * 16777619u;
+	return hash;
+}
+
+/// For the dumps of det4-save: a hash of the units and goals in the cells of the pathfinder (Pathfinder::friend_getUnitCells).
+UnsignedInt hashOfUnitCells()
+{
+	std::vector<Pathfinder::UnitCell> cells;
+	TheAI->pathfinder()->friend_getUnitCells(cells);
+	UnsignedInt hash = 2166136261u;
+	const auto add = [&hash](UnsignedInt word) { hash = (hash ^ word) * 16777619u; };
+	for (size_t i = 0; i < cells.size(); ++i)
+	{
+		add(static_cast<UnsignedInt>(cells[i].layer));
+		add(static_cast<UnsignedInt>(cells[i].x));
+		add(static_cast<UnsignedInt>(cells[i].y));
+		add(static_cast<UnsignedInt>(cells[i].flags) | (static_cast<UnsignedInt>(cells[i].aircraftGoal) << 8));
+		add(static_cast<UnsignedInt>(cells[i].goalUnit));
+		add(static_cast<UnsignedInt>(cells[i].posUnit));
+		add(static_cast<UnsignedInt>(cells[i].goalAircraft));
+	}
+	return hash;
+}
+
 void LogObjectCRCs(const std::string& configPath, UnsignedInt dumpObject)
 {
 	const UnsignedInt frame = TheGameLogic->getFrame();
+	// TheSuperHackers @feature tedovichka 21/12/2026 The state of every module of every object, into <config>.modules<frame>.txt:
+	// which modules of an object a loaded game has otherwise than the game.
+	char modulesName[32];
+	snprintf(modulesName, sizeof(modulesName), ".modules%u.txt", static_cast<unsigned>(frame));
+	FILE* modules = std::fopen((configPath + modulesName).c_str(), "w");
+	char statesName[32];
+	snprintf(statesName, sizeof(statesName), ".states%u.bin", static_cast<unsigned>(frame));
+	FILE* states = std::fopen((configPath + statesName).c_str(), "wb");
+	if (modules != nullptr)
+	{
+		const std::string modulePath = configPath + ".module.tmp";
+		std::vector<char> bytes;
+		for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+		{
+			hashOfSavedState(modulePath, obj, &bytes);
+			if (states != nullptr)
+				writeStateRecord(states, obj->getID(), -1, bytes);
+			Int place = 0;
+			for (BehaviorModule** module = obj->getBehaviorModules(); *module != nullptr; ++module, ++place)
+			{
+				const uint32_t hash = hashOfSavedState(modulePath, *module, &bytes);
+				if (states != nullptr)
+					writeStateRecord(states, obj->getID(), place, bytes);
+				std::fprintf(modules, "%u %s %d %s %s %08x\n", static_cast<unsigned>(obj->getID()), obj->getTemplate()->getName().str(), place,
+					TheNameKeyGenerator->keyToName((*module)->getModuleNameKey()).str(),
+					TheNameKeyGenerator->keyToName((*module)->getModuleTagNameKey()).str(), static_cast<unsigned>(hash));
+			}
+		}
+		std::fclose(modules);
+		std::remove(modulePath.c_str());
+	}
+	if (states != nullptr)
+		std::fclose(states);
 	for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
 	{
 		XferCRC crc;
@@ -3824,9 +4043,87 @@ void LogObjectCRCs(const std::string& configPath, UnsignedInt dumpObject)
 			deep.close();
 		}
 	}
+	// TheSuperHackers @feature tedovichka 21/12/2026 The parts of the CRC of the world, which a loaded game compares with the game.
+	const auto crcOf = [](Snapshot* snapshot)
+	{
+		XferCRC part;
+		part.open("part");
+		part.xferSnapshot(snapshot);
+		part.close();
+		return static_cast<unsigned>(part.getCRC());
+	};
+	XferCRC objects;
+	objects.open("objects");
+	for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+		objects.xferSnapshot(obj);
+	objects.close();
+	AuthorityLog("crc of the parts of logic frame %u: objects %08x, random %08x, partition %08x, players %08x, ai %08x, pathfinder %08x, pathmap %08x, units %08x",
+		static_cast<unsigned>(frame), static_cast<unsigned>(objects.getCRC()), static_cast<unsigned>(GetGameLogicRandomSeedCRC()),
+		crcOf(ThePartitionManager), crcOf(ThePlayerList), crcOf(TheAI), crcOf(TheAI->pathfinder()), static_cast<unsigned>(hashOfPathMap()),
+		static_cast<unsigned>(hashOfUnitCells()));
 	char suffix[32];
 	snprintf(suffix, sizeof(suffix), ".crc%u.bin", static_cast<unsigned>(frame));
 	TheGameLogic->getCRC(CRC_RECALC, AsciiString((configPath + suffix).c_str()));
+}
+
+// TheSuperHackers @feature tedovichka 21/12/2026 The trace of crcTraceFrom: what the logic does, line by line.
+FILE* s_logicTrace = nullptr;
+
+void traceLogic(const char* format, ...)
+{
+	if (s_logicTrace == nullptr)
+		return;
+	std::fprintf(s_logicTrace, "%u %u ", static_cast<unsigned>(TheGameLogic->getFrame()), static_cast<unsigned>(TheGameLogic->friend_getCurUpdateObjectID()));
+	va_list args;
+	va_start(args, format);
+	std::vfprintf(s_logicTrace, format, args);
+	va_end(args);
+	std::fputc('\n', s_logicTrace);
+}
+
+/// After an update of the trace: the CRCs of the parts of the world into the log, and of each object into <config>.trace<frame>.txt.
+void traceFrameCRCs(const std::string& configPath)
+{
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	const auto crcOf = [](Snapshot* snapshot)
+	{
+		XferCRC part;
+		part.open("part");
+		part.xferSnapshot(snapshot);
+		part.close();
+		return static_cast<unsigned>(part.getCRC());
+	};
+	char name[32];
+	snprintf(name, sizeof(name), ".trace%u.txt", static_cast<unsigned>(frame));
+	FILE* file = std::fopen((configPath + name).c_str(), "w");
+	XferCRC objects;
+	objects.open("objects");
+	for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+	{
+		objects.xferSnapshot(obj);
+		if (file != nullptr)
+			std::fprintf(file, "%u %s %08x\n", static_cast<unsigned>(obj->getID()), obj->getTemplate()->getName().str(), crcOf(obj));
+	}
+	objects.close();
+	if (file != nullptr)
+		std::fclose(file);
+	AuthorityLog("crc of the parts of logic frame %u: objects %08x, random %08x, partition %08x, players %08x, ai %08x, pathfinder %08x, pathmap %08x, units %08x",
+		static_cast<unsigned>(frame), static_cast<unsigned>(objects.getCRC()), static_cast<unsigned>(GetGameLogicRandomSeedCRC()),
+		crcOf(ThePartitionManager), crcOf(ThePlayerList), crcOf(TheAI), crcOf(TheAI->pathfinder()), static_cast<unsigned>(hashOfPathMap()),
+		static_cast<unsigned>(hashOfUnitCells()));
+	std::vector<UnsignedInt> sums;
+	ThePartitionManager->friend_getShroudSums(sums);
+	std::string players;
+	for (size_t p = 0; p + 2 < sums.size(); p += 3)
+	{
+		if (sums[p + 1] == 0 && sums[p + 2] == 0)
+			continue;
+		char part[64];
+		snprintf(part, sizeof(part), "%s%u %08x/%u/%u", players.empty() ? "" : ", ", static_cast<unsigned>(p / 3),
+			static_cast<unsigned>(sums[p]), static_cast<unsigned>(sums[p + 1]), static_cast<unsigned>(sums[p + 2]));
+		players += part;
+	}
+	AuthorityLog("shroud of logic frame %u (player: hash/looked/fogged): %s", static_cast<unsigned>(frame), players.c_str());
 }
 
 // Where the time of a frame goes: the game logic, or the replication around it. The log shows the
@@ -4327,6 +4624,14 @@ public:
 				static_cast<unsigned>(m_logicMs.size()), average(m_logicMs), percentile(m_logicMs, 0.5), percentile(m_logicMs, 0.99), percentile(m_logicMs, 1.0),
 				average(m_workMs), percentile(m_workMs, 0.5), percentile(m_workMs, 0.99), percentile(m_workMs, 1.0));
 		}
+		if (!m_saves.empty())
+			std::fprintf(file, ",\"saves\":%s", m_saves.c_str());
+		if (!m_savedExit.empty())
+			std::fprintf(file, ",\"savedExit\":\"%s\"", m_savedExit.c_str());
+		if (m_loadedFrame != 0)
+			std::fprintf(file, ",\"loadedFrame\":%u", static_cast<unsigned>(m_loadedFrame));
+		if (!m_playback.empty())
+			std::fprintf(file, ",\"playback\":%s", m_playback.c_str());
 		std::fprintf(file, "}\n");
 		std::fclose(file);
 		// On Windows a rename does not replace an existing file.
@@ -4354,6 +4659,15 @@ public:
 	/// The logic frames a second of real time that keep the game at full speed: the rate times the speed of a test stand.
 	void setTargetFramesPerSecond(double framesPerSecond) { m_targetFramesPerSecond = framesPerSecond; }
 
+	/// TheSuperHackers @feature tedovichka 21/12/2026 The saves of the game, a JSON array (SaveWriter::toJson), and the logic
+	/// frame of the save that the game went on from, 0 for none: the lobby lists the saves of the match.
+	void setSaves(const std::string& json) { m_saves = json; }
+	/// The players agreed to save and exit: the match ends as saved, in this save.
+	void setSavedExit(const std::string& name) { m_savedExit = name; }
+	void setLoadedFrame(UnsignedInt frame) { m_loadedFrame = frame; }
+	/// TheSuperHackers @feature tedovichka 22/12/2026 How the playback of a replay plays (ServerReplay::statusJson).
+	void setPlayback(const std::string& json) { m_playback = json; }
+
 private:
 	static double average(const std::vector<float>& values)
 	{
@@ -4373,6 +4687,10 @@ private:
 	}
 
 	std::string m_path;
+	std::string m_saves;
+	std::string m_savedExit;
+	UnsignedInt m_loadedFrame = 0;
+	std::string m_playback;
 	std::vector<float> m_logicMs;
 	std::vector<float> m_workMs;
 	// Since the last status: when it was written, the logic frame then, and the work of the frames since.
@@ -4383,6 +4701,305 @@ private:
 	UnsignedInt m_perfFrames = 0;
 	double m_targetFramesPerSecond = 0.0;
 };
+
+// TheSuperHackers @feature tedovichka 21/12/2026 The saves of the game (ServerSaves.h): <name>.sav in the folder of the saves,
+// and beside it <name>.json, what the lobby lists: the kind (auto or manual), the logic frame, the size, the time, the slot
+// of the player who asked (-1 for none) and the slots that were defeated. The Linux server writes each save in a fork of
+// itself, which has the world of that moment and writes it while the game goes on; elsewhere the game waits for the save.
+class SaveWriter
+{
+public:
+	struct Saved
+	{
+		std::string name;              ///< The file without .sav
+		std::string kind;              ///< "auto" or "manual"
+		UnsignedInt logicFrame = 0;
+		uint64_t bytes = 0;
+		int64_t savedAt = 0;           ///< Unix seconds
+		Int slot = -1;
+		std::vector<Int> defeated;
+	};
+
+	SaveWriter(const std::string& folder, uint32_t maxManual) : m_folder(folder), m_maxManual(maxManual) {}
+
+	const std::string& getFolder() const { return m_folder; }
+	bool busy() const { return m_pid > 0; }
+	/// Whether the last save that ended was written.
+	bool lastSucceeded() const { return m_lastSucceeded; }
+
+	/// Starts a save; false if one runs or it could not start.
+	bool start(const std::string& name, const std::string& kind, Int slot, const std::vector<Int>& defeated, const ServerSaves::Header& header)
+	{
+		if (busy())
+			return false;
+		CreateDirectory(m_folder.c_str(), nullptr);
+		m_pending = Saved();
+		m_pending.name = name;
+		m_pending.kind = kind;
+		m_pending.logicFrame = header.logicFrame;
+		m_pending.savedAt = static_cast<int64_t>(std::time(nullptr));
+		m_pending.slot = slot;
+		m_pending.defeated = defeated;
+		m_startedAt = steadyMicroseconds();
+		const std::string path = pathOf(name);
+#if defined(__linux__)
+		std::fflush(nullptr);
+		const uint64_t forkStart = steadyMicroseconds();
+		const pid_t pid = fork();
+		m_forkMicroseconds = steadyMicroseconds() - forkStart;
+		if (pid == 0)
+		{
+			// The fork has the world of this moment, and only this thread. It writes the save and ends, without the
+			// destructors and buffers of the game.
+			std::string error;
+			uint64_t bytes = 0;
+			const bool ok = ServerSaves::write(path, header, error, bytes);
+			if (!ok)
+				std::fprintf(stderr, "the save %s failed: %s\n", path.c_str(), error.c_str());
+			_exit(ok ? 0 : 1);
+		}
+		if (pid > 0)
+		{
+			m_pid = pid;
+			return true;
+		}
+		AuthorityLog("cannot fork for the save %s, the game waits for it", name.c_str());
+#endif
+		std::string error;
+		uint64_t bytes = 0;
+		const bool ok = ServerSaves::write(path, header, error, bytes);
+		finish(ok, bytes, error);
+		return ok;
+	}
+
+	/// After a save that ended: true when the list of saves changed. wait: until the save that runs ends.
+	bool poll(bool wait)
+	{
+#if defined(__linux__)
+		if (m_pid <= 0)
+			return finishedSync();
+		int status = 0;
+		const pid_t done = waitpid(m_pid, &status, wait ? 0 : WNOHANG);
+		if (done == 0)
+		{
+			// A fork that hangs, as one that inherited a lock, is given up.
+			if (steadyMicroseconds() - m_startedAt > 300ull * 1000000ull)
+			{
+				kill(m_pid, SIGKILL);
+				waitpid(m_pid, &status, 0);
+				m_pid = 0;
+				finish(false, 0, "the fork of the save hung");
+				return true;
+			}
+			return false;
+		}
+		const bool ok = done == m_pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		m_pid = 0;
+		struct stat info;
+		const uint64_t bytes = ok && stat(pathOf(m_pending.name).c_str(), &info) == 0 ? static_cast<uint64_t>(info.st_size) : 0;
+		finish(ok && bytes > 0, bytes, ok ? "" : "the fork of the save failed");
+		m_changed = false;
+		return true;
+#else
+		(void)wait;
+		return finishedSync();
+#endif
+	}
+
+	/// The game ended: its autosave goes.
+	void removeAutosave()
+	{
+		for (size_t i = 0; i < m_saves.size(); ++i)
+		{
+			if (m_saves[i].kind != "auto")
+				continue;
+			std::remove(pathOf(m_saves[i].name).c_str());
+			std::remove((m_folder + "/" + m_saves[i].name + ".json").c_str());
+			m_saves.erase(m_saves.begin() + static_cast<std::ptrdiff_t>(i));
+			return;
+		}
+	}
+
+	/// The saves of the game so far, a JSON array for the status.
+	std::string toJson() const
+	{
+		std::string json = "[";
+		for (size_t i = 0; i < m_saves.size(); ++i)
+		{
+			if (i > 0)
+				json += ",";
+			json += jsonOf(m_saves[i]);
+		}
+		return json + "]";
+	}
+
+private:
+	std::string pathOf(const std::string& name) const { return m_folder + "/" + name + ".sav"; }
+
+	bool finishedSync()
+	{
+		const bool changed = m_changed;
+		m_changed = false;
+		return changed;
+	}
+
+	static std::string jsonOf(const Saved& saved)
+	{
+		char text[256];
+		std::snprintf(text, sizeof(text), "{\"file\":\"%s.sav\",\"kind\":\"%s\",\"logicFrame\":%u,\"seconds\":%u,\"bytes\":%llu,\"savedAt\":%lld,\"slot\":%d,\"defeated\":[",
+			saved.name.c_str(), saved.kind.c_str(), static_cast<unsigned>(saved.logicFrame), static_cast<unsigned>(saved.logicFrame / FRAMES_PER_SECOND),
+			static_cast<unsigned long long>(saved.bytes), static_cast<long long>(saved.savedAt), static_cast<int>(saved.slot));
+		std::string json = text;
+		for (size_t i = 0; i < saved.defeated.size(); ++i)
+		{
+			std::snprintf(text, sizeof(text), "%s%d", i > 0 ? "," : "", static_cast<int>(saved.defeated[i]));
+			json += text;
+		}
+		return json + "]}";
+	}
+
+	void finish(bool ok, uint64_t bytes, const std::string& error)
+	{
+		const double ms = static_cast<double>(steadyMicroseconds() - m_startedAt) / 1000.0;
+		m_lastSucceeded = ok;
+		if (!ok)
+		{
+			AuthorityLog("the %s save %s of logic frame %u failed: %s", m_pending.kind.c_str(), m_pending.name.c_str(),
+				static_cast<unsigned>(m_pending.logicFrame), error.c_str());
+			return;
+		}
+		m_pending.bytes = bytes;
+		AuthorityLog("saved the game of logic frame %u as %s (%s), %llu bytes in %.0f ms, of which the game waited %.1f ms",
+			static_cast<unsigned>(m_pending.logicFrame), m_pending.name.c_str(), m_pending.kind.c_str(), static_cast<unsigned long long>(bytes), ms,
+			m_forkMicroseconds != 0 ? static_cast<double>(m_forkMicroseconds) / 1000.0 : ms);
+		m_forkMicroseconds = 0;
+		const std::string json = jsonOf(m_pending) + "\n";
+		const std::string meta = m_folder + "/" + m_pending.name + ".json";
+		const std::string temporary = meta + ".tmp";
+		FILE* file = std::fopen(temporary.c_str(), "w");
+		if (file != nullptr)
+		{
+			std::fputs(json.c_str(), file);
+			std::fclose(file);
+			std::remove(meta.c_str());
+			std::rename(temporary.c_str(), meta.c_str());
+		}
+		size_t i = 0;
+		while (i < m_saves.size() && m_saves[i].name != m_pending.name)
+			++i;
+		if (i < m_saves.size())
+			m_saves[i] = m_pending;
+		else
+			m_saves.push_back(m_pending);
+		// The folder keeps the newest saves that the players asked for.
+		size_t manual = 0;
+		for (size_t k = 0; k < m_saves.size(); ++k)
+			manual += m_saves[k].kind == "manual" ? 1 : 0;
+		for (size_t k = 0; k < m_saves.size() && manual > m_maxManual;)
+		{
+			if (m_saves[k].kind != "manual")
+			{
+				++k;
+				continue;
+			}
+			std::remove(pathOf(m_saves[k].name).c_str());
+			std::remove((m_folder + "/" + m_saves[k].name + ".json").c_str());
+			AuthorityLog("the save %s went, the folder keeps %u saves of the players", m_saves[k].name.c_str(), static_cast<unsigned>(m_maxManual));
+			m_saves.erase(m_saves.begin() + static_cast<std::ptrdiff_t>(k));
+			--manual;
+		}
+		m_changed = true;
+	}
+
+	std::string m_folder;
+	uint32_t m_maxManual;
+	std::vector<Saved> m_saves;
+	Saved m_pending;
+	uint64_t m_startedAt = 0;
+	uint64_t m_forkMicroseconds = 0;  ///< What the fork of the save cost the game, 0 for a save without a fork
+	bool m_changed = false;
+#if defined(__linux__)
+	pid_t m_pid = 0;
+#else
+	int m_pid = 0;
+#endif
+	bool m_lastSucceeded = false;
+};
+
+// TheSuperHackers @feature tedovichka 21/12/2026 The settings of the server that change the logic, as a saved game keeps them:
+// a game that goes on from a save with other ones goes on otherwise than the game would have.
+std::string logicSettingsOf(const ServerSettings& settings)
+{
+	char text[512];
+	std::snprintf(text, sizeof(text), "pathSearch=%s\ngroupSpots=%s\npathFollow=%s\nblockedCount=%s\nprojectilePairs=%s\n"
+		"prioritySearch=%s\nstealthWake=%s\ncensus=%s\nscriptIndex=%s\ndeterministic=%d\n",
+		settings.pathSearch.c_str(), settings.groupSpots.c_str(), settings.pathFollow.c_str(), settings.blockedCount.c_str(),
+		settings.projectilePairs.c_str(), settings.prioritySearch.c_str(), settings.stealthWake.c_str(), settings.census.c_str(),
+		settings.scriptIndex.c_str(), settings.deterministic ? 1 : 0);
+	return text;
+}
+
+// TheSuperHackers @feature tedovichka 21/12/2026 What the players of the views know of the structures (InterestManager), in the
+// bytes of a save: for each active player its index and count, then each structure's id, whether it is a ghost and its state.
+std::string knownStructuresOf(const InterestManager& interest)
+{
+	std::string bytes;
+	const auto putWord = [&bytes](uint32_t value)
+	{
+		for (int i = 0; i < 4; ++i)
+			bytes.push_back(static_cast<char>((value >> (8 * i)) & 0xff));
+	};
+	for (int player = 0; player < interest.getPlayerCount(); ++player)
+	{
+		if (!interest.isPlayerActive(player))
+			continue;
+		const std::vector<InterestManager::KnownStructure> known = interest.getKnownStructures(player);
+		putWord(static_cast<uint32_t>(player));
+		putWord(static_cast<uint32_t>(known.size()));
+		for (size_t i = 0; i < known.size(); ++i)
+		{
+			putWord(known[i].id);
+			bytes.push_back(known[i].ghost ? 1 : 0);
+			bytes.append(reinterpret_cast<const char*>(&known[i].state), sizeof(EntityState));
+		}
+	}
+	return bytes;
+}
+
+/// The knowledge of knownStructuresOf by player; false if the bytes are broken.
+bool readKnownStructures(const std::string& bytes, std::map<int, std::vector<InterestManager::KnownStructure> >& out)
+{
+	out.clear();
+	size_t at = 0;
+	const auto getWord = [&bytes, &at](uint32_t& value)
+	{
+		if (at + 4 > bytes.size())
+			return false;
+		value = 0;
+		for (int i = 0; i < 4; ++i)
+			value |= static_cast<uint32_t>(static_cast<unsigned char>(bytes[at + i])) << (8 * i);
+		at += 4;
+		return true;
+	};
+	while (at < bytes.size())
+	{
+		uint32_t player = 0;
+		uint32_t count = 0;
+		if (!getWord(player) || !getWord(count) || count > bytes.size())
+			return false;
+		std::vector<InterestManager::KnownStructure>& known = out[static_cast<int>(player)];
+		known.resize(count);
+		for (uint32_t i = 0; i < count; ++i)
+		{
+			if (!getWord(known[i].id) || at + 1 + sizeof(EntityState) > bytes.size())
+				return false;
+			known[i].ghost = bytes[at] != 0;
+			std::memcpy(&known[i].state, bytes.data() + at + 1, sizeof(EntityState));
+			at += 1 + sizeof(EntityState);
+		}
+	}
+	return true;
+}
 
 // Everything goes through the latency simulator, which passes it straight on when it is off.
 void receiveAll(UdpSocket& socket, GameServer& server, LatencySimulator& latency, std::vector<uint8_t>& buffer)
@@ -4839,6 +5456,15 @@ Int AuthoritativeServer::run()
 	if (!loadSettings(s_configPath, settings))
 		return 1;
 	clampWaitTimes(settings);
+	// TheSuperHackers @feature tedovichka 21/12/2026 The saves go beside the config of the game, unless the config names a folder;
+	// a game with loadGame goes on from that save.
+	std::string saveFolder = settings.saveDir;
+	if (saveFolder.empty())
+	{
+		const size_t slash = s_configPath.find_last_of("/\\");
+		saveFolder = (slash == std::string::npos ? std::string(".") : s_configPath.substr(0, slash)) + "/saves";
+	}
+	const bool loading = !settings.loadGame.empty();
 	// TheSuperHackers @feature tedovichka 03/11/2026 The rate of the logic was set when the game loaded: by
 	// this config, or by the host that loaded the game for its forks (-logicFramesPerSecond, COMMANDERS_LOGIC_FPS).
 	// The times of the data are frames of that rate, so a config that asks for another cannot run here.
@@ -4914,6 +5540,19 @@ Int AuthoritativeServer::run()
 	std::vector<EntityInfo> entities;
 	StatusWriter status(settings.statusFile);
 	status.setTargetFramesPerSecond(static_cast<double>(FRAMES_PER_SECOND) * settings.timeScale);
+	// TheSuperHackers @feature tedovichka 21/12/2026 A match without players that plays a replay for its spectators (ServerReplay.h).
+	ServerReplay playback;
+	if (!settings.playReplay.empty())
+	{
+		std::string error;
+		if (!playback.open(settings.playReplay, replayLogicSettings(settings), error))
+		{
+			AuthorityLog("refused: the replay \"%s\" does not play here: %s", settings.playReplay.c_str(), error.c_str());
+			status.write("abandoned", server, settings.joinTokens, std::vector<bool>(MAX_SLOTS, false), std::vector<bool>(MAX_SLOTS, false), 0);
+			return 1;
+		}
+		AuthorityLog("playing the replay \"%s\" of %u logic frames for its spectators", settings.playReplay.c_str(), playback.getLength());
+	}
 
 	Int expectedPlayers = 0;
 	for (size_t i = 0; i < settings.joinTokens.size(); ++i)
@@ -4957,6 +5596,15 @@ Int AuthoritativeServer::run()
 				AuthorityLog("cannot write the recording of the broadcast to %s", settings.broadcastFile.c_str());
 		}
 	}
+	// TheSuperHackers @feature tedovichka 22/12/2026 The snapshots of a playback to go back to (ServerReplay.h).
+	if (playback.isOpen())
+	{
+		BroadcastFeed* feed = broadcast.get();
+		playback.setSnapshots(settings.playbackSnapshotSeconds * FRAMES_PER_SECOND, settings.playbackSnapshots,
+			[feed]() { if (feed != nullptr) feed->dropConnection(); },
+			[feed]() { return feed != nullptr ? feed->getSequence() : 0u; },
+			[feed](uint32_t sequence) { if (feed != nullptr) feed->continueAfter(sequence); });
+	}
 
 	// A test of computer players may run faster than the real time, to reach a late game sooner: the
 	// times of its frames are measured all the same. A game with players runs in real time, or timeScale
@@ -4964,6 +5612,22 @@ Int AuthoritativeServer::run()
 	const uint32_t speed = settings.testFrames > 0 ? settings.testSpeed : 1;
 	FrameClock clock(FRAMES_PER_SECOND * (speed > 0 ? speed : 1) * settings.timeScale);
 	uint32_t serverFrame = 0;
+	// TheSuperHackers @feature tedovichka 21/12/2026 A game that goes on from a save counts the frames of the server on from those
+	// of the save: the clock of the match goes on from its time.
+	if (loading)
+	{
+		uint32_t savedLogicFrame = 0;
+		uint32_t savedServerFrames = 0;
+		if (!ServerSaves::readFrames(settings.loadGame, savedLogicFrame, savedServerFrames))
+		{
+			AuthorityLog("cannot read the saved game \"%s\"", settings.loadGame.c_str());
+			status.write("abandoned", server, settings.joinTokens, std::vector<bool>(MAX_SLOTS, false), std::vector<bool>(MAX_SLOTS, false), 0);
+			return 1;
+		}
+		AuthorityLog("goes on from the saved game \"%s\" of logic frame %u", settings.loadGame.c_str(), static_cast<unsigned>(savedLogicFrame));
+		serverFrame = savedServerFrames;
+	}
+	const uint32_t firstServerFrame = serverFrame;
 	// The frames of a second of the real time.
 	const uint32_t realSecond = FRAMES_PER_SECOND * settings.timeScale;
 
@@ -4975,7 +5639,7 @@ Int AuthoritativeServer::run()
 	// battle from its first second.
 	while (connectedPlayers(server) < expectedPlayers || connectedSpectators(server) < static_cast<Int>(settings.waitForSpectators))
 	{
-		if (serverFrame >= waitFrames)
+		if (serverFrame - firstServerFrame >= waitFrames)
 			break;
 		receiveAll(socket, server, latency, buffer);
 		server.update(++serverFrame);
@@ -4999,7 +5663,7 @@ Int AuthoritativeServer::run()
 	else if (settings.testFrames > 0)
 		AuthorityLog("test game of computer players for %u frames, at %u times the real time", static_cast<unsigned>(settings.testFrames),
 			static_cast<unsigned>(speed));
-	else if (connectedPlayers(server) == 0)
+	else if (connectedPlayers(server) == 0 && !playback.isOpen())
 	{
 		AuthorityLog("nobody joined");
 		status.write("abandoned", server, settings.joinTokens, std::vector<bool>(MAX_SLOTS, false), std::vector<bool>(MAX_SLOTS, false), 0);
@@ -5009,7 +5673,8 @@ Int AuthoritativeServer::run()
 	server.takeCommands();
 	server.takeDisconnections();
 
-	// Players who did not make it in time leave the game right away.
+	// Players who did not make it in time leave the game right away. In a game that goes on from a save, the game waits for
+	// them as for players who lost the connection (see below, once the save is loaded).
 	std::vector<bool> inGame(MAX_SLOTS, false);
 	for (Int slot = 0; slot < MAX_SLOTS; ++slot)
 	{
@@ -5017,12 +5682,14 @@ Int AuthoritativeServer::run()
 			continue;
 		if (server.isConnected(slot))
 			inGame[static_cast<size_t>(slot)] = true;
-		else
+		else if (!loading)
 			commandSource.addSelfDestruct(slot);
 	}
 
 	// The game starts on the next frame: every player table tells it, for the clock of the match.
-	SetGameStartServerFrame(serverFrame + 1);
+	uint32_t gameStartServerFrame = serverFrame + 1;
+	if (!loading)
+		SetGameStartServerFrame(gameStartServerFrame);
 
 	Pathfinder::setAuthoritativeServer(TRUE);
 	Pathfinder::setDeterministic(settings.deterministic);
@@ -5080,12 +5747,65 @@ Int AuthoritativeServer::run()
 		AuthorityLog("scripts are found by name %s", settings.scriptIndex == "off" ? "through the lists" : "by index, checked against the lists");
 #endif
 	const AsciiString gameOptions(settings.gameOptions.c_str());
-	if (!TheRecorder->startLiveGame(gameOptions, &commandSource))
+	if (playback.isOpen() ? !playback.start() : !TheRecorder->startLiveGame(gameOptions, &commandSource))
 	{
-		AuthorityLog("the game options are not valid");
+		AuthorityLog(playback.isOpen() ? "the replay does not start" : "the game options are not valid");
 		status.write("abandoned", server, settings.joinTokens, inGame, std::vector<bool>(MAX_SLOTS, false), 0);
 		server.disconnectAll(DISCONNECT_GAME_OVER);
 		return 1;
+	}
+	// TheSuperHackers @feature tedovichka 21/12/2026 A saved game goes on from where it was saved: the live game of its options
+	// without the new game of them, which the save brings, then the world of the save (ServerSaves.h).
+	std::vector<Int> lateSlots;
+	UnsignedInt loadedFrame = 0;
+	std::map<int, std::vector<InterestManager::KnownStructure> > loadedKnowledge;
+	if (loading)
+	{
+		TheCommandList->reset();
+		TheGameLogic->prepareNewGame(GAME_REPLAY, DIFFICULTY_NORMAL, 0);
+		ServerSaves::Header header;
+		std::string error;
+		std::string notes;
+		const uint64_t loadStart = steadyMicroseconds();
+		if (!ServerSaves::load(settings.loadGame, header, error, notes))
+		{
+			AuthorityLog("cannot go on from the saved game: %s", error.c_str());
+			status.write("abandoned", server, settings.joinTokens, inGame, std::vector<bool>(MAX_SLOTS, false), 0);
+			server.disconnectAll(DISCONNECT_GAME_OVER);
+			return 1;
+		}
+		loadedFrame = TheGameLogic->getFrame();
+		AuthorityLog("loaded the saved game \"%s\" of logic frame %u in %.0f ms", settings.loadGame.c_str(), static_cast<unsigned>(loadedFrame),
+			static_cast<double>(steadyMicroseconds() - loadStart) / 1000.0);
+		if (!notes.empty())
+			AuthorityLog("the load could not put back: %s", notes.c_str());
+		if (header.gameOptions != settings.gameOptions)
+			AuthorityLog("the saved game started with other game options than this config's: \"%s\"", header.gameOptions.c_str());
+		if (header.settings != logicSettingsOf(settings))
+			AuthorityLog("the saved game ran with other settings of the logic: %s", header.settings.c_str());
+		if (!readKnownStructures(header.server, loadedKnowledge))
+			AuthorityLog("the saved game has broken views, the players know only what they see");
+		if (settings.deterministic)
+		{
+			AuthorityLog("crc of the loaded game at logic frame %u: %08x", static_cast<unsigned>(loadedFrame),
+				static_cast<unsigned>(TheGameLogic->getCRC(CRC_RECALC)));
+			// For det4-save: the CRC of every object and the parts of the loaded world, as crcObjectsFrame gives those of the game.
+			if (settings.crcObjectsFrame == loadedFrame)
+				LogObjectCRCs(s_configPath, settings.crcDumpObject);
+		}
+		// The clock of the match goes on from the time of the save.
+		const uint32_t elapsed = std::min(header.elapsedServerFrames, serverFrame + 1);
+		gameStartServerFrame = serverFrame + 1 - elapsed;
+		SetGameStartServerFrame(gameStartServerFrame);
+		status.setLoadedFrame(loadedFrame);
+		// The players of the save who are not here yet, and not out of the game: the game waits for them.
+		for (Int slot = 0; slot < MAX_SLOTS; ++slot)
+		{
+			if (settings.joinTokens[static_cast<size_t>(slot)] == 0 || inGame[static_cast<size_t>(slot)] || isDefeated(slot))
+				continue;
+			inGame[static_cast<size_t>(slot)] = true;
+			lateSlots.push_back(slot);
+		}
 	}
 	// The frames of the snapshots count from the start of the wait for the players, the logic frames
 	// from here: the client trace of the test turns one into the other with this number.
@@ -5096,17 +5816,24 @@ Int AuthoritativeServer::run()
 		AuthorityLog("the local player of the server is %ls, player %d", local->getPlayerDisplayName().str(), local->getPlayerIndex());
 	// TheSuperHackers @feature tedovichka 01/11/2026 The replay of the game, for the test that compares
 	// the client of the server with the normal game of the same game, see ClientTrace.h.
-	if (settings.replay)
+	// A game that goes on from a save has the replay of its start beside it, which a new replay must not overwrite.
+	if (settings.replay && loading)
+		AuthorityLog("no replay of a game that goes on from a save: the replay of its start stays as it was");
+	// A replay that plays is no game of its own: it writes none.
+	if (settings.replay && !loading && !playback.isOpen())
 	{
 		const std::string replayPath = s_configPath + ".rep";
 		if (TheRecorder->startLiveRecording(AsciiString(replayPath.c_str())))
 			AuthorityLog("writing the replay of the game to \"%s\"", replayPath.c_str());
 		else
 			AuthorityLog("cannot write the replay of the game to \"%s\"", replayPath.c_str());
+		// What its playback needs beside it (ServerReplay.h).
+		if (!ServerReplay::startNotes(replayPath, replayLogicSettings(settings)))
+			AuthorityLog("cannot write the notes of the replay to \"%s.notes\"", replayPath.c_str());
 	}
 
 	SlotEventSender eventSender(server, spectators, broadcast.get());
-	Bool scenarioDone = settings.scenario.empty();
+	Bool scenarioDone = settings.scenario.empty() || loading;
 	std::vector<ScenarioAttack> scenarioAttacks;
 	s_recordingAudio = true;
 	// Effects are not played on the server. They are sent to the clients, which play them.
@@ -5137,6 +5864,23 @@ Int AuthoritativeServer::run()
 	if (waits.isSolo())
 		AuthorityLog("a match of one human against computer players: his pause lasts until he goes on, at most %u s",
 			static_cast<unsigned>(settings.soloPauseSeconds));
+	for (size_t i = 0; i < lateSlots.size(); ++i)
+		waits.onDisconnected(lateSlots[i], false, false, inGame);
+
+	// TheSuperHackers @feature tedovichka 21/12/2026 The saves of the game: one autosave every autosaveSeconds of the game over
+	// the one before, and the saves that the players ask for (and saveAtFrame for tests), between two frames.
+	ServerSaves::setSavePathMap(settings.savePathMap);
+	SaveWriter saves(saveFolder, settings.maxSaves);
+	const UnsignedInt autosaveFrames = settings.autosaveSeconds * LOGICFRAMES_PER_SECOND;
+	UnsignedInt nextAutosaveFrame = loadedFrame + autosaveFrames;
+	Bool testSaveDone = settings.saveAtFrame == 0;
+	Int saveAskedBy = -1;
+	Bool saveAsked = FALSE;
+	// TheSuperHackers @feature tedovichka 21/12/2026 Every player agreed to save and exit: the match ends as saved once its save is written.
+	Bool savedExit = FALSE;
+	uint32_t lastSaveAskFrame = 0;
+	const uint32_t SAVE_ASK_SECONDS = 5;
+	const std::string logicSettings = logicSettingsOf(settings);
 	std::vector<MatchWaits::SlotFacts> slotFacts(MAX_SLOTS);
 	ReplicatedPause sentPause;
 	UnsignedInt commandsDuringPause = 0;
@@ -5163,7 +5907,8 @@ Int AuthoritativeServer::run()
 	Int players = 0;
 	for (size_t i = 0; i < settings.joinTokens.size(); ++i)
 		players += settings.joinTokens[i] != 0 ? 1 : 0;
-	WorkerPool workers(players > 8 ? static_cast<int>(settings.workerThreads) : 0);
+	// A playback forks its snapshots, which have only the thread that forks (ServerReplay.h): it has no others.
+	WorkerPool workers(players > 8 && !playback.isOpen() ? static_cast<int>(settings.workerThreads) : 0);
 	MainThreadWatch watch(settings.profileHz, s_configPath + ".profile.txt");
 	// TheSuperHackers @feature tedovichka 03/11/2026 For bench-server of tools/battle-test: the times of every frame,
 	// which the summaries give as averages only, for their percentiles. A line a frame of the game: the frame of the
@@ -5215,9 +5960,26 @@ Int AuthoritativeServer::run()
 				++i;
 				continue;
 			}
+			// TheSuperHackers @feature tedovichka 21/12/2026 A player who plays asks for a save, which comes between two frames:
+			// one in SAVE_ASK_SECONDS at most.
+			if (vote == VOTE_SAVE)
+			{
+				const Int slot = commands[i].slot;
+				if (slot >= 0 && slot < MAX_SLOTS && inGame[static_cast<size_t>(slot)] && !isDefeated(slot) && !saveAsked
+					&& (lastSaveAskFrame == 0 || serverFrame - lastSaveAskFrame >= SAVE_ASK_SECONDS * realSecond))
+				{
+					saveAsked = TRUE;
+					saveAskedBy = slot;
+					lastSaveAskFrame = serverFrame;
+					AuthorityLog("slot %d asks for a save of the game", slot);
+				}
+				commands.erase(commands.begin() + static_cast<std::ptrdiff_t>(i));
+				continue;
+			}
 			const MatchWaits::Vote kind = vote == VOTE_KICK ? MatchWaits::VOTE_KICK : vote == VOTE_WAIT ? MatchWaits::VOTE_WAIT
-				: vote == VOTE_PAUSE ? MatchWaits::VOTE_PAUSE : MatchWaits::VOTE_RESUME;
-			waits.onVote(commands[i].slot, kind, vote == VOTE_PAUSE || vote == VOTE_RESUME ? -1 : slotOfPlayerIndex(target), inGame);
+				: vote == VOTE_PAUSE ? MatchWaits::VOTE_PAUSE : vote == VOTE_SAVE_EXIT ? MatchWaits::VOTE_SAVE_EXIT : MatchWaits::VOTE_RESUME;
+			const Bool aboutTheGame = vote == VOTE_PAUSE || vote == VOTE_RESUME || vote == VOTE_SAVE_EXIT;
+			waits.onVote(commands[i].slot, kind, aboutTheGame ? -1 : slotOfPlayerIndex(target), inGame);
 			commands.erase(commands.begin() + static_cast<std::ptrdiff_t>(i));
 		}
 
@@ -5266,6 +6028,14 @@ Int AuthoritativeServer::run()
 				pause.requestVoters |= playerMaskOfSlot(voter);
 			pause.requestNeeded = waits.getPauseNeeded();
 		}
+		if (waits.getSaveExitRequestSlot() >= 0)
+		{
+			pause.saveExitBy = playerIndexOfSlot(waits.getSaveExitRequestSlot());
+			pause.saveExitSecondsLeft = (waits.getSaveExitRequestFramesLeft() + FRAMES_PER_SECOND - 1) / FRAMES_PER_SECOND;
+			for (Int voter : waits.getSaveExitApprovals())
+				pause.saveExitVoters |= playerMaskOfSlot(voter);
+			pause.saveExitNeeded = static_cast<UnsignedInt>(waits.getVoters().size());
+		}
 		if (waits.getAgreedPauseFramesLeft() > 0)
 		{
 			pause.pausedBy = playerIndexOfSlot(waits.getPausedBySlot());
@@ -5309,8 +6079,10 @@ Int AuthoritativeServer::run()
 			// logic, fewer by the frames the server waited for the players and those of the pauses: the
 			// clients drew whatever moved as far ahead on its track, and jumped at every new track, like
 			// a Dragon Tank whose turret sweeps as it puts up a wall of fire.
+			// TheSuperHackers @feature tedovichka 22/12/2026 A playback steps the logic more than once a frame when it plays
+			// faster, and jumps when it seeks: its tracks count the frames of the logic.
 			if (settings.motionTracks)
-				motion.trackAll(serverFrame, entities, &workers);
+				motion.trackAll(playback.isOpen() ? TheGameLogic->getFrame() : serverFrame, entities, &workers);
 			parts.stop(FramePartTimes::ENTITIES);
 			oracle.prepareFrame();
 			// The defeated see their allies and nothing else: the game opened the map for them.
@@ -5332,7 +6104,32 @@ Int AuthoritativeServer::run()
 			parts.stop(FramePartTimes::VIEWS);
 		};
 
-		if (paused)
+		// A replay stands at its start until a spectator watches it, and while he pauses it or it seeks a moment ahead; it
+		// steps the logic more than once in a frame when he plays it faster (ServerReplay.h).
+		const auto playbackStep = [&](bool keepState)
+		{
+			TheGameLogic->UPDATE();
+			if ((settings.deterministic || settings.crcLog) && TheGameLogic->isInGame() && TheGameLogic->getFrame() % settings.crcEvery == 0)
+				AuthorityLog("crc of logic frame %u: %08x", static_cast<unsigned>(TheGameLogic->getFrame()), static_cast<unsigned>(TheGameLogic->getCRC(CRC_RECALC)));
+			if (!TheGameLogic->isInGame())
+				return;
+			// TheSuperHackers @bugfix tedovichka 22/12/2026 The tracks of the motion go on from every frame they saw: the
+			// ring of the last ones, where an object strayed, the rates of its old track. They see every step, as they saw
+			// every frame of the match; otherwise the view of the broadcast after a faster stretch or a seek is not the
+			// match's, though the world is, until every object took a new track.
+			if (settings.motionTracks)
+			{
+				CollectReplicatedEntities(entities, &workers);
+				motion.trackAll(TheGameLogic->getFrame(), entities, &workers);
+			}
+			oracle.prepareFrame();
+			eventSender.sendFrameEvents(oracle);
+			if (broadcast != nullptr)
+				broadcast->dropEvents(keepState);
+		};
+		const Bool waitingForSpectator = playback.isHeld(s_configPath, serverFrame, FRAMES_PER_SECOND);
+		const Bool held = waitingForSpectator || (playback.isOpen() && !playback.advance(s_configPath, serverFrame, playbackStep));
+		if (paused || held)
 		{
 			// A frozen world takes no orders, but a surrender: it comes once the game goes on.
 			for (size_t i = 0; i < commands.size(); ++i)
@@ -5345,7 +6142,7 @@ Int AuthoritativeServer::run()
 			// The frames of the server go on, and the clients play the tracks at them: with the tracks of before
 			// the pause whatever moved would go on along its track until the game goes on, and jump back. The
 			// tracker sees it stand. The spectators and the broadcast count the frames of the game, which stand.
-			if (TheGameLogic->isInGame() && viewsActive)
+			if (TheGameLogic->isInGame() && viewsActive && !playback.isOpen())
 			{
 				parts.start();
 				lookAtTheWorld();
@@ -5359,7 +6156,22 @@ Int AuthoritativeServer::run()
 			// The recorder hands the commands to the logic during this update.
 			parts.start();
 			const uint64_t logicStart = steadyMicroseconds();
+			const Bool traced = settings.crcTraceFrames > 0 && TheGameLogic->isInGame() && TheGameLogic->getFrame() >= settings.crcTraceFrom
+				&& TheGameLogic->getFrame() < settings.crcTraceFrom + settings.crcTraceFrames;
+			if (traced)
+			{
+				if (s_logicTrace == nullptr)
+					s_logicTrace = std::fopen((s_configPath + ".events.txt").c_str(), "w");
+				TheLogicTrace = traceLogic;
+			}
 			TheGameLogic->UPDATE();
+			if (traced)
+			{
+				TheLogicTrace = nullptr;
+				if (s_logicTrace != nullptr)
+					std::fflush(s_logicTrace);
+				traceFrameCRCs(s_configPath);
+			}
 			parts.stop(FramePartTimes::LOGIC);
 			const double logicMs = static_cast<double>(steadyMicroseconds() - logicStart) / 1000.0;
 			frameLogicMs = logicMs;
@@ -5374,7 +6186,8 @@ Int AuthoritativeServer::run()
 			}
 			// The same game built twice must have the same world: the CRC that multiplayer games
 			// compare to find a desync. Tests compare it between builds.
-			if (settings.deterministic && TheGameLogic->isInGame() && TheGameLogic->getFrame() % settings.crcEvery == 0)
+			// A match and the playback of its replay log the same CRCs with crcLog.
+			if ((settings.deterministic || settings.crcLog) && TheGameLogic->isInGame() && TheGameLogic->getFrame() % settings.crcEvery == 0)
 				AuthorityLog("crc of logic frame %u: %08x", static_cast<unsigned>(TheGameLogic->getFrame()), static_cast<unsigned>(TheGameLogic->getCRC(CRC_RECALC)));
 			if (settings.deterministic && TheGameLogic->isInGame() && TheGameLogic->getFrame() == settings.crcObjectsFrame)
 				LogObjectCRCs(s_configPath, settings.crcDumpObject);
@@ -5385,7 +6198,21 @@ Int AuthoritativeServer::run()
 			if (TheGameLogic->isInGame())
 			{
 				if (!viewsActive)
+				{
 					viewsActive = activateClientPlayers(interest, settings);
+					// TheSuperHackers @feature tedovichka 21/12/2026 The players of a loaded game know what they knew of the
+					// structures when it was saved.
+					if (viewsActive)
+					{
+						for (std::map<int, std::vector<InterestManager::KnownStructure> >::iterator it = loadedKnowledge.begin();
+							it != loadedKnowledge.end(); ++it)
+						{
+							if (interest.isPlayerActive(it->first))
+								interest.setKnownStructures(it->first, it->second);
+						}
+						loadedKnowledge.clear();
+					}
+				}
 				// A second into the game: the teams of the players have their owners only after the first frames,
 				// and the objects made before went to the neutral player, which left the player with nothing.
 				if (viewsActive && !scenarioDone && TheGameLogic->getFrame() >= LOGICFRAMES_PER_SECOND)
@@ -5484,7 +6311,7 @@ Int AuthoritativeServer::run()
 				// The broadcast counts the frames of the game: so do its tracks.
 				if (settings.motionTracks && broadcast != nullptr)
 				{
-					const uint32_t lead = serverFrame - TheGameLogic->getFrame();
+					const uint32_t lead = playback.isOpen() ? 0 : serverFrame - TheGameLogic->getFrame();
 					for (size_t i = 0; i < entities.size(); ++i)
 						entities[i].state.motionFrame -= lead;
 				}
@@ -5501,11 +6328,19 @@ Int AuthoritativeServer::run()
 		parts.stop(FramePartTimes::SNAPSHOTS);
 		if (broadcast != nullptr)
 		{
+			std::vector<uint8_t> playbackEvent;
+			if (playback.isOpen())
+				playback.writeStateEvent(playbackEvent);
+			if (playback.isOpen() && playback.takeStateChanged())
+				broadcast->recordEvent(playbackEvent);
 			broadcast->update(frameRecorded ? &entities : nullptr);
-			if (broadcast->wantsKeyframe())
+			const Bool keyframeAfterSeek = playback.takeKeyframeWanted();
+			if ((broadcast->wantsKeyframe() || keyframeAfterSeek) && !playback.isSeeking())
 			{
 				EventList state;
 				eventSender.writeBroadcastState(state);
+				if (playback.isOpen())
+					state.push_back(playbackEvent);
 				broadcast->sendKeyframe(state);
 			}
 			parts.stop(FramePartTimes::BROADCAST);
@@ -5515,7 +6350,97 @@ Int AuthoritativeServer::run()
 		server.setTime(lateNow);
 		latency.update([&server](const NetAddress& sender, const uint8_t* data, size_t length) { server.onDatagram(sender, data, length); });
 
-		if (settings.testFrames > 0)
+		// TheSuperHackers @feature tedovichka 21/12/2026 The saves, between two frames of the logic: a save that ended goes into the
+		// status, then a save that is due starts, with the world as the frame left it.
+		if (saves.poll(false))
+			status.setSaves(saves.toJson());
+		// A test game, which runs faster than its saves are written, waits for the save before: its saves are of the frames
+		// it names, which det4-save compares. A game with players goes on, and its next save comes once the one before is written.
+		if (saves.busy() && settings.testFrames > 0 && TheGameLogic->isInGame())
+		{
+			const UnsignedInt frame = TheGameLogic->getFrame();
+			if (((!testSaveDone && frame >= settings.saveAtFrame) || (autosaveFrames != 0 && frame >= nextAutosaveFrame)) && saves.poll(true))
+				status.setSaves(saves.toJson());
+		}
+		// The save and exit that every player agreed to: the save that runs comes first.
+		const Bool saveExit = waits.getSaveExitAgreedBy() >= 0 && !savedExit;
+		if (saveExit && saves.busy() && saves.poll(true))
+			status.setSaves(saves.toJson());
+		// A replay that plays saves nothing: it is the game of a match that ended.
+		if (TheGameLogic->isInGame() && TheVictoryConditions->getEndFrame() == 0 && !saves.busy() && !playback.isOpen())
+		{
+			const UnsignedInt frame = TheGameLogic->getFrame();
+			const Bool testSave = !testSaveDone && frame >= settings.saveAtFrame;
+			const Bool autosave = autosaveFrames != 0 && frame >= nextAutosaveFrame;
+			std::string why;
+			if ((saveAsked || testSave || autosave || saveExit) && ServerSaves::canSave(why))
+			{
+				ServerSaves::Header header;
+				header.logicFrame = frame;
+				header.elapsedServerFrames = serverFrame + 1 - gameStartServerFrame;
+				header.gameOptions = settings.gameOptions;
+				header.settings = logicSettings;
+				header.server = knownStructuresOf(interest);
+				std::vector<Int> defeated;
+				for (Int slot = 0; slot < MAX_SLOTS; ++slot)
+				{
+					if (settings.joinTokens[static_cast<size_t>(slot)] != 0 && isDefeated(slot))
+						defeated.push_back(slot);
+				}
+				const Bool manual = saveAsked || testSave || saveExit;
+				char name[32];
+				if (manual)
+					std::snprintf(name, sizeof(name), "save-%u", static_cast<unsigned>(frame));
+				else
+					std::snprintf(name, sizeof(name), "autosave");
+				saves.start(name, manual ? "manual" : "auto", saveExit ? waits.getSaveExitAgreedBy() : manual ? saveAskedBy : -1, defeated, header);
+				if (saveExit)
+				{
+					// The match ends as saved once the save is written: nobody wins or loses. A save that fails ends nothing.
+					saves.poll(true);
+					status.setSaves(saves.toJson());
+					if (saves.lastSucceeded())
+					{
+						savedExit = TRUE;
+						status.setSavedExit(name);
+						AuthorityLog("every player agreed to save and exit: the match ends as saved in %s", name);
+						gameRunning = FALSE;
+					}
+					else
+					{
+						AuthorityLog("the save to exit could not be written, the match goes on");
+						waits.saveExitFailed();
+					}
+				}
+				else if (saveAsked)
+				{
+					saveAsked = FALSE;
+					saveAskedBy = -1;
+				}
+				else if (testSave)
+					testSaveDone = TRUE;
+				else
+					nextAutosaveFrame = frame + autosaveFrames;
+				if (saves.poll(false))
+					status.setSaves(saves.toJson());
+			}
+		}
+
+		if (playback.isOpen())
+		{
+			// A replay plays to its end, or ends when nobody came to watch it.
+			if (playback.hasEnded())
+			{
+				AuthorityLog("the replay ended at logic frame %u", static_cast<unsigned>(TheGameLogic->getFrame()));
+				gameRunning = FALSE;
+			}
+			else if (playback.getHeldFrames() >= waitFrames)
+			{
+				AuthorityLog("nobody watched the replay");
+				gameRunning = FALSE;
+			}
+		}
+		else if (settings.testFrames > 0)
 		{
 			if (TheGameLogic->getFrame() >= settings.testFrames)
 				gameRunning = FALSE;
@@ -5567,7 +6492,9 @@ Int AuthoritativeServer::run()
 			// The world goes on when the last of the pauses ends, for players and the one the players agreed to. The player
 			// of a solo match who is away during its pause may come back while it lasts: the lobby offers him that long.
 			secondsLeft = std::max(secondsLeft, pause.pauseSecondsLeft);
-			status.write(paused ? "paused" : "running", server, settings.joinTokens, inGame, waiting, secondsLeft);
+			if (playback.isOpen())
+				status.setPlayback(playback.statusJson());
+			status.write(paused ? "paused" : waitingForSpectator ? "waiting" : "running", server, settings.joinTokens, inGame, waiting, secondsLeft);
 		}
 
 		if (serverFrame % (FRAMES_PER_SECOND * 10) == 0)
@@ -5667,6 +6594,16 @@ Int AuthoritativeServer::run()
 			clock.waitForNextFrame();
 	}
 
+	// A save that runs is the last of the game: the status has it once it is written. The autosave of a game that ended is of
+	// no use: only a game server that crashed, which never comes here, leaves its autosave for the next one.
+	if (saves.busy() && saves.poll(true))
+		status.setSaves(saves.toJson());
+	// A test game keeps it, which det4-save loads.
+	if (settings.testFrames == 0)
+	{
+		saves.removeAutosave();
+		status.setSaves(saves.toJson());
+	}
 	status.write("finished", server, settings.joinTokens, inGame, std::vector<bool>(MAX_SLOTS, false), 0);
 	if (frameTimesFile != nullptr)
 		std::fclose(frameTimesFile);
@@ -5675,6 +6612,8 @@ Int AuthoritativeServer::run()
 	if (settings.memoryReport)
 		LogMemoryReport();
 	TheRecorder->stopLiveRecording();
+	ServerReplay::stopNotes();
+	playback.close();
 	s_recordingAudio = false;
 	s_recordedAudio.clear();
 	s_recordedAudioStops.clear();

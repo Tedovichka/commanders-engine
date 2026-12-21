@@ -20,6 +20,8 @@
 
 #include "GameLogic/LocomotorSet.h"
 
+#include <vector>
+
 class PathfindCell;
 class PathfindLayer;
 
@@ -55,6 +57,11 @@ public:
 	/// those zones only, as no other entry can hold one of them.
 	static void applyZoneFrom(PathfindCell& targetCell, const PathfindCell& sourceCell, zoneStorageType* zoneEquivalency, Int firstZone, Int sizeOfZE);
 	static void applyBlockZone(PathfindCell& targetCell, const PathfindCell& sourceCell, zoneStorageType* zoneEquivalency, Int firstZone, Int sizeOfZE);
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	/// For a saved game of the server (PathfindZoneManager::friend_getState): the block as words, and back.
+	void friend_getState(std::vector<UnsignedInt>& out) const;
+	Bool friend_setState(const std::vector<UnsignedInt>& in, size_t& at);
+#endif
 
 protected:
 	void allocateZones();

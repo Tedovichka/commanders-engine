@@ -466,7 +466,12 @@ void RiderChangeContain::xfer( Xfer *xfer )
 {
 
 	// version
+#if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
+#else
+	// TheSuperHackers @feature tedovichka 21/12/2026 Version 2: when it was scuttled.
+	XferVersion currentVersion = 2;
+#endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -482,6 +487,10 @@ void RiderChangeContain::xfer( Xfer *xfer )
 	// frame exit not busy
 	xfer->xferUnsignedInt( &m_frameExitNotBusy );
 
+	if( version >= 2 )
+	{
+		xfer->xferUnsignedInt( &m_scuttledOnFrame );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------

@@ -444,7 +444,8 @@ void TunnelTracker::xfer( Xfer *xfer )
 #if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
 #else
-	XferVersion currentVersion = 2;
+	// TheSuperHackers @feature tedovichka 21/12/2026 Version 3: its heal time and its nemesis.
+	XferVersion currentVersion = 3;
 #endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
@@ -504,6 +505,12 @@ void TunnelTracker::xfer( Xfer *xfer )
 	}
 #endif
 
+	if( version >= 3 )
+	{
+		xfer->xferUnsignedInt( &m_framesForFullHeal );
+		xfer->xferObjectID( &m_curNemesisID );
+		xfer->xferUnsignedInt( &m_nemesisTimestamp );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------

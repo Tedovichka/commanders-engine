@@ -1815,6 +1815,53 @@ void WeaponStore::setDelayedDamage(const WeaponTemplate *weapon, const Coord3D* 
 	m_weaponDDI.push_back(wi);
 }
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+//-------------------------------------------------------------------------------------------------
+void WeaponStore::friend_xferDelayedDamage(Xfer *xfer)
+{
+	XferVersion currentVersion = 1;
+	XferVersion version = currentVersion;
+	xfer->xferVersion( &version, currentVersion );
+
+	UnsignedInt count = static_cast<UnsignedInt>(m_weaponDDI.size());
+	xfer->xferUnsignedInt( &count );
+	if( xfer->getXferMode() == XFER_LOAD )
+		m_weaponDDI.clear();
+	std::list<WeaponDelayedDamageInfo>::iterator it = m_weaponDDI.begin();
+	for( UnsignedInt i = 0; i < count; ++i )
+	{
+		WeaponDelayedDamageInfo info;
+		if( xfer->getXferMode() != XFER_LOAD )
+		{
+			info = *it;
+			++it;
+		}
+		AsciiString name = info.m_delayedWeapon != nullptr && xfer->getXferMode() != XFER_LOAD ? info.m_delayedWeapon->getName() : AsciiString::TheEmptyString;
+		xfer->xferAsciiString( &name );
+		xfer->xferCoord3D( &info.m_delayDamagePos );
+		xfer->xferUnsignedInt( &info.m_delayDamageFrame );
+		xfer->xferObjectID( &info.m_delaySourceID );
+		xfer->xferObjectID( &info.m_delayIntendedVictimID );
+		for( Int f = 0; f < WeaponBonus::FIELD_COUNT; ++f )
+		{
+			Real value = info.m_bonus.getField( static_cast<WeaponBonus::Field>( f ) );
+			xfer->xferReal( &value );
+			info.m_bonus.setField( static_cast<WeaponBonus::Field>( f ), value );
+		}
+		if( xfer->getXferMode() == XFER_LOAD )
+		{
+			info.m_delayedWeapon = findWeaponTemplate( name );
+			if( info.m_delayedWeapon == nullptr )
+			{
+				DEBUG_CRASH(( "WeaponStore::friend_xferDelayedDamage - no weapon '%s'", name.str() ));
+				throw SC_INVALID_DATA;
+			}
+			m_weaponDDI.push_back( info );
+		}
+	}
+}
+#endif
+
 //-------------------------------------------------------------------------------------------------
 void WeaponStore::postProcessLoad()
 {

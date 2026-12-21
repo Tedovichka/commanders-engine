@@ -531,6 +531,62 @@ Bool AI::doesGroupExist(AIGroup* group) const
 /**
  * Get the next formation id.
  */
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+//-----------------------------------------------------------------------------
+void AI::friend_getGroups(std::vector<SavedGroup>& out, UnsignedInt& nextGroupID, Int& nextFormationID) const
+{
+	out.clear();
+	for (std::list<AIGroup *>::const_iterator it = m_groupList.begin(); it != m_groupList.end(); ++it)
+	{
+		const AIGroup *group = *it;
+		if (group == nullptr)
+			continue;
+		SavedGroup saved;
+		saved.id = group->m_id;
+		saved.speed = group->m_speed;
+		saved.dirty = group->m_dirty;
+		for (std::list<Object *>::const_iterator member = group->m_memberList.begin(); member != group->m_memberList.end(); ++member)
+		{
+			if (*member != nullptr)
+				saved.members.push_back((*member)->getID());
+		}
+		out.push_back(saved);
+	}
+	nextGroupID = m_nextGroupID;
+	nextFormationID = static_cast<Int>(m_nextFormationID);
+}
+
+//-----------------------------------------------------------------------------
+Int AI::friend_setGroups(const std::vector<SavedGroup>& groups, UnsignedInt nextGroupID, Int nextFormationID)
+{
+	Int missing = 0;
+	for (size_t i = 0; i < groups.size(); ++i)
+	{
+		const SavedGroup& saved = groups[i];
+		AIGroupPtr group = createGroup();
+		group->m_id = saved.id;
+		for (size_t k = 0; k < saved.members.size(); ++k)
+		{
+			Object *obj = TheGameLogic->findObjectByID(saved.members[k]);
+			if (obj == nullptr)
+			{
+				++missing;
+				continue;
+			}
+			const Int before = group->getCount();
+			group->add(obj);
+			if (group->getCount() == before)
+				++missing;
+		}
+		group->m_speed = saved.speed;
+		group->m_dirty = saved.dirty;
+	}
+	m_nextGroupID = nextGroupID;
+	m_nextFormationID = static_cast<FormationID>(nextFormationID);
+	return missing;
+}
+#endif
+
 FormationID AI::getNextFormationID()
 {
 	FormationID nextVal = m_nextFormationID;

@@ -1565,7 +1565,12 @@ void AIInternalMoveToState::crc( Xfer *xfer )
 void AIInternalMoveToState::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 1;
+#else
+  // TheSuperHackers @feature tedovichka 21/12/2026 Version 2: whether it tries one more path.
+  XferVersion currentVersion = 2;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 
@@ -1577,6 +1582,11 @@ void AIInternalMoveToState::xfer( Xfer *xfer )
 	xfer->xferUnsignedInt(&m_pathTimestamp);
 	xfer->xferUnsignedInt(&m_blockedRepathTimestamp);
 	xfer->xferBool(&m_adjustDestinations);
+
+	if( version >= 2 )
+	{
+		xfer->xferBool( &m_tryOneMoreRepath );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -2533,7 +2543,12 @@ void AIAttackApproachTargetState::crc( Xfer *xfer )
 void AIAttackApproachTargetState::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 1;
+#else
+  // TheSuperHackers @feature tedovichka 21/12/2026 Version 2: whether it attacks by force.
+  XferVersion currentVersion = 2;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 
@@ -2546,6 +2561,11 @@ void AIAttackApproachTargetState::xfer( Xfer *xfer )
 	xfer->xferBool(&m_isAttackingObject);
 	xfer->xferBool(&m_stopIfInRange);
 	xfer->xferBool(&m_isInitialApproach);
+
+	if( version >= 2 )
+	{
+		xfer->xferBool( &m_isForceAttacking );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -2932,7 +2952,12 @@ void AIAttackPursueTargetState::crc( Xfer *xfer )
 void AIAttackPursueTargetState::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 1;
+#else
+  // TheSuperHackers @feature tedovichka 21/12/2026 Version 2: whether it attacks by force.
+  XferVersion currentVersion = 2;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 
@@ -2945,6 +2970,11 @@ void AIAttackPursueTargetState::xfer( Xfer *xfer )
 	xfer->xferBool(&m_isAttackingObject);
 	xfer->xferBool(&m_stopIfInRange);
 	xfer->xferBool(&m_isInitialApproach);
+
+	if( version >= 2 )
+	{
+		xfer->xferBool( &m_isForceAttacking );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -3246,7 +3276,12 @@ void AIFollowPathState::crc( Xfer *xfer )
 void AIFollowPathState::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 1;
+#else
+  // TheSuperHackers @feature tedovichka 21/12/2026 Version 2: its retries.
+  XferVersion currentVersion = 2;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 
@@ -3255,6 +3290,11 @@ void AIFollowPathState::xfer( Xfer *xfer )
 	xfer->xferInt(&m_index);
 	xfer->xferBool(&m_adjustFinal);
 	xfer->xferBool(&m_adjustFinalOverride);
+
+	if( version >= 2 )
+	{
+		xfer->xferInt( &m_retryCount );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -4910,13 +4950,22 @@ void AIAttackAimAtTargetState::crc( Xfer *xfer )
 void AIAttackAimAtTargetState::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 1;
+#else
+  // TheSuperHackers @feature tedovichka 21/12/2026 Version 2: whether it attacks by force.
+  XferVersion currentVersion = 2;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 
 	xfer->xferBool(&m_canTurnInPlace);
 	xfer->xferBool(&m_setLocomotor);
 
+	if( version >= 2 )
+	{
+		xfer->xferBool( &m_isForceAttacking );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -5408,6 +5457,7 @@ AIAttackState::AIAttackState( StateMachine *machine, Bool follow, Bool attacking
 	m_follow(follow),
 	m_isAttackingObject(attackingObject),
 	m_isForceAttacking(forceAttacking),
+	m_loadedOnEnterValues(FALSE),
 	m_victimTeam( nullptr )
 {
 	m_originalVictimPos.zero();
@@ -5447,7 +5497,12 @@ void AIAttackState::crc( Xfer *xfer )
 void AIAttackState::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 1;
+#else
+  // TheSuperHackers @feature tedovichka 21/12/2026 Version 2: the team of its victim and the weapon it locked as it began.
+  XferVersion currentVersion = 2;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 
@@ -5469,6 +5524,54 @@ void AIAttackState::xfer( Xfer *xfer )
 	AttackExitConditionsInterface*	m_attackParameters;					///< these are not owned by this, and will not be deleted on destruction
 	Bool										m_isForceAttacking
 	*/
+
+	if( version >= 2 )
+	{
+		TeamID victimTeam = m_victimTeam != nullptr ? m_victimTeam->getID() : TEAM_ID_INVALID;
+		xfer->xferUser( &victimTeam, sizeof( victimTeam ) );
+		if( xfer->getXferMode() == XFER_LOAD )
+			m_victimTeam = victimTeam != TEAM_ID_INVALID ? TheTeamFactory->findTeamByID( victimTeam ) : nullptr;
+		Int lockedSlot = -1;
+		for( Int slot = 0; slot < WEAPONSLOT_COUNT && m_lockedWeaponOnEnter != nullptr; ++slot )
+		{
+			if( getMachineOwner()->getWeaponInWeaponSlot( (WeaponSlotType)slot ) == m_lockedWeaponOnEnter )
+				lockedSlot = slot;
+		}
+		xfer->xferInt( &lockedSlot );
+		if( xfer->getXferMode() == XFER_LOAD )
+		{
+			m_lockedWeaponOnEnter = lockedSlot >= 0 && lockedSlot < WEAPONSLOT_COUNT ? getMachineOwner()->getWeaponInWeaponSlot( (WeaponSlotType)lockedSlot ) : nullptr;
+			m_loadedOnEnterValues = TRUE;
+		}
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
+void xferInnerAttackState( Xfer *xfer, AIAttackState *&attack, StateMachine *machine, Bool follow, AttackExitConditionsInterface *conditions )
+{
+	Bool hasAttack = attack != nullptr;
+	xfer->xferBool( &hasAttack );
+	if( xfer->getXferMode() == XFER_LOAD )
+	{
+		deleteInstance( attack );
+		attack = hasAttack ? newInstance(AIAttackState)( machine, follow, TRUE, FALSE, conditions ) : nullptr;
+	}
+	if( attack != nullptr )
+		xfer->xferSnapshot( attack );
+}
+
+// ------------------------------------------------------------------------------------------------
+void xferInnerEnterState( Xfer *xfer, AIEnterState *&enter, StateMachine *machine )
+{
+	Bool hasEnter = enter != nullptr;
+	xfer->xferBool( &hasEnter );
+	if( xfer->getXferMode() == XFER_LOAD )
+	{
+		deleteInstance( enter );
+		enter = hasEnter ? newInstance(AIEnterState)( machine ) : nullptr;
+	}
+	if( enter != nullptr )
+		xfer->xferSnapshot( enter );
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -5476,6 +5579,11 @@ void AIAttackState::xfer( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 void AIAttackState::loadPostProcess()
 {
+	if (m_loadedOnEnterValues)
+	{
+		m_loadedOnEnterValues = FALSE;
+		return;
+	}
 	Object* victim = getMachineGoalObject();
 	if (victim)
 	{

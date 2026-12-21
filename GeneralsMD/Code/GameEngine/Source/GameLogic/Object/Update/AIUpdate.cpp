@@ -28,6 +28,7 @@
 // Subsequently : John Ahlquist 2002 and a cast of thousands.
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/LogicTrace.h"
 
 #define DEFINE_LOCOMOTORSET_NAMES					// for TheLocomotorSetNames[]
 #define DEFINE_AUTOACQUIRE_NAMES
@@ -406,6 +407,11 @@ void AIUpdateInterface::doPathfind( PathfindServicesInterface *pathfinder )
 		return;
 	}
 	//CRCDEBUG_LOG(("AIUpdateInterface::doPathfind() for object %d", getObject()->getID()));
+	LOGIC_TRACE(("path request %u from %.3f %.3f %.3f layer %d to %.3f %.3f %.3f, victim %u, ignore %u, surfaces %x, safe %d approach %d attack %d stuck %d final %d",
+		static_cast<unsigned>(getObject()->getID()), getObject()->getPosition()->x, getObject()->getPosition()->y, getObject()->getPosition()->z,
+		static_cast<int>(getObject()->getLayer()), m_requestedDestination.x, m_requestedDestination.y, m_requestedDestination.z,
+		static_cast<unsigned>(m_requestedVictimID), static_cast<unsigned>(m_ignoreObstacleID), static_cast<unsigned>(m_locomotorSet.getValidSurfaces()),
+		m_isSafePath ? 1 : 0, m_isApproachPath ? 1 : 0, m_isAttackPath ? 1 : 0, m_isBlockedAndStuck ? 1 : 0, m_isFinalGoal ? 1 : 0));
 	m_waitingForPath = FALSE;
 	if (m_isSafePath) {
 		destroyPath();
@@ -5225,7 +5231,8 @@ void AIUpdateInterface::xfer( Xfer *xfer )
 #if RETAIL_COMPATIBLE_CRC || RETAIL_COMPATIBLE_XFER_SAVE
 	const XferVersion currentVersion = 4;
 #else
-	const XferVersion currentVersion = 5;
+	// TheSuperHackers @feature tedovichka 21/12/2026 Version 6: what the unit does between its commands, see the end.
+	const XferVersion currentVersion = 6;
 #endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
@@ -5280,6 +5287,10 @@ void AIUpdateInterface::xfer( Xfer *xfer )
 	{
 		if (attackName.isNotEmpty()) {
 			m_attackInfo = TheScriptEngine->getAttackInfo(attackName);
+			// TheSuperHackers @bugfix tedovichka 21/12/2026 The attack priority sets are those of the scripts, which the script
+			// engine loads after the objects: the set of the unit is found once all is loaded. The load gave every unit of a
+			// set of the scripts (the skirmish AI's tank priorities) the default one.
+			m_attackInfoToFind = attackName;
 		}
 	}
 
@@ -5453,6 +5464,32 @@ void AIUpdateInterface::xfer( Xfer *xfer )
 		xfer->xferInt(&repulsorCountdown);
 	}
 
+	// TheSuperHackers @feature tedovichka 21/12/2026 What the unit does between its commands, which the save left out as the
+	// path is found again on a load: the age of the path, how long and how hard the unit is blocked, where it goes next on
+	// its goal path, whether it moves, chases, tries its path again. A loaded game of the authoritative server must go on as
+	// the game would have, and the unit would otherwise find its path again and be blocked anew.
+	if (version >= 6)
+	{
+		xfer->xferUser(&m_guardMode, sizeof(m_guardMode));
+		xfer->xferUnsignedInt(&m_pathTimestamp);
+		xfer->xferInt(&m_blockedFrames);
+		xfer->xferReal(&m_curMaxBlockedSpeed);
+		xfer->xferReal(&m_bumpSpeedLimit);
+		xfer->xferInt(&m_nextGoalPathIndex);
+		xfer->xferInt(&m_tmpInt);
+		xfer->xferBool(&m_isMoving);
+		xfer->xferBool(&m_isBlocked);
+		xfer->xferBool(&m_isBlockedAndStuck);
+		xfer->xferBool(&m_retryPath);
+		xfer->xferBool(&m_allowedToChase);
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		xfer->xferUnsignedInt(&m_lastDetourFrame);
+#else
+		UnsignedInt lastDetourFrame = 0;
+		xfer->xferUnsignedInt(&lastDetourFrame);
+#endif
+	}
+
 
 }
 
@@ -5462,6 +5499,12 @@ void AIUpdateInterface::xfer( Xfer *xfer )
 void AIUpdateInterface::loadPostProcess()
 {
 	UpdateModule::loadPostProcess();
+
+	if (m_attackInfoToFind.isNotEmpty())
+	{
+		m_attackInfo = TheScriptEngine->getAttackInfo(m_attackInfoToFind);
+		m_attackInfoToFind.clear();
+	}
 
 	if (m_fixLocoInPostProcess && m_curLocomotorSet!=LOCOMOTORSET_INVALID)
 	{

@@ -108,7 +108,12 @@ void Path::crc( Xfer *xfer )
 void Path::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 1;
+#else
+  // TheSuperHackers @feature tedovichka 21/12/2026 Version 2: the closest point on the path that it keeps, and the verdicts of its lines.
+  XferVersion currentVersion = 2;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 
@@ -183,6 +188,58 @@ void Path::xfer( Xfer *xfer )
 	UnsignedInt obsolete2;
 	xfer->xferUnsignedInt(&obsolete2);
 	xfer->xferBool(&m_blockedByAlly);
+
+	if( version >= 2 )
+	{
+		xfer->xferBool( &m_cpopValid );
+		xfer->xferInt( &m_cpopCountdown );
+		xfer->xferCoord3D( &m_cpopIn );
+		xfer->xferReal( &m_cpopOut.distAlongPath );
+		xfer->xferCoord3D( &m_cpopOut.posOnPath );
+		xfer->xferUser( &m_cpopOut.layer, sizeof( m_cpopOut.layer ) );
+		Int recentStart = m_cpopRecentStart != nullptr ? m_cpopRecentStart->m_id : 0;
+		xfer->xferInt( &recentStart );
+		if( xfer->getXferMode() == XFER_LOAD )
+		{
+			m_cpopRecentStart = nullptr;
+			for( const PathNode *node = m_path; node != nullptr && recentStart > 0; node = node->getNext() )
+			{
+				if( node->m_id == recentStart )
+					m_cpopRecentStart = node;
+			}
+		}
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		for( Int which = 0; which < 2; ++which )
+		{
+			LineVerdict& verdict = m_lineVerdicts[ which ];
+			xfer->xferICoord2D( &verdict.fromCell );
+			xfer->xferICoord2D( &verdict.toCell );
+			xfer->xferInt( &verdict.layer );
+			xfer->xferUnsignedInt( &verdict.surfaces );
+			xfer->xferUnsignedInt( &verdict.frame );
+			xfer->xferBool( &verdict.startPassable );
+			xfer->xferBool( &verdict.passable );
+			xfer->xferBool( &verdict.valid );
+		}
+#else
+		for( Int which = 0; which < 2; ++which )
+		{
+			ICoord2D cell = { 0, 0 };
+			Int layer = 0;
+			UnsignedInt value = 0;
+			Bool flag = FALSE;
+			xfer->xferICoord2D( &cell );
+			xfer->xferICoord2D( &cell );
+			xfer->xferInt( &layer );
+			xfer->xferUnsignedInt( &value );
+			xfer->xferUnsignedInt( &value );
+			xfer->xferBool( &flag );
+			xfer->xferBool( &flag );
+			xfer->xferBool( &flag );
+		}
+#endif
+	}
+
 
 
 #if defined(RTS_DEBUG)

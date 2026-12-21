@@ -269,6 +269,14 @@ void WeaponSet::xfer( Xfer *xfer )
 	{
 		Bool hasWeaponInSlot = (m_weapons[i] != nullptr);
 		xfer->xferBool(&hasWeaponInSlot);
+		// TheSuperHackers @bugfix tedovichka 21/12/2026 A load makes the object first, with the weapons of its first set: a slot
+		// that the save has empty kept the weapon of that set, like the mine disarming weapon of a worker or a dozer, whose
+		// set had none in it. The weapon was in the CRC of the loaded world, and the object could fire it.
+		if (!hasWeaponInSlot && xfer->getXferMode() == XFER_LOAD && m_weapons[i] != nullptr)
+		{
+			deleteInstance(m_weapons[i]);
+			m_weapons[i] = nullptr;
+		}
 		if (hasWeaponInSlot)
 		{
 			if (xfer->getXferMode() == XFER_LOAD && m_weapons[i] == nullptr)

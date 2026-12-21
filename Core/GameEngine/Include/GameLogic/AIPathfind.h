@@ -167,12 +167,67 @@ public:
 	/// For tests: the server finds paths up to its count of cells only, not as long as the frame has
 	/// time, so that a game runs the same however fast the computer is.
 	static void setDeterministic(Bool on) { s_deterministic = on; }
+	// TheSuperHackers @feature tedovichka 21/12/2026 Where the time of the server stopped the queue: how far it got in a frame
+	// depends on how fast the machine was. The live game that writes its replay notes each such stop (ServerReplay.h), and
+	// the playback of the replay stops the queue at the same request instead of by the time, so that it plays the same game.
+	/// The queue of a frame stopped by the time: its logic frame, the call of the queue in that frame (from 0) and the
+	/// requests it took.
+	typedef void (*QueueStopNoted)(UnsignedInt frame, UnsignedInt call, UnsignedInt taken);
+	/// The requests the queue takes in that call of that frame before it stops, or -1 to go on as far as the cells let it.
+	typedef Int (*QueueStopOf)(UnsignedInt frame, UnsignedInt call);
+	/// A live game notes its stops with noted; a playback stops as played says. Null for neither.
+	static void setQueueStops(QueueStopNoted noted, QueueStopOf played)
+	{
+		s_queueStopNoted = noted;
+		s_queueStopOf = played;
+		s_queueFrame = 0xFFFFFFFFu;
+		s_queueCall = 0;
+	}
 	/// Requests waiting for their path.
 	Int getQueuedPathCount() const;
 	/// Paths found since the last call.
 	static UnsignedInt takePathsFound();
 	/// Searches that walked their budget of lines to the goal since the last call.
 	static UnsignedInt takeSearchesCut();
+	// TheSuperHackers @feature tedovichka 21/12/2026 What a loaded game of the server puts back (ServerSaves.cpp): the
+	// requests for paths in the order of the queue and of its overflow, and the units that the cells hold. A load queues the
+	// requests and registers the units in the order of the list of objects, which the pathfinder would take otherwise.
+	struct UnitCell
+	{
+		Int layer;
+		Int x, y;
+		UnsignedByte flags;
+		UnsignedByte aircraftGoal;
+		ObjectID goalUnit, posUnit, goalAircraft;
+	};
+	/// What the CRC of the pathfinder reads besides its map (Pathfinder::crc), and the overflow of its queue: all of it as
+	/// it was, every slot of the queue and of the walls.
+	struct ServerState
+	{
+		std::vector<ObjectID> queue;
+		Int queueHead = 0;
+		Int queueTail = 0;
+		std::vector<ObjectID> overflow;
+		std::vector<ObjectID> wallPieces;
+		Int wallPieceCount = 0;
+		Real wallHeight = 0.0f;
+		Int cellsAllocated = 0;
+		ObjectID ignoreObstacle = INVALID_ID;
+		Bool tunneling = FALSE;
+	};
+	void friend_getServerState(ServerState& out) const;
+	/// False if the state is not of a pathfinder of this build (other sizes of the queue or the walls).
+	Bool friend_setServerState(const ServerState& in);
+	void friend_getUnitCells(std::vector<UnitCell>& out);
+	// TheSuperHackers @bugfix tedovichka 21/12/2026 The map as the game has it, for a saved game of the server: what the terrain,
+	// the obstacles and the zones put into each cell of the ground and the bridges, the bridges, and the zones. A load builds
+	// them anew from the objects: the obstacle of a cell that two objects cover is the last that came, and the zones are those
+	// of now, while the game calculates them again only some frames after a change.
+	void friend_getMapState(std::vector<UnsignedInt>& out);
+	/// False if the map is not that of the save.
+	Bool friend_setMapState(const std::vector<UnsignedInt>& in);
+	/// Puts the units of the cells back; the count of cells that could not take theirs.
+	Int friend_setUnitCells(const std::vector<UnitCell>& cells);
 	/// What the queue did in its last update, for the reports of slow frames: the paths found, the
 	/// cells the searches took, and whether it recalculated the zones of the map instead.
 	void getLastQueueWork(Int& paths, Int& cells, Bool& zones) const { paths = m_lastQueuePaths; cells = m_lastQueueCells; zones = m_lastQueueZones; }
@@ -520,6 +575,10 @@ private:
 
 	static Bool s_authoritativeServer;
 	static Bool s_deterministic;
+	static QueueStopNoted s_queueStopNoted;
+	static QueueStopOf s_queueStopOf;
+	static UnsignedInt s_queueFrame;
+	static UnsignedInt s_queueCall;
 	static UnsignedInt s_pathsFound;
 	static UnsignedInt s_searchesCut;
 	static PathSearchMode s_pathSearchMode;

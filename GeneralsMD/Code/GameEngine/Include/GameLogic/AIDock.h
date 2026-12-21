@@ -173,12 +173,14 @@ public:
 	void setNextDockActionFrame();//This puts a delay between callings of Action to tweak the speed of docking.
 	UnsignedInt m_nextDockActionFrame;// In the unlikely event of saving a game in the middle of docking, you may
 	// complete a Action a few frames sooner than you would have: It does not need to be saved.
+	// TheSuperHackers @bugfix tedovichka 21/12/2026 A saved game of the server goes on as the game would have, so it is saved
+	// from version 2 on.
 	Object* findMyDrone();
 
 protected:
-	// snapshot interface STUBBED.
+	// snapshot interface
 	virtual void crc( Xfer *xfer ) override {};
-	virtual void xfer( Xfer *xfer ) override {XferVersion cv = 1;	XferVersion v = cv; xfer->xferVersion( &v, cv );}
+	virtual void xfer( Xfer *xfer ) override;
 	virtual void loadPostProcess() override {};
 
 private:

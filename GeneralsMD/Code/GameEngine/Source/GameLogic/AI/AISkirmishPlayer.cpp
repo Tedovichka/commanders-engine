@@ -1194,7 +1194,12 @@ void AISkirmishPlayer::xfer( Xfer *xfer )
 {
 
 	// version
+#if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
+#else
+	// TheSuperHackers @feature tedovichka 21/12/2026 Version 2: its enemy and when it looks for another.
+	XferVersion currentVersion = 2;
+#endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -1225,6 +1230,14 @@ void AISkirmishPlayer::xfer( Xfer *xfer )
 	// right flank right defense angle
 	xfer->xferReal( &m_curRightFlankRightDefenseAngle );
 
+	if( version >= 2 )
+	{
+		xfer->xferUnsignedInt( &m_frameToCheckEnemy );
+		Int enemy = m_currentEnemy != nullptr ? m_currentEnemy->getPlayerIndex() : -1;
+		xfer->xferInt( &enemy );
+		if( xfer->getXferMode() == XFER_LOAD )
+			m_currentEnemy = enemy >= 0 ? ThePlayerList->getNthPlayer( enemy ) : nullptr;
+	}
 }
 
 // ------------------------------------------------------------------------------------------------

@@ -528,3 +528,73 @@ TEST(NetAuthorityMatchWaits, OfTwoHumansThePauseStillLastsItsSeconds)
 	// The default of the pause of two or more stays a minute.
 	EXPECT_EQ(WaitTimes().pauseSeconds, 60u);
 }
+
+// Save and exit takes every player who plays, in the time to agree; the slot who asked is known once all agree.
+TEST(NetAuthorityMatchWaits, SaveAndExitTakesEveryPlayer)
+{
+	Match match(3);
+	match.waits.onVote(1, MatchWaits::VOTE_SAVE_EXIT, -1, match.inGame);
+	match.frames(1);
+	EXPECT_TRUE(match.host.said("slot 1 asks to save and exit"));
+	EXPECT_EQ(match.waits.getSaveExitRequestSlot(), 1);
+	match.waits.onVote(0, MatchWaits::VOTE_SAVE_EXIT, -1, match.inGame);
+	match.frames(1);
+	EXPECT_EQ(match.waits.getSaveExitApprovals(), std::set<int>({ 0, 1 }));
+	EXPECT_EQ(match.waits.getSaveExitAgreedBy(), -1);
+	match.waits.onVote(2, MatchWaits::VOTE_SAVE_EXIT, -1, match.inGame);
+	match.frames(1);
+	EXPECT_TRUE(match.host.said("every player agrees to save and exit, as slot 1 asked"));
+	EXPECT_EQ(match.waits.getSaveExitAgreedBy(), 1);
+	EXPECT_EQ(match.waits.getSaveExitRequestSlot(), -1);
+	// Nobody leaves or blows up: the server ends the match as saved.
+	EXPECT_TRUE(match.host.destroyed.empty());
+	EXPECT_EQ(match.inGame, std::vector<bool>(3, true));
+
+	// Meanwhile no other is asked for; one whose save failed lets the next be asked for.
+	match.waits.onVote(0, MatchWaits::VOTE_SAVE_EXIT, -1, match.inGame);
+	match.frames(1);
+	EXPECT_EQ(match.waits.getSaveExitRequestSlot(), -1);
+	match.waits.saveExitFailed();
+	match.waits.onVote(0, MatchWaits::VOTE_SAVE_EXIT, -1, match.inGame);
+	match.frames(1);
+	EXPECT_EQ(match.waits.getSaveExitRequestSlot(), 0);
+}
+
+// Not agreed to by every player in time: nothing ends, and it goes away.
+TEST(NetAuthorityMatchWaits, SaveAndExitNotAgreedInTimeEndsNothing)
+{
+	Match match(2);
+	match.waits.onVote(0, MatchWaits::VOTE_SAVE_EXIT, -1, match.inGame);
+	match.frames(5 * FPS - 1);
+	EXPECT_EQ(match.waits.getSaveExitRequestSlot(), 0);
+	match.frames(1);
+	EXPECT_TRUE(match.host.said("not every player agreed to save and exit, as slot 0 asked"));
+	EXPECT_EQ(match.waits.getSaveExitRequestSlot(), -1);
+	EXPECT_EQ(match.waits.getSaveExitAgreedBy(), -1);
+	EXPECT_TRUE(match.host.destroyed.empty());
+}
+
+// Those who cannot vote do not count: a defeated player, one who is away. One who left on purpose cannot ask.
+TEST(NetAuthorityMatchWaits, SaveAndExitCountsThoseWhoPlay)
+{
+	Match match(3);
+	match.facts[2].defeated = true;
+	match.waits.onVote(0, MatchWaits::VOTE_SAVE_EXIT, -1, match.inGame);
+	match.waits.onVote(2, MatchWaits::VOTE_SAVE_EXIT, -1, match.inGame);
+	match.frames(1);
+	EXPECT_EQ(match.waits.getSaveExitApprovals(), std::set<int>({ 0 }));
+	match.waits.onVote(1, MatchWaits::VOTE_SAVE_EXIT, -1, match.inGame);
+	match.frames(1);
+	EXPECT_EQ(match.waits.getSaveExitAgreedBy(), 0);
+
+	Match left(2);
+	left.facts[1].connected = false;
+	left.waits.onDisconnected(1, true, false, left.inGame);
+	left.waits.onVote(1, MatchWaits::VOTE_SAVE_EXIT, -1, left.inGame);
+	left.frames(1);
+	EXPECT_EQ(left.waits.getSaveExitRequestSlot(), -1);
+	// The one left plays alone: his own vote is every player's.
+	left.waits.onVote(0, MatchWaits::VOTE_SAVE_EXIT, -1, left.inGame);
+	left.frames(1);
+	EXPECT_EQ(left.waits.getSaveExitAgreedBy(), 0);
+}

@@ -1326,7 +1326,12 @@ void ProductionUpdate::xfer( Xfer *xfer )
 {
 
 	// version
+#if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 2;
+#else
+	// TheSuperHackers @feature tedovichka 21/12/2026 Version 3: the frames of its doors.
+	XferVersion currentVersion = 3;
+#endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -1520,6 +1525,16 @@ void ProductionUpdate::xfer( Xfer *xfer )
 		}
 	}
 
+	if( version >= 3 )
+	{
+		for( Int door = 0; door < DOOR_COUNT_MAX; ++door )
+		{
+			xfer->xferUnsignedInt( &m_doors[ door ].m_doorOpenedFrame );
+			xfer->xferUnsignedInt( &m_doors[ door ].m_doorWaitOpenFrame );
+			xfer->xferUnsignedInt( &m_doors[ door ].m_doorClosedFrame );
+			xfer->xferBool( &m_doors[ door ].m_holdOpen );
+		}
+	}
 }
 
 // ------------------------------------------------------------------------------------------------

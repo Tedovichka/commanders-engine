@@ -10,6 +10,29 @@
 
 #include "Broadcast.h"
 
+/// TheSuperHackers @feature tedovichka 22/12/2026 The orders of the spectator for the playback of a replay, in place of the
+/// BroadcastControl of NetAuthority: a fetch of the path of the orders beside the broadcast (NetAuthority/PlaybackControl.h)
+/// with the ticket, one at a time.
+class WebBroadcastControl
+{
+public:
+	WebBroadcastControl(const std::string& watchUrl, uint64_t ticket);
+	~WebBroadcastControl();
+
+	/// Starts the request of the query; false while one is under way.
+	bool send(const std::string& query, uint64_t nowMs);
+	void update(uint64_t nowMs);
+	bool isBusy() const { return m_request != 0; }
+	int getLastStatus() const { return m_lastStatus; }
+
+private:
+	std::string m_watchUrl;
+	std::string m_ticket;
+	int m_request;             ///< The fetch of web_library.js, 0 when none runs
+	uint64_t m_startedMs;
+	int m_lastStatus;
+};
+
 class WebBroadcastDownlink
 {
 public:

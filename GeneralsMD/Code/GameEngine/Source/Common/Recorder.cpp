@@ -445,10 +445,26 @@ void RecorderClass::updatePlayback() {
 	if (m_liveCommandSource != nullptr) {
 		m_liveCommandSource->appendCommandsForFrame(TheGameLogic->getFrame());
 		if (m_liveReplay != nullptr) {
+			Bool wrote = FALSE;
 			for (GameMessage *msg = TheCommandList->getFirstMessage(); msg != nullptr; msg = msg->next()) {
-				if (msg->getType() > GameMessage::MSG_BEGIN_NETWORK_MESSAGES && msg->getType() < GameMessage::MSG_END_NETWORK_MESSAGES)
+				if (msg->getType() > GameMessage::MSG_BEGIN_NETWORK_MESSAGES && msg->getType() < GameMessage::MSG_END_NETWORK_MESSAGES) {
 					writeToFile(m_liveReplay, msg);
+					wrote = TRUE;
+				}
 			}
+			// TheSuperHackers @bugfix tedovichka 21/12/2026 The lobby kills a game server that plays on after its match
+			// ended, and a server can crash: the replay must be on the disk by then. The commands of each frame go to
+			// the disk with the frame, and every 30 seconds the header gets the time and length of the game so far.
+			// Before, the buffer of the file held the last commands, or all of a short game, and they were lost.
+			const UnsignedInt frame = TheGameLogic->getFrame();
+			if (frame % (30 * LOGICFRAMES_PER_SECOND) == 0) {
+				replay_time_t now = (replay_time_t)time(nullptr);
+				writeAtOffset(m_liveReplay, endTimeOffset, &now, sizeof(now));
+				writeAtOffset(m_liveReplay, frameCountOffset, &frame, sizeof(frame));
+				wrote = TRUE;
+			}
+			if (wrote)
+				m_liveReplay->flush();
 		}
 		return;
 	}
@@ -984,6 +1000,21 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header, const AsciiString& fi
 	}
 
 	return TRUE;
+}
+
+Int RecorderClass::getPlaybackFilePosition()
+{
+	return m_file != nullptr ? m_file->position() : -1;
+}
+
+Bool RecorderClass::reopenPlaybackFile(Int position)
+{
+	if (m_file == nullptr || position < 0)
+		return FALSE;
+	const AsciiString name = m_file->getName();
+	m_file->close();
+	m_file = TheFileSystem->openFile(name.str(), File::READ | File::BINARY, replayBufferBytes);
+	return m_file != nullptr && m_file->seek(position, File::START) == position;
 }
 
 Bool RecorderClass::simulateReplay(AsciiString filename)

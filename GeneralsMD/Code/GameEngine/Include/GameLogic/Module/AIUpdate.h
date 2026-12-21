@@ -732,6 +732,7 @@ private:
 
 	// Attack Info --------------------------------------------------------------------------------------------
 	const AttackPriorityInfo*	m_attackInfo;
+	AsciiString								m_attackInfoToFind;		///< TheSuperHackers @bugfix tedovichka 21/12/2026 The set of a load, found in loadPostProcess
 
 	// "Planning Mode" -----------------------------------------------------------------------------------------
 	enum { MAX_WAYPOINTS = 16 };

@@ -96,6 +96,7 @@ public:
 		VOTE_WAIT,
 		VOTE_PAUSE,   ///< Ask for a pause, or agree to the one another player asked for
 		VOTE_RESUME,  ///< Go on before the pause is over
+		VOTE_SAVE_EXIT, ///< Ask to save the game and end the match as saved, or agree to it: it takes every player
 	};
 	/// A vote of a player; target is the slot a vote to kick or to wait is about, -1 when unknown.
 	void onVote(int voter, Vote vote, int target, const std::vector<bool>& inGame);
@@ -123,6 +124,16 @@ public:
 	/// The pause of a solo match ran soloPauseSeconds out: its player left the match, which the server ends now.
 	bool hasSoloPauseRunOut() const { return m_soloPauseRanOut; }
 
+	/// The save and exit a player asked for, -1 when none; it takes every voter within pauseRequestSeconds.
+	int getSaveExitRequestSlot() const { return m_saveExitRequestSlot; }
+	uint32_t getSaveExitRequestFramesLeft() const { return m_saveExitRequestLeft; }
+	const std::set<int>& getSaveExitApprovals() const { return m_saveExitApprovals; }
+	/// Every player agreed: the slot who asked, -1 while not. The server saves the game and ends the match as saved; no other
+	/// is asked for meanwhile.
+	int getSaveExitAgreedBy() const { return m_saveExitAgreedBy; }
+	/// The save of the agreed save and exit could not be made: the match goes on, and another may be asked for.
+	void saveExitFailed() { m_saveExitAgreedBy = -1; }
+
 	bool isAwaitingRejoin(int slot) const { return m_awaitingRejoin[static_cast<size_t>(slot)]; }
 	uint32_t getPauseLeft(int slot) const { return m_pauseLeft[static_cast<size_t>(slot)]; }
 
@@ -148,6 +159,10 @@ private:
 	std::set<int> m_resumeVotes;
 	bool m_solo = false;
 	bool m_soloPauseRanOut = false;
+	int m_saveExitRequestSlot = -1;
+	uint32_t m_saveExitRequestLeft = 0;
+	std::set<int> m_saveExitApprovals;
+	int m_saveExitAgreedBy = -1;
 	std::set<int> m_voters;
 	std::vector<Waiting> m_waiting;
 };

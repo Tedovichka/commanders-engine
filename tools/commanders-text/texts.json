@@ -475,6 +475,20 @@
    "arabic": "الأسلحة الخارقة  %d",
    "chinese": "超級武器  %d",
    "korean": "슈퍼무기  %d"
+  },
+  {
+   "id": "CT_SAVE_EXIT_ASKED",
+   "english": "%ls asks to save and exit. Esc to agree.",
+   "german": "%ls möchte speichern und beenden. Esc zum Zustimmen.",
+   "french": "%ls demande de sauvegarder et quitter. Échap pour accepter.",
+   "spanish": "%ls pide guardar y salir. Esc para aceptar.",
+   "italian": "%ls chiede di salvare e uscire. Esc per accettare.",
+   "polish": "%ls prosi o zapis i wyjście. Esc, aby się zgodzić.",
+   "russian": "%ls предлагает сохранить и выйти. Esc — чтобы согласиться.",
+   "brazilian": "%ls pede para salvar e sair. Esc para concordar.",
+   "arabic": "%ls يطلب الحفظ والخروج. اضغط Esc للموافقة.",
+   "chinese": "%ls 要求儲存並離開。按 Esc 同意。",
+   "korean": "저장 후 나가기 요청: %ls. Esc를 눌러 동의하세요."
   }
  ]
 }

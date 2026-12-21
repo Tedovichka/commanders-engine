@@ -145,6 +145,9 @@ enum SnapshotType CPP_11(: Int) {
 	SNAPSHOT_SAVELOAD,
 	SNAPSHOT_DEEPCRC_LOGICONLY,
 	SNAPSHOT_DEEPCRC,
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	SNAPSHOT_SERVER,	///< TheSuperHackers @feature tedovichka 21/12/2026 The saved games of the authoritative server (ServerSaves.h)
+#endif
 	SNAPSHOT_MAX
 };
 
@@ -183,6 +186,14 @@ public:
 	void getSaveGameInfoFromFile( AsciiString filename, SaveGameInfo *saveGameInfo );		///< get save game info from file
 
 	void friend_xferSaveDataForCRC( Xfer *xfer, SnapshotType which );		///< This should only be called to DeepCRC sanity checking
+
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	// TheSuperHackers @feature tedovichka 21/12/2026 The saved games of the authoritative server: the blocks that the server
+	// names (ServerSaves.cpp), written and read like those of a save game, with the post process of a load after them.
+	void addServerSnapshotBlock( AsciiString blockName, Snapshot *snapshot );
+	Bool hasServerSnapshotBlocks() const { return !m_snapshotBlockList[SNAPSHOT_SERVER].empty(); }
+	void xferServerGame( Xfer *xfer );
+#endif
 
 	Bool isInLoadGame() { return m_isInLoadGame; } // Brutal hack to allow bone pos validation while loading games
 

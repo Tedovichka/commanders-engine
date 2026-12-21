@@ -1384,6 +1384,29 @@ Int GetEventKind(const std::vector<uint8_t>& event)
 	return event.empty() ? 0 : event[0];
 }
 
+Bool IsStateEvent(const std::vector<uint8_t>& event)
+{
+	switch (GetEventKind(event))
+	{
+		case ENGINE_EVENT_PLAYER_TABLE:
+		case ENGINE_EVENT_GAME_RESULT:
+		case ENGINE_EVENT_PAUSE:
+		case ENGINE_EVENT_SUPERWEAPON:
+		case ENGINE_EVENT_AUDIO_STOP:
+		case ENGINE_EVENT_BEACON_TEXT:
+		case ENGINE_EVENT_SCRIPT_UI:
+		case ENGINE_EVENT_PLAYER_UPGRADES:
+		case ENGINE_EVENT_SCRIPT_COMMANDS:
+		case ENGINE_EVENT_SELECTION:
+		case ENGINE_EVENT_PLAYER_STATS:
+		case ENGINE_EVENT_RADIUS_DECAL:
+		case ENGINE_EVENT_PLAYBACK:
+			return TRUE;
+		default:
+			return FALSE;
+	}
+}
+
 bool ReadAudioEvent(const std::vector<uint8_t>& event, ReplicatedAudioEvent& out)
 {
 	ByteReader reader(event.data(), event.size());
@@ -2799,7 +2822,9 @@ bool ReplicatedPause::operator==(const ReplicatedPause& other) const
 {
 	return waiting == other.waiting && requestedBy == other.requestedBy && requestSecondsLeft == other.requestSecondsLeft
 		&& requestVoters == other.requestVoters && requestNeeded == other.requestNeeded && pausedBy == other.pausedBy
-		&& pauseSecondsLeft == other.pauseSecondsLeft && resumeVoters == other.resumeVoters && resumeNeeded == other.resumeNeeded;
+		&& pauseSecondsLeft == other.pauseSecondsLeft && resumeVoters == other.resumeVoters && resumeNeeded == other.resumeNeeded
+		&& saveExitBy == other.saveExitBy && saveExitSecondsLeft == other.saveExitSecondsLeft && saveExitVoters == other.saveExitVoters
+		&& saveExitNeeded == other.saveExitNeeded;
 }
 
 void WritePauseEvent(const ReplicatedPause& pause, std::vector<uint8_t>& out)
@@ -2826,7 +2851,43 @@ void WritePauseEvent(const ReplicatedPause& pause, std::vector<uint8_t>& out)
 	writer.writeVarU64(pause.pauseSecondsLeft);
 	writer.writeVarU64(pause.resumeVoters);
 	writer.writeVarU64(pause.resumeNeeded);
+	if (pause.saveExitBy >= 0)
+	{
+		writer.writeVarS64(pause.saveExitBy);
+		writer.writeVarU64(pause.saveExitSecondsLeft);
+		writer.writeVarU64(pause.saveExitVoters);
+		writer.writeVarU64(pause.saveExitNeeded);
+	}
 	out.swap(writer.getBytes());
+}
+
+void WritePlaybackEvent(const ReplicatedPlayback& playback, std::vector<uint8_t>& out)
+{
+	ByteWriter writer;
+	writer.writeU8(ENGINE_EVENT_PLAYBACK);
+	writer.writeVarU64(playback.length);
+	writer.writeVarU64(playback.speed);
+	writer.writeVarU64((playback.paused ? 1u : 0u) | (playback.ended ? 2u : 0u) | (playback.seeking ? 4u : 0u) | (playback.canGoBack ? 8u : 0u));
+	writer.writeVarU64(playback.seekFrame);
+	out.swap(writer.getBytes());
+}
+
+bool ReadPlaybackEvent(const std::vector<uint8_t>& event, ReplicatedPlayback& playback)
+{
+	ByteReader reader(event.data(), event.size());
+	uint8_t kind;
+	uint32_t flags;
+	ReplicatedPlayback read;
+	// A later version may add more after these.
+	if (!reader.readU8(kind) || kind != ENGINE_EVENT_PLAYBACK || !reader.readVarU32(read.length) || !reader.readVarU32(read.speed)
+		|| !reader.readVarU32(flags) || !reader.readVarU32(read.seekFrame) || read.speed == 0)
+		return false;
+	read.paused = (flags & 1u) != 0;
+	read.ended = (flags & 2u) != 0;
+	read.seeking = (flags & 4u) != 0;
+	read.canGoBack = (flags & 8u) != 0;
+	playback = read;
+	return true;
 }
 
 bool ReadPauseEvent(const std::vector<uint8_t>& event, ReplicatedPause& pause)
@@ -2879,6 +2940,24 @@ bool ReadPauseEvent(const std::vector<uint8_t>& event, ReplicatedPause& pause)
 	pause.pauseSecondsLeft = pauseSeconds;
 	pause.resumeVoters = resumeVoters;
 	pause.resumeNeeded = resumeNeeded;
+	pause.saveExitBy = -1;
+	pause.saveExitSecondsLeft = 0;
+	pause.saveExitVoters = 0;
+	pause.saveExitNeeded = 0;
+	if (!reader.isAtEnd())
+	{
+		int64_t saveExitBy;
+		uint32_t saveExitSeconds;
+		uint64_t saveExitVoters;
+		uint32_t saveExitNeeded;
+		if (!reader.readVarS64(saveExitBy) || saveExitBy < 0 || saveExitBy >= 64 || !reader.readVarU32(saveExitSeconds)
+			|| !reader.readVarU64(saveExitVoters) || !reader.readVarU32(saveExitNeeded))
+			return false;
+		pause.saveExitBy = static_cast<Int>(saveExitBy);
+		pause.saveExitSecondsLeft = saveExitSeconds;
+		pause.saveExitVoters = saveExitVoters;
+		pause.saveExitNeeded = saveExitNeeded;
+	}
 	return reader.isAtEnd();
 }
 
@@ -2901,12 +2980,12 @@ bool ReadVoteCommand(const NetAuthority::CommandMessage& command, EngineVote& vo
 		|| command.arguments[0].type != NetAuthority::COMMAND_ARG_INTEGER || command.arguments[1].type != NetAuthority::COMMAND_ARG_INTEGER)
 		return false;
 	const int32_t kind = command.arguments[0].integer[0];
-	if (kind < VOTE_KICK || kind > VOTE_RESUME)
+	if (kind < VOTE_KICK || kind > VOTE_SAVE_EXIT)
 		return false;
 	vote = static_cast<EngineVote>(kind);
 	playerIndex = command.arguments[1].integer[0];
-	// A pause and its end are about the game, not about a player.
-	return vote == VOTE_PAUSE || vote == VOTE_RESUME || (playerIndex >= 0 && playerIndex < 64);
+	// A pause, its end, a save and a save and exit are about the game, not about a player.
+	return vote == VOTE_PAUSE || vote == VOTE_RESUME || vote == VOTE_SAVE || vote == VOTE_SAVE_EXIT || (playerIndex >= 0 && playerIndex < 64);
 }
 
 void WriteSuperweaponEvent(const ReplicatedSuperweapon& state, std::vector<uint8_t>& out)

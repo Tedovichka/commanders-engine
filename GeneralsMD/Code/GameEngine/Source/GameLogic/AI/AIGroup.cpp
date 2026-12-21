@@ -26,6 +26,7 @@
 // Encapsulation of a simple group of AI agents
 // Author: Michael S. Booth, January 2002
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/LogicTrace.h"
 
 
 #include "Common/ActionManager.h"
@@ -196,6 +197,7 @@ void AIGroup::add( Object *obj )
 	// add to group's list of objects
 	m_memberList.push_back( obj );
 	++m_memberListSize;
+	LOGIC_TRACE(("group %u add %u", m_id, static_cast<unsigned>(obj->getID())));
 //	DEBUG_LOG(("***AIGROUP %x has size %u now.", this, m_memberListSize));
 
 	obj->enterGroup( this );
@@ -882,6 +884,14 @@ Bool AIGroup::friend_moveInfantryToPos( const Coord3D *pos, CommandSourceType cm
 
 
 	iter->sort(ITER_SORTED_FAR_TO_NEAR);
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	if (TheLogicTrace != nullptr)
+	{
+		Real key;
+		for (Object *unit = iter->firstWithNumeric(&key); unit; unit = iter->nextWithNumeric(&key))
+			LOGIC_TRACE(("group %u infantry order %u key %.6f, center %.6f %.6f", m_id, static_cast<unsigned>(unit->getID()), key, center.x, center.y));
+	}
+#endif
 	Int curIndex = 0;
 	for (theUnit = iter->first(); theUnit; theUnit = iter->next())
 	{
@@ -1093,6 +1103,8 @@ Bool AIGroup::friend_moveInfantryToPos( const Coord3D *pos, CommandSourceType cm
 		TheAI->pathfinder()->adjustDestination(theUnit, ai->getLocomotorSet(), &dest, nullptr);
 		TheAI->pathfinder()->updateGoal(theUnit, &dest, LAYER_GROUND);
 		path.push_back(dest);
+		LOGIC_TRACE(("group %u infantry %u five %d column %d factor %d, %d points, first %.3f %.3f, to %.3f %.3f", m_id,
+			static_cast<unsigned>(theUnit->getID()), fiveColumnDelta, columnDelta, factor, static_cast<int>(path.size()), path[0].x, path[0].y, dest.x, dest.y));
 		ai->aiFollowPath( &path, nullptr, cmdSource );
 	}
 	return true;
@@ -1620,6 +1632,20 @@ void clampWaypointPosition( Coord3D &position, Int margin )
  */
 void AIGroup::groupMoveToPosition( const Coord3D *p_posIn, Bool addWaypoint, CommandSourceType cmdSource )
 {
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	if (TheLogicTrace != nullptr)
+	{
+		std::string members;
+		for (std::list<Object *>::const_iterator it = m_memberList.begin(); it != m_memberList.end(); ++it)
+		{
+			char id[16];
+			snprintf(id, sizeof(id), " %u", static_cast<unsigned>((*it)->getID()));
+			members += id;
+		}
+		LOGIC_TRACE(("group %u move to %.3f %.3f %.3f, waypoint %d, from %d:%s", m_id, p_posIn->x, p_posIn->y, p_posIn->z, addWaypoint ? 1 : 0,
+			static_cast<int>(cmdSource), members.c_str()));
+	}
+#endif
 
   Coord3D position = *p_posIn;
   Coord3D *pos = &position;

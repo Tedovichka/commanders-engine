@@ -90,6 +90,21 @@ void MatchWaits::onGaveUp(int slot, std::vector<bool>& inGame)
 void MatchWaits::onVote(int voter, Vote vote, int target, const std::vector<bool>& inGame)
 {
 	const bool player = voter >= 0 && static_cast<size_t>(voter) < inGame.size() && inGame[static_cast<size_t>(voter)];
+	if (vote == VOTE_SAVE_EXIT)
+	{
+		if (player && m_saveExitAgreedBy < 0)
+		{
+			if (m_saveExitRequestSlot < 0)
+			{
+				m_saveExitRequestSlot = voter;
+				m_saveExitRequestLeft = m_times.pauseRequestSeconds * m_times.framesPerSecond;
+				m_saveExitApprovals.clear();
+				logf("slot %d asks to save and exit", voter);
+			}
+			m_saveExitApprovals.insert(voter);
+		}
+		return;
+	}
 	if (vote == VOTE_PAUSE || vote == VOTE_RESUME)
 	{
 		if (vote == VOTE_PAUSE && player && m_agreedPauseLeft == 0)
@@ -234,6 +249,29 @@ void MatchWaits::update(const std::vector<SlotFacts>& facts, int playerSlots, st
 		else
 		{
 			--m_pauseRequestLeft;
+		}
+	}
+	// The save and exit that a player asked for comes when every player agrees to it in time; otherwise nothing ends.
+	for (std::set<int>::iterator it = m_saveExitApprovals.begin(); it != m_saveExitApprovals.end();)
+		it = m_voters.count(*it) != 0 ? std::next(it) : m_saveExitApprovals.erase(it);
+	if (m_saveExitRequestSlot >= 0)
+	{
+		if (!m_voters.empty() && m_saveExitApprovals.size() >= m_voters.size())
+		{
+			logf("every player agrees to save and exit, as slot %d asked", m_saveExitRequestSlot);
+			m_saveExitAgreedBy = m_saveExitRequestSlot;
+			m_saveExitRequestSlot = -1;
+			m_saveExitApprovals.clear();
+		}
+		else if (m_saveExitRequestLeft <= 1)
+		{
+			logf("not every player agreed to save and exit, as slot %d asked", m_saveExitRequestSlot);
+			m_saveExitRequestSlot = -1;
+			m_saveExitApprovals.clear();
+		}
+		else
+		{
+			--m_saveExitRequestLeft;
 		}
 	}
 	// The pause runs its time, unless every player wants to go on before.

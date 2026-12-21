@@ -1266,6 +1266,7 @@ void TeamPrototype::xfer( Xfer *xfer )
 		//
 
 		// read each block
+		std::vector< TeamID > loadedOrder;
 		for( UnsignedShort i = 0; i < teamInstanceCount; ++i )
 		{
 
@@ -1292,7 +1293,20 @@ void TeamPrototype::xfer( Xfer *xfer )
 
 			// xfer team data
 			xfer->xferSnapshot( teamInstance );
+			loadedOrder.push_back( teamID );
 
+		}
+
+		// TheSuperHackers @bugfix tedovichka 21/12/2026 The teams that the load made went to the front of the list one by one,
+		// after the teams of the map: put the order of the save back, so that the prototype goes through its teams as before.
+		for( std::vector< TeamID >::const_reverse_iterator rit = loadedOrder.rbegin(); rit != loadedOrder.rend(); ++rit )
+		{
+			Team *team = TheTeamFactory->findTeamByID( *rit );
+			if( team != nullptr && isInList_TeamInstanceList( team ) )
+			{
+				removeFrom_TeamInstanceList( team );
+				prependTo_TeamInstanceList( team );
+			}
 		}
 
 	}
@@ -2810,6 +2824,19 @@ void Team::loadPostProcess()
 
 	// since we prepended the object member pointers, reverse that list so it's just like before
 //	reverse_TeamMemberList();
+
+	// TheSuperHackers @bugfix tedovichka 21/12/2026 The objects joined the team as they loaded, in the order of the list of
+	// objects, not in the order of the team: put the order of the save back, so that the team goes through its members as
+	// it did before the save.
+	for( std::list< ObjectID >::const_reverse_iterator rit = m_xferMemberIDList.rbegin(); rit != m_xferMemberIDList.rend(); ++rit )
+	{
+		obj = TheGameLogic->findObjectByID( *rit );
+		if( obj != nullptr && isInList_TeamMemberList( obj ) )
+		{
+			removeFrom_TeamMemberList( obj );
+			prependTo_TeamMemberList( obj );
+		}
+	}
 
 	// we're done with the xfer list now
 	m_xferMemberIDList.clear();

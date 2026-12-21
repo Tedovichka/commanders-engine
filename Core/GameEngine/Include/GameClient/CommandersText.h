@@ -59,6 +59,7 @@ enum CommandersTextId
 	CT_OBSERVER_TAB_HINT, // Tab: watch the next player.
 	CT_SUPERWEAPON_READY, // Ready
 	CT_SUPERWEAPONS_TITLE, // SUPERWEAPONS  %d
+	CT_SAVE_EXIT_ASKED, // %ls asks to save and exit. Esc to agree.
 	CT_COUNT
 };
 

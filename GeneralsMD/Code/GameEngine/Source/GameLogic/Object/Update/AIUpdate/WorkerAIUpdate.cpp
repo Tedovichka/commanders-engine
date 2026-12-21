@@ -1526,7 +1526,8 @@ void WorkerAIUpdate::xfer( Xfer *xfer )
 #if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
 #else
-	XferVersion currentVersion = 2;
+	// TheSuperHackers @feature tedovichka 21/12/2026 Version 3: whether its task is a rebuild, and its forced busy state.
+	XferVersion currentVersion = 3;
 #endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
@@ -1581,6 +1582,11 @@ void WorkerAIUpdate::xfer( Xfer *xfer )
 	//-------------------------- xfer Worker info
 	xfer->xferSnapshot(m_workerMachine);
 
+	if (version >= 3)
+	{
+		xfer->xferBool(&m_isRebuild);
+		xfer->xferBool(&m_forcedBusyPending);
+	}
 }
 
 // ------------------------------------------------------------------------------------------------

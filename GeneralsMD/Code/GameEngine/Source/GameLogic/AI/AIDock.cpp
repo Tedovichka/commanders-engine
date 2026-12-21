@@ -568,6 +568,26 @@ void AIDockMoveToDockState::onExit( StateExitType status )
 AIDockProcessDockState::AIDockProcessDockState( StateMachine *machine ) : State( machine, "AIDockProcessDockState" )
 {
 	m_nextDockActionFrame = 0;
+	m_droneID = INVALID_ID;
+}
+
+//----------------------------------------------------------------------------------------------
+void AIDockProcessDockState::xfer( Xfer *xfer )
+{
+#if RETAIL_COMPATIBLE_XFER_SAVE
+	XferVersion currentVersion = 1;
+#else
+	// TheSuperHackers @bugfix tedovichka 21/12/2026 Version 2: the frame of the next action of the dock, and the drone it found.
+	XferVersion currentVersion = 2;
+#endif
+	XferVersion version = currentVersion;
+	xfer->xferVersion( &version, currentVersion );
+
+	if( version >= 2 )
+	{
+		xfer->xferUnsignedInt( &m_nextDockActionFrame );
+		xfer->xferObjectID( &m_droneID );
+	}
 }
 
 //----------------------------------------------------------------------------------------------

@@ -198,6 +198,17 @@ public:
 	void setGoalUnit(ObjectID unit, const ICoord2D &pos );
 	void setGoalAircraft(ObjectID unit, const ICoord2D &pos );
 	void setPosUnit(ObjectID unit, const ICoord2D &pos );
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	// TheSuperHackers @feature tedovichka 21/12/2026 The units of the cell as they were, for a loaded game of the server
+	// (Pathfinder::friend_setUnitCells): a cell holds one unit and one goal, the last that came, which the order of a load
+	// changes.
+	void friend_clearUnits();
+	Bool friend_setUnits(UnsignedByte flags, Bool aircraftGoal, ObjectID goalUnit, ObjectID posUnit, ObjectID goalAircraft, const ICoord2D &pos);
+	/// For a saved game of the server (Pathfinder::friend_getMapState): what the map, its obstacles and its zones put into the
+	/// cell, as two words, without its units.
+	void friend_getMapState(UnsignedInt &obstacle, UnsignedInt &bits) const;
+	void friend_setMapState(UnsignedInt obstacle, UnsignedInt bits);
+#endif
 	ObjectID getGoalUnit() const {ObjectID id = m_info?m_info->m_goalUnitID:INVALID_ID; return id;}
 	ObjectID getGoalAircraft() const {ObjectID id = m_info?m_info->m_goalAircraftID:INVALID_ID; return id;}
 	ObjectID getPosUnit() const {ObjectID id = m_info?m_info->m_posUnitID:INVALID_ID; return id;}

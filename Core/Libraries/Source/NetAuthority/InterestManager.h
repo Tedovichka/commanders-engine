@@ -114,6 +114,20 @@ public:
 	/// flags, to show that two builds send the same.
 	uint32_t hashViews() const;
 
+	/// TheSuperHackers @feature tedovichka 21/12/2026 What a player knows of the structures: each with its last known state,
+	/// and whether it is a ghost, out of the player's sight. A saved game of the server keeps it, as the rest of a view comes
+	/// anew from the world, and a loaded game gives it back before its first update: the player still sees in the fog what
+	/// he had seen there.
+	struct KnownStructure
+	{
+		EntityId id = 0;
+		EntityState state;
+		bool ghost = false;
+	};
+	std::vector<KnownStructure> getKnownStructures(int player) const;
+	/// The view of the player becomes these structures, by id; one id given twice counts once.
+	void setKnownStructures(int player, std::vector<KnownStructure> known);
+
 private:
 	enum KnownFlags
 	{

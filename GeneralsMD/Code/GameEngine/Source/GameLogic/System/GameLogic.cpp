@@ -5799,6 +5799,91 @@ void GameLogic::loadPostProcess()
 
 }
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+// ------------------------------------------------------------------------------------------------
+/** The place of the update module among the behavior modules of its object, or -1 */
+// ------------------------------------------------------------------------------------------------
+static Int placeOfUpdateModule( const Object *obj, const UpdateModule *module )
+{
+	Int place = 0;
+	for( BehaviorModule** b = const_cast<Object *>( obj )->getBehaviorModules(); *b; ++b, ++place )
+	{
+		if( (*b)->getUpdate() == module )
+			return place;
+	}
+	return -1;
+}
+
+// ------------------------------------------------------------------------------------------------
+ObjectID GameLogic::friend_getCurUpdateObjectID() const
+{
+	return m_curUpdateModule != nullptr && m_curUpdateModule->friend_getObject() != nullptr ? m_curUpdateModule->friend_getObject()->getID() : INVALID_ID;
+}
+
+void GameLogic::friend_getSleepyOrder( std::vector<std::pair<ObjectID, Int> >& out ) const
+{
+	out.clear();
+	out.reserve( m_sleepyUpdates.size() );
+	for( size_t i = 0; i < m_sleepyUpdates.size(); ++i )
+	{
+		const UpdateModule *u = m_sleepyUpdates[i];
+		const Object *obj = u->friend_getObject();
+		out.push_back( std::make_pair( obj->getID(), placeOfUpdateModule( obj, u ) ) );
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
+Bool GameLogic::friend_setSleepyOrder( const std::vector<std::pair<ObjectID, Int> >& order )
+{
+	if( order.size() != m_sleepyUpdates.size() )
+		return FALSE;
+	std::vector<UpdateModulePtr> updates;
+	updates.reserve( order.size() );
+	for( size_t i = 0; i < order.size(); ++i )
+	{
+		Object *obj = findObjectByID( order[i].first );
+		if( obj == nullptr || order[i].second < 0 )
+			return FALSE;
+		BehaviorModule** b = obj->getBehaviorModules();
+		Int place = 0;
+		for( ; *b && place < order[i].second; ++b, ++place )
+		{
+		}
+		if( *b == nullptr )
+			return FALSE;
+#ifdef DIRECT_UPDATEMODULE_ACCESS
+		UpdateModulePtr u = (UpdateModulePtr)((*b)->getUpdate());
+#else
+		UpdateModulePtr u = (*b)->getUpdate();
+#endif
+		if( u == nullptr || u->friend_getIndexInLogic() < 0 )
+			return FALSE;
+		updates.push_back( u );
+	}
+	// every module of the heap once
+	for( size_t i = 0; i < updates.size(); ++i )
+		updates[i]->friend_setIndexInLogic( -1 );
+	for( size_t i = 0; i < updates.size(); ++i )
+	{
+		if( updates[i]->friend_getIndexInLogic() != -1 )
+		{
+			// the same module twice: put the indices of the heap as they were back
+			for( size_t j = 0; j < m_sleepyUpdates.size(); ++j )
+				m_sleepyUpdates[j]->friend_setIndexInLogic( j );
+			return FALSE;
+		}
+		updates[i]->friend_setIndexInLogic( i );
+	}
+	for( size_t i = 0; i < updates.size(); ++i )
+	{
+		m_sleepyUpdates[i] = updates[i];
+		m_sleepyPriorities[i] = updates[i]->friend_getPriority();
+		m_sleepyObjects[i] = updates[i]->friend_getObject();
+	}
+	return TRUE;
+}
+#endif
+
 //-------------------------------------------------------------------------------------------------
 Bool GameLogic::areBeaconsAllowed() const
 {

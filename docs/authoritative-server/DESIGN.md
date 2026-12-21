@@ -689,6 +689,60 @@ type, `GenericDebris` debris is 37%, missiles ~15%; health and shots less than 1
 
 The spectator broadcast is a lossless stream, a difference to the previous frame: tracks reduce it by themselves.
 
+### Playback of the replay of a match for spectators
+
+A game server plays the replay of a match as a match without players, which spectators watch through the relay of the
+lobby like a live one: `playReplay=<file>` in its config (`Core/GameEngine/Source/GameNetwork/ServerReplay.cpp`).
+
+- The orders come from the replay: `RecorderClass::simulateReplay` instead of `startLiveGame`, so the logic runs the same
+  path as for the live match, the playback of a multiplayer replay. No player connects, and the game runs at its own speed.
+- The server holds the game at its start, after the first update loaded the map, so that the broadcast has the world of
+  the start: the relay gives it to the spectator who comes. The lobby, or its game node, writes `<config>.watched` once
+  the relay has a spectator; then the replay plays. A server that held it for `waitForPlayersSeconds` ends.
+- The game ends with the replay: with the command that ended the match, or, in the replay of a server that was killed,
+  when its orders ran out and the logic reached the length of its header, written every 30 seconds.
+- A playback writes no replay of its own.
+
+The game is that of the match only on the same build, with the same data and settings of the logic. The live server
+pathfinds past its budget of cells while its frame has time: how far the queue of path searches got in a frame depends on
+how fast the machine was. So the server that writes the replay of a match (`replay=1`) writes `<replay>.notes` beside it
+(`Core/Libraries/Source/NetAuthority/ReplayNotes.h`): its build, the settings of the logic it ran with, and each frame where
+its time stopped the queue, with the requests taken. The playback refuses another build, other data (the checksum of the
+INIs in the header of the replay) or other settings of the logic in its config, and stops the queue at the same requests
+instead of by its own time. The config of a playback takes the setting lines of the notes, after its own.
+
+`crcLog=1` writes the CRC of the world every `crcEvery` logic frames without the deterministic paths of `deterministic=1`:
+a match and the playback of its replay, both with it, must log the same lines.
+
+The spectator pauses a playback, plays it 2, 4 or 8 times as fast, and goes to any moment of it, from the bar of the
+playback over the control bar of his client (`Core/GameEngine/Source/GameClient/PlaybackBar.cpp`).
+
+- The broadcast tells the client that it is a playback: `ENGINE_EVENT_PLAYBACK`, with the length, the speed, the pause,
+  the end, a seek under way and whether it goes back, in each keyframe and whenever it changes.
+- The client asks the relay beside the broadcast, `GET /relay/<match>/control/<user>?paused=0&speed=2[&seek=<frame>]` with
+  the ticket of the broadcast, one request at a time, each with the whole state it wants
+  (`Core/Libraries/Source/NetAuthority/PlaybackControl.h`). The browser fetches it, the desktop app's engine asks over plain
+  HTTP as for the broadcast, and the shell passes it on. The lobby writes the whole state into `<config>.control`, here or
+  on the game node, and the server reads it ten times a second.
+- Faster: each frame of the server steps the logic that many times; the broadcast shows the last step, with the events of
+  the state of every step (`IsStateEvent`) and the sounds and effects of the last one.
+- The tracks of the motion see every step, shown or not: a track goes on from the frames it saw, and with every frame
+  the view of the broadcast is the match's at every frame, as its hash in the log shows, also after a seek.
+- Ahead: the server steps the logic alone, 40 ms of each frame of the server, with no event; the broadcast
+  stands without keyframes, then goes on with one at the moment. Further ahead than one snapshot from a snapshot of an
+  earlier pass, it goes on from that one as it goes back.
+- Back, on the Linux server: every `playbackSnapshotSeconds` (30) of the game a fork of the server stops at that moment and
+  waits on a FIFO in `<replay>.snapshots/`, its memory shared with the server until either changes it; at most
+  `playbackSnapshots` (24) beside the one of the start, the one that leaves the smallest gap going first. The server that
+  plays sends the snapshot at or before the moment the order to go on, the sequence of its broadcast and the state of the
+  spectator, and ends. The snapshot forks a server that opens the replay again where the snapshot read it, connects to the
+  relay again, sends a keyframe of a later sequence, which replaces the view of the spectator, after it ran the logic
+  ahead to the moment. The first process of the game, which the node or the lobby watches, is the snapshot of the start:
+  it reaps the others, ends when the server that plays ends, with its code, and takes every snapshot with it; when it is
+  killed, the others see the end of a pipe and end too. The forks have one thread: a playback runs no worker threads.
+- A playback that goes back stands at its end, and the client shows no window of the result there; the lobby ends it when
+  its spectator is gone. Elsewhere a playback goes ahead only, and ends at its end as before.
+
 ### What the client does not show yet
 
 The client does not run the logic, so everything that the game does only in the logic must be sent over or

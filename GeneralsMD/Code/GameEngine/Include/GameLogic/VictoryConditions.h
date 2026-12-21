@@ -30,6 +30,10 @@
 
 #include "Common/SubsystemInterface.h"
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+#include <vector>
+#endif
+
 class Player;
 
 /*
@@ -68,6 +72,13 @@ public:
 	virtual Bool isLocalDefeat() = 0;												///< convenience function
 	virtual Bool amIObserver() = 0;													///< Am I an observer?( need this for scripts )
 	virtual UnsignedInt getEndFrame() = 0;									///< on which frame was the game effectively over?
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	// TheSuperHackers @bugfix tedovichka 21/12/2026 What the conditions noted of the players, which a saved game of the server
+	// keeps (ServerSaves.cpp): a load does not find the players defeated before the save as newly defeated, and reveal the
+	// map to them. False if the state is not of this build.
+	virtual void friend_getState( std::vector<UnsignedInt>& out ) const = 0;
+	virtual Bool friend_setState( const std::vector<UnsignedInt>& in ) = 0;
+#endif
 protected:
 	Int m_victoryConditions;
 };

@@ -325,6 +325,17 @@ public:
 	AsciiString getCurrentStateName() const { return AsciiString::TheEmptyString;}
 #endif
 
+public:
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	// TheSuperHackers @bugfix tedovichka 21/12/2026 While set, a save keeps every state of each machine, not only the current
+	// one (the snapshotAllStates of xfer). A state keeps what it did when it was last entered, which its next entry reads
+	// (AIFollowPathState asks for its first point with the m_adjustDestinations of its last path): a load that makes the
+	// states anew goes another way. A saved game of the server sets it while it writes (ServerSaves.cpp).
+	static void setSnapshotAllStates( Bool on ) { s_snapshotAllStates = on; }
+private:
+	static Bool s_snapshotAllStates;
+#endif
+
 protected:
 	// snapshot interface
 	virtual void crc( Xfer *xfer ) override;

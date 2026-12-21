@@ -21,6 +21,7 @@
 #include "GameLogic/Pathfinder/PathfindConstants.h"
 #include "GameLogic/Pathfinder/PathfindLayer.h"
 #include "GameLogic/Pathfinder/PathfindZoneManager.h"
+#include "Common/LogicTrace.h"
 #include "GameLogic/Pathfinder/ZoneBlock.h"
 #include "GameLogic/TerrainLogic.h"
 
@@ -186,6 +187,77 @@ void PathfindZoneManager::freeZones()
 	m_zonesAllocated = 0;
 }
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+void PathfindZoneManager::friend_getState(std::vector<UnsignedInt>& out) const
+{
+	out.push_back(static_cast<UnsignedInt>(m_zoneBlockExtent.x));
+	out.push_back(static_cast<UnsignedInt>(m_zoneBlockExtent.y));
+	out.push_back(m_maxZone);
+	out.push_back(m_nextFrameToCalculateZones);
+	out.push_back(static_cast<UnsignedInt>(m_lastZoneCount));
+	const Bool tables = m_groundCliffZones != nullptr;
+	out.push_back(tables ? static_cast<UnsignedInt>(m_zonesAllocated) : 0);
+	if (tables)
+	{
+		const zoneStorageType *all[6] = { m_groundCliffZones, m_groundWaterZones, m_groundRubbleZones, m_terrainZones, m_crusherZones, m_hierarchicalZones };
+		for (Int t = 0; t < 6; ++t)
+			for (Int i = 0; i < static_cast<Int>(m_zonesAllocated); ++i)
+				out.push_back(all[t][i]);
+	}
+	out.push_back(static_cast<UnsignedInt>(m_passable.size()));
+	for (size_t i = 0; i < m_passable.size(); ++i)
+		out.push_back(m_passable[i]);
+	const Int blocks = m_blockOfZoneBlocks != nullptr ? m_zoneBlockExtent.x * m_zoneBlockExtent.y : 0;
+	out.push_back(static_cast<UnsignedInt>(blocks));
+	for (Int b = 0; b < blocks; ++b)
+		m_blockOfZoneBlocks[b].friend_getState(out);
+}
+
+Bool PathfindZoneManager::friend_setState(const std::vector<UnsignedInt>& in, size_t& at)
+{
+	if (at + 6 > in.size())
+		return false;
+	if (static_cast<Int>(in[at]) != m_zoneBlockExtent.x || static_cast<Int>(in[at + 1]) != m_zoneBlockExtent.y)
+		return false;
+	at += 2;
+	m_maxZone = static_cast<UnsignedShort>(in[at++]);
+	m_nextFrameToCalculateZones = in[at++];
+	m_lastZoneCount = static_cast<Int>(in[at++]);
+	const UnsignedInt allocated = in[at++];
+	if (at + 6 * static_cast<size_t>(allocated) + 1 > in.size())
+		return false;
+	freeZones();
+	if (allocated > 0)
+	{
+		m_zonesAllocated = static_cast<decltype(m_zonesAllocated)>(allocated);
+		m_groundCliffZones = MSGNEW("PathfindZoneInfo") zoneStorageType[allocated];
+		m_groundWaterZones = MSGNEW("PathfindZoneInfo") zoneStorageType[allocated];
+		m_groundRubbleZones = MSGNEW("PathfindZoneInfo") zoneStorageType[allocated];
+		m_terrainZones = MSGNEW("PathfindZoneInfo") zoneStorageType[allocated];
+		m_crusherZones = MSGNEW("PathfindZoneInfo") zoneStorageType[allocated];
+		m_hierarchicalZones = MSGNEW("PathfindZoneInfo") zoneStorageType[allocated];
+		zoneStorageType *all[6] = { m_groundCliffZones, m_groundWaterZones, m_groundRubbleZones, m_terrainZones, m_crusherZones, m_hierarchicalZones };
+		for (Int t = 0; t < 6; ++t)
+			for (UnsignedInt i = 0; i < allocated; ++i)
+				all[t][i] = static_cast<zoneStorageType>(in[at++]);
+	}
+	const UnsignedInt passable = in[at++];
+	if (passable != m_passable.size() || at + passable + 1 > in.size())
+		return false;
+	for (size_t i = 0; i < m_passable.size(); ++i)
+		m_passable[i] = static_cast<UnsignedByte>(in[at++]);
+	const UnsignedInt blocks = in[at++];
+	if (blocks != static_cast<UnsignedInt>(m_blockOfZoneBlocks != nullptr ? m_zoneBlockExtent.x * m_zoneBlockExtent.y : 0))
+		return false;
+	for (UnsignedInt b = 0; b < blocks; ++b)
+	{
+		if (!m_blockOfZoneBlocks[b].friend_setState(in, at))
+			return false;
+	}
+	return true;
+}
+#endif
+
 void PathfindZoneManager::freeBlocks()
 {
 	delete [] m_blockOfZoneBlocks;
@@ -254,6 +326,7 @@ void PathfindZoneManager::reset()  ///< Called when the map is reset.
 
 void PathfindZoneManager::markZonesDirty()  ///< Called when the zones need to be recalculated.
 {
+	LOGIC_TRACE(("zones dirty, calculated next at %u", static_cast<unsigned>(m_nextFrameToCalculateZones)));
 #if RTS_GENERALS && RETAIL_COMPATIBLE_PATHFINDING
 	m_nextFrameToCalculateZones = TheGameLogic->getFrame();
 #else

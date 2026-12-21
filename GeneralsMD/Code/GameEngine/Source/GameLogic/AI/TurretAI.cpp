@@ -44,6 +44,7 @@
 #include "GameLogic/TurretAI.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/WeaponSet.h"
+#include "Common/Team.h"
 
 const UnsignedInt WAIT_INDEFINITELY = 0xffffffff;
 
@@ -344,7 +345,12 @@ void TurretAI::crc( Xfer *xfer )
 void TurretAI::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   const XferVersion currentVersion = 2;
+#else
+  // TheSuperHackers @feature tedovichka 21/12/2026 Version 3: the first team of its victim and whether it attacks by force.
+  const XferVersion currentVersion = 3;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 
@@ -376,6 +382,19 @@ void TurretAI::xfer( Xfer *xfer )
 	if (version >= 2)
 		xfer->xferUnsignedInt(&m_sleepUntil);
 
+	if( version >= 3 )
+	{
+		TeamID victimTeam = m_victimInitialTeam != nullptr ? m_victimInitialTeam->getID() : TEAM_ID_INVALID;
+		xfer->xferUser( &victimTeam, sizeof( victimTeam ) );
+		if( xfer->getXferMode() == XFER_LOAD )
+		{
+			m_victimInitialTeam = victimTeam != TEAM_ID_INVALID ? TheTeamFactory->findTeamByID( victimTeam ) : nullptr;
+			m_loadedVictimTeam = TRUE;
+		}
+		Bool forceAttacking = m_isForceAttacking;
+		xfer->xferBool( &forceAttacking );
+		m_isForceAttacking = forceAttacking;
+	}
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -383,6 +402,11 @@ void TurretAI::xfer( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 void TurretAI::loadPostProcess()
 {
+	if (m_loadedVictimTeam)
+	{
+		m_loadedVictimTeam = FALSE;
+		return;
+	}
 	Object *victim = m_turretStateMachine->getGoalObject();
 	if (victim) {
 		m_victimInitialTeam = victim->getTeam();

@@ -1259,7 +1259,12 @@ void StealthUpdate::xfer( Xfer *xfer )
 {
 
 	// version
+#if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 2;
+#else
+	// TheSuperHackers @feature tedovichka 21/12/2026 Version 3: when it next checks the black market.
+	XferVersion currentVersion = 3;
+#endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -1324,6 +1329,10 @@ void StealthUpdate::xfer( Xfer *xfer )
 		xfer->xferUnsignedInt( &m_framesGranted );
 	}
 
+	if( version >= 3 )
+	{
+		xfer->xferUnsignedInt( &m_nextBlackMarketCheckFrame );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------

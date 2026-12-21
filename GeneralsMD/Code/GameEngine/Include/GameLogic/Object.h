@@ -454,6 +454,13 @@ public:
 	/// server's game (PuppetWorld::start): it runs no AI, so its objects that move keep no cells of the pathfinder,
 	/// value, threat or place in the grid of sight for one.
 	static void setAIBookkeeping( Bool on ) { s_aiBookkeeping = on; }
+	/// TheSuperHackers @feature tedovichka 21/12/2026 For a saved game of the server (ServerSaves.cpp), which a load would
+	/// change: the sightings of the object in the partition, 0 to 4 (its look, its look that reveals to all, its shroud, its
+	/// threat, its value), and the grid of sight. cells: for each cell with entries its index, the count and the ids in
+	/// order; places: the id, cell and index of every object in the grid.
+	SightingInfo *friend_getPartitionSighting( Int which );
+	static void friend_getSightGrid( std::vector<UnsignedInt> &cells, std::vector<Int> &places );
+	static void friend_setSightGrid( const std::vector<UnsignedInt> &cells, const std::vector<Int> &places );
 #endif
 	Real getShroudRange() const;				///< How far can you shroud?  Even more dynamic since it'll start at zero for everyone.
 	void setShroudRange( Real newShroudRange );	///< Access to setting someone's shrouding distance

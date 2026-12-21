@@ -399,7 +399,12 @@ void HordeUpdate::xfer( Xfer *xfer )
 {
 
 	// version
+#if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
+#else
+	// TheSuperHackers @feature tedovichka 21/12/2026 Version 2: when it last counted its horde and whether it is a true member.
+	XferVersion currentVersion = 2;
+#endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -409,6 +414,11 @@ void HordeUpdate::xfer( Xfer *xfer )
 	xfer->xferBool( &m_inHorde );
 	xfer->xferBool( &m_hasFlag );
 
+	if( version >= 2 )
+	{
+		xfer->xferUnsignedInt( &m_lastHordeRefreshFrame );
+		xfer->xferBool( &m_trueHordeMember );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------

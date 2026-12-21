@@ -315,6 +315,45 @@ void hashValue(uint32_t& hash, const T& value)
 
 } // namespace
 
+std::vector<InterestManager::KnownStructure> InterestManager::getKnownStructures(int player) const
+{
+	std::vector<KnownStructure> known;
+	if (player < 0 || player >= getPlayerCount())
+		return known;
+	const PlayerKnowledge& knowledge = m_players[static_cast<size_t>(player)];
+	size_t index = 0;
+	for (EntityMap::const_iterator it = knowledge.view.begin(); it != knowledge.view.end(); ++it, ++index)
+	{
+		const uint8_t flags = knowledge.flags[index];
+		if ((flags & KNOWN_STRUCTURE) == 0)
+			continue;
+		KnownStructure structure;
+		structure.id = it->first;
+		structure.state = it->second;
+		structure.ghost = (flags & KNOWN_GHOST) != 0;
+		known.push_back(structure);
+	}
+	return known;
+}
+
+void InterestManager::setKnownStructures(int player, std::vector<KnownStructure> known)
+{
+	if (player < 0 || player >= getPlayerCount())
+		return;
+	std::stable_sort(known.begin(), known.end(), [](const KnownStructure& a, const KnownStructure& b) { return a.id < b.id; });
+	PlayerKnowledge& knowledge = m_players[static_cast<size_t>(player)];
+	knowledge = PlayerKnowledge();
+	knowledge.view.reserve(known.size());
+	for (size_t i = 0; i < known.size(); ++i)
+	{
+		if (i > 0 && known[i].id == known[i - 1].id)
+			continue;
+		knowledge.view.pushBack(known[i].id, known[i].state);
+		knowledge.flags.push_back(static_cast<uint8_t>(KNOWN_STRUCTURE | (known[i].ghost ? KNOWN_GHOST : 0)));
+		knowledge.keys.push_back(LOCATION_KEY_UNKNOWN);
+	}
+}
+
 uint32_t InterestManager::hashViews() const
 {
 	uint32_t hash = 2166136261u;

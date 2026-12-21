@@ -1903,7 +1903,12 @@ void PhysicsBehavior::xfer( Xfer *xfer )
 {
 
 	// version
+#if RETAIL_COMPATIBLE_XFER_SAVE
 	const XferVersion currentVersion = 2;
+#else
+	// TheSuperHackers @feature tedovichka 21/12/2026 Version 3: the object it last collided with and whether it bounced at first.
+	const XferVersion currentVersion = 3;
+#endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -1972,6 +1977,11 @@ void PhysicsBehavior::xfer( Xfer *xfer )
 	// mag of current vel
 	xfer->xferReal( &m_velMag );
 
+	if( version >= 3 )
+	{
+		xfer->xferObjectID( &m_lastCollidee );
+		xfer->xferBool( &m_originalAllowBounce );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------

@@ -23,6 +23,8 @@ set(COREI_GOOGLETEST_SRC
     Libraries/NetAuthority/NetAuthorityMatchWaitsTest.cpp
     Libraries/NetAuthority/NetAuthorityPlayoutTest.cpp
     Libraries/NetAuthority/NetAuthorityProgressTest.cpp
+    Libraries/NetAuthority/NetAuthorityPlaybackControlTest.cpp
+    Libraries/NetAuthority/NetAuthorityReplayNotesTest.cpp
     Libraries/NetAuthority/NetAuthorityServerTest.cpp
     Libraries/NetAuthority/NetAuthorityTest.cpp
     Libraries/NetAuthority/NetAuthorityUpgradeSyncTest.cpp

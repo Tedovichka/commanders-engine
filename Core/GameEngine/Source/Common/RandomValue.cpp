@@ -29,6 +29,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/RandomValue.h"
+#include "Common/LogicTrace.h"
 #include "Common/crc.h"
 #include "Common/Debug.h"
 #include "GameLogic/GameLogic.h"
@@ -127,6 +128,26 @@ void InitRandom( UnsignedInt seed )
 	DEBUG_LOG(("InitRandom %08lx", seed));
 #endif
 }
+
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+LogicTrace TheLogicTrace = nullptr;
+
+void GetRandomStates( UnsignedInt (&out)[RANDOM_STATE_WORDS] )
+{
+	memcpy(&out[0], theGameLogicSeed, sizeof(theGameLogicSeed));
+	memcpy(&out[6], theGameClientSeed, sizeof(theGameClientSeed));
+	memcpy(&out[12], theGameAudioSeed, sizeof(theGameAudioSeed));
+	out[18] = theGameLogicBaseSeed;
+}
+
+void SetRandomStates( const UnsignedInt (&in)[RANDOM_STATE_WORDS] )
+{
+	memcpy(theGameLogicSeed, &in[0], sizeof(theGameLogicSeed));
+	memcpy(theGameClientSeed, &in[6], sizeof(theGameClientSeed));
+	memcpy(theGameAudioSeed, &in[12], sizeof(theGameAudioSeed));
+	theGameLogicBaseSeed = in[18];
+}
+#endif
 
 // Add with carry. SUM is replaced with A + B + C, C is replaced with 1 if there was a carry, 0 if there wasn't.
 // A carry occurred if the sum is less than one of the inputs. This is addition, so carry can never be more than one.
@@ -277,7 +298,9 @@ Int GetGameLogicRandomValue( int lo, int hi, const char *file, int line )
 	const UnsignedInt delta = hi - lo + 1;
 #endif
 
-	const Int rval = ((Int)(randomValue(theGameLogicSeed) % delta)) + lo;
+	const UnsignedInt raw = randomValue(theGameLogicSeed);
+	const Int rval = ((Int)(raw % delta)) + lo;
+	LOGIC_TRACE(("random %s:%d %08x", file != nullptr ? file : "?", line, static_cast<unsigned>(raw)));
 
 #ifdef DEBUG_RANDOM_LOGIC
 	DEBUG_LOG(( "%d: GetGameLogicRandomValue = %d (%d - %d), %s line %d",
@@ -304,7 +327,9 @@ Real GetGameLogicRandomValueReal( Real lo, Real hi, const char *file, int line )
 	const Real delta = hi - lo;
 #endif
 
-	const Real rval = ((Real)(randomValue(theGameLogicSeed)) * theMultFactor) * delta + lo;
+	const UnsignedInt raw = randomValue(theGameLogicSeed);
+	const Real rval = ((Real)(raw) * theMultFactor) * delta + lo;
+	LOGIC_TRACE(("random %s:%d %08x", file != nullptr ? file : "?", line, static_cast<unsigned>(raw)));
 
 #ifdef DEBUG_RANDOM_LOGIC
 	DEBUG_LOG(( "%d: GetGameLogicRandomValueReal = %f, %s line %d",

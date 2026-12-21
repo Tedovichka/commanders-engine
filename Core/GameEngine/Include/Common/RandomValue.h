@@ -33,6 +33,14 @@ extern void InitRandom( UnsignedInt seed );
 extern UnsignedInt GetGameLogicRandomSeed();   ///< Get the seed (used for replays)
 extern UnsignedInt GetGameLogicRandomSeedCRC();///< Get the seed (used for CRCs)
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+// TheSuperHackers @feature tedovichka 21/12/2026 The states of the logic, client and audio random numbers and the base seed,
+// which a saved game of the authoritative server keeps: the loaded game draws the numbers that the game would have drawn.
+enum { RANDOM_STATE_WORDS = 19 };
+extern void GetRandomStates( UnsignedInt (&out)[RANDOM_STATE_WORDS] );
+extern void SetRandomStates( const UnsignedInt (&in)[RANDOM_STATE_WORDS] );
+#endif
+
 struct RandomValueClass
 {
 	virtual Int GetRandomValueInt( Int lo, Int hi, const char *file, Int line ) const = 0;

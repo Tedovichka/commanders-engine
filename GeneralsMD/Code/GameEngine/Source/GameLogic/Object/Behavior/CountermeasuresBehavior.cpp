@@ -380,7 +380,12 @@ void CountermeasuresBehavior::xfer( Xfer *xfer )
 {
 
 	// version
+#if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 2;
+#else
+	// TheSuperHackers @feature tedovichka 21/12/2026 Version 3: when it reloads.
+	XferVersion currentVersion = 3;
+#endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -401,6 +406,10 @@ void CountermeasuresBehavior::xfer( Xfer *xfer )
 		xfer->xferUnsignedInt( &m_nextVolleyFrame );
 	}
 
+	if( version >= 3 )
+	{
+		xfer->xferUnsignedInt( &m_reloadFrame );
+	}
 }
 
 //------------------------------------------------------------------------------------------------

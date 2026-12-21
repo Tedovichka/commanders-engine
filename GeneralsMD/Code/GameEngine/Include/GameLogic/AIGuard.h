@@ -156,6 +156,7 @@ private:
 	ExitConditions m_exitConditions;
 	AIAttackState *m_attackState;
 	AIEnterState *m_enterState;
+	Bool m_loadedInner = FALSE;	///< the load put back what the state runs, which loadPostProcess keeps instead of entering again
 };
 
 //--------------------------------------------------------------------------------------
@@ -265,6 +266,7 @@ private:
 	AIGuardMachine* getGuardMachine() { return (AIGuardMachine*)getMachine(); }
 	ExitConditions m_exitConditions;
 	AIAttackState *m_attackState;
+	Bool m_loadedInner = FALSE;	///< the load put back what the state runs, which loadPostProcess keeps instead of entering again
 };
 
 //--------------------------------------------------------------------------------------

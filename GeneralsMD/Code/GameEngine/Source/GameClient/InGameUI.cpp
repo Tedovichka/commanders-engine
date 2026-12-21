@@ -83,6 +83,7 @@
 #include "GameClient/GameFont.h"
 #include "GameClient/Image.h"
 #include "GameClient/KeyDefs.h"
+#include "GameClient/PlaybackBar.h"
 #include "GameClient/SpectatorTable.h"
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 #include "GameNetwork/NetAuthorityEngine.h"
@@ -1243,6 +1244,8 @@ InGameUI::~InGameUI()
 {
 	delete TheControlBar;
 	TheControlBar = nullptr;
+	delete ThePlaybackBar;
+	ThePlaybackBar = nullptr;
 
 	// free all the display strings if we're
 	removeMilitarySubtitle();
@@ -3790,6 +3793,13 @@ void InGameUI::postWindowDraw()
 		drawGameTime();
 	}
 
+	// TheSuperHackers @feature tedovichka 22/12/2026 The bar of the playback of a replay that a game server plays (PlaybackBar.h).
+	if (TheGameLogic->isInGame() && !TheGameLogic->isInShellGame())
+	{
+		if (ThePlaybackBar == nullptr)
+			ThePlaybackBar = NEW PlaybackBar;
+		ThePlaybackBar->draw();
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -6913,6 +6923,9 @@ GameMessageDisposition HudTranslator::translateGameMessage(const GameMessage *ms
 {
 	if (TheInGameUI == nullptr || TheControlBar == nullptr || !TheGameLogic->isInGame())
 		return KEEP_MESSAGE;
+	// TheSuperHackers @feature tedovichka 22/12/2026 The clicks on the bar of a playback are its own.
+	if (ThePlaybackBar != nullptr && ThePlaybackBar->translate(msg))
+		return DESTROY_MESSAGE;
 	switch (msg->getType())
 	{
 		case GameMessage::MSG_RAW_MOUSE_WHEEL:

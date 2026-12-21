@@ -30,6 +30,7 @@
 
 #include "Common/Errors.h"
 #include "Common/StateMachine.h"
+#include "Common/LogicTrace.h"
 #include "Common/ThingTemplate.h"
 #include "Common/GameState.h"
 #include "Common/GlobalData.h"
@@ -562,6 +563,9 @@ StateReturnType StateMachine::setState( StateID newStateID )
 StateReturnType StateMachine::internalSetState( StateID newStateID )
 {
 	State *newState = nullptr;
+	LOGIC_TRACE(("state %u %s %u: %u>%u", static_cast<unsigned>(m_owner != nullptr ? m_owner->getID() : INVALID_ID),
+		m_owner != nullptr ? m_owner->getTemplate()->getName().str() : "-", static_cast<unsigned>(m_defaultStateID),
+		static_cast<unsigned>(getCurrentStateID()), static_cast<unsigned>(newStateID)));
 
 	// anytime the state changes, stop sleeping
 	m_sleepTill = 0;
@@ -818,6 +822,10 @@ void StateMachine::crc( Xfer *xfer )
 	* 1: Initial version
 	*/
 // ------------------------------------------------------------------------------------------------
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+Bool StateMachine::s_snapshotAllStates = FALSE;
+#endif
+
 void StateMachine::xfer( Xfer *xfer )
 {
 
@@ -839,6 +847,9 @@ void StateMachine::xfer( Xfer *xfer )
 	Bool snapshotAllStates = false;
 #ifdef RTS_DEBUG
 	//snapshotAllStates = true;
+#endif
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	snapshotAllStates = s_snapshotAllStates;
 #endif
 	xfer->xferBool(&snapshotAllStates);
 	if (snapshotAllStates) {

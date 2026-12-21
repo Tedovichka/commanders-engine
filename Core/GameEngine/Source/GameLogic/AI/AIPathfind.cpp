@@ -28,6 +28,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "GameLogic/AIPathfind.h"
+#include "Common/LogicTrace.h"
 #include "GameLogic/Pathfinder/PathfindConstants.h"
 
 #include "Common/PerfTimer.h"
@@ -2174,6 +2175,10 @@ Bool Pathfinder::adjustToPossibleDestination(Object *obj, const LocomotorSet& lo
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 Bool Pathfinder::s_authoritativeServer = FALSE;
 Bool Pathfinder::s_deterministic = FALSE;
+Pathfinder::QueueStopNoted Pathfinder::s_queueStopNoted = nullptr;
+Pathfinder::QueueStopOf Pathfinder::s_queueStopOf = nullptr;
+UnsignedInt Pathfinder::s_queueFrame = 0;
+UnsignedInt Pathfinder::s_queueCall = 0;
 UnsignedInt Pathfinder::s_pathsFound = 0;
 UnsignedInt Pathfinder::s_searchesCut = 0;
 UnsignedInt Pathfinder::s_enclosedGoals = 0;
@@ -2613,10 +2618,193 @@ void Pathfinder::refillQueueFromOverflow()
 		m_queuePRTail = (m_queuePRTail + 1) % PATHFIND_QUEUE_LEN;
 	}
 }
+
+void Pathfinder::friend_getServerState(ServerState& out) const
+{
+	out.queue.assign(m_queuedPathfindRequests, m_queuedPathfindRequests + PATHFIND_QUEUE_LEN);
+	out.queueHead = m_queuePRHead;
+	out.queueTail = m_queuePRTail;
+	out.overflow.assign(m_overflow.begin(), m_overflow.end());
+	out.wallPieces.assign(m_wallPieces, m_wallPieces + MAX_WALL_PIECES);
+	out.wallPieceCount = m_numWallPieces;
+	out.wallHeight = m_wallHeight;
+	out.cellsAllocated = m_cumulativeCellsAllocated;
+	out.ignoreObstacle = m_ignoreObstacleID;
+	out.tunneling = m_isTunneling;
+}
+
+Bool Pathfinder::friend_setServerState(const ServerState& in)
+{
+	if (in.queue.size() != PATHFIND_QUEUE_LEN || in.wallPieces.size() != MAX_WALL_PIECES)
+		return false;
+	for (Int slot = 0; slot < PATHFIND_QUEUE_LEN; ++slot)
+		m_queuedPathfindRequests[slot] = in.queue[static_cast<size_t>(slot)];
+	m_queuePRHead = in.queueHead;
+	m_queuePRTail = in.queueTail;
+	m_overflow.assign(in.overflow.begin(), in.overflow.end());
+	m_overflowIds.clear();
+	m_overflowIds.insert(in.overflow.begin(), in.overflow.end());
+	for (Int i = 0; i < MAX_WALL_PIECES; ++i)
+		m_wallPieces[i] = in.wallPieces[static_cast<size_t>(i)];
+	m_numWallPieces = in.wallPieceCount;
+	m_wallHeight = in.wallHeight;
+	m_cumulativeCellsAllocated = in.cellsAllocated;
+	m_ignoreObstacleID = in.ignoreObstacle;
+	m_isTunneling = in.tunneling;
+	return true;
+}
+
+void Pathfinder::friend_getMapState(std::vector<UnsignedInt>& out)
+{
+	out.clear();
+	if (m_map == nullptr)
+		return;
+	out.push_back(1);	// the form of the words
+	out.push_back(static_cast<UnsignedInt>(m_extent.lo.x));
+	out.push_back(static_cast<UnsignedInt>(m_extent.lo.y));
+	out.push_back(static_cast<UnsignedInt>(m_extent.hi.x));
+	out.push_back(static_cast<UnsignedInt>(m_extent.hi.y));
+	for (Int layer = LAYER_GROUND; layer <= LAYER_LAST; ++layer)
+	{
+		const size_t countAt = out.size();
+		out.push_back(0);
+		if (layer != LAYER_GROUND)
+		{
+			out.push_back(static_cast<UnsignedInt>(m_layers[layer].getZone()));
+			out.push_back(m_layers[layer].isDestroyed() ? 1 : 0);
+		}
+		for (Int x = m_extent.lo.x; x <= m_extent.hi.x; ++x)
+		{
+			for (Int y = m_extent.lo.y; y <= m_extent.hi.y; ++y)
+			{
+				const PathfindCell *cell = layer == LAYER_GROUND ? &m_map[x][y] : m_layers[layer].getCell(x, y);
+				if (cell == nullptr)
+					continue;
+				UnsignedInt obstacle, bits;
+				cell->friend_getMapState(obstacle, bits);
+				out.push_back(obstacle);
+				out.push_back(bits);
+				++out[countAt];
+			}
+		}
+	}
+	m_zoneManager.friend_getState(out);
+}
+
+Bool Pathfinder::friend_setMapState(const std::vector<UnsignedInt>& in)
+{
+	if (m_map == nullptr || in.size() < 5 || in[0] != 1)
+		return false;
+	if (static_cast<Int>(in[1]) != m_extent.lo.x || static_cast<Int>(in[2]) != m_extent.lo.y
+		|| static_cast<Int>(in[3]) != m_extent.hi.x || static_cast<Int>(in[4]) != m_extent.hi.y)
+		return false;
+	size_t at = 5;
+	for (Int layer = LAYER_GROUND; layer <= LAYER_LAST; ++layer)
+	{
+		if (at >= in.size())
+			return false;
+		const UnsignedInt count = in[at++];
+		if (layer != LAYER_GROUND)
+		{
+			if (at + 2 > in.size())
+				return false;
+			m_layers[layer].setZone(static_cast<Int>(in[at++]));
+			m_layers[layer].friend_setDestroyedFlag(in[at++] != 0);
+		}
+		UnsignedInt cells = 0;
+		for (Int x = m_extent.lo.x; x <= m_extent.hi.x; ++x)
+		{
+			for (Int y = m_extent.lo.y; y <= m_extent.hi.y; ++y)
+			{
+				PathfindCell *cell = layer == LAYER_GROUND ? &m_map[x][y] : m_layers[layer].getCell(x, y);
+				if (cell == nullptr)
+					continue;
+				if (cells >= count || at + 2 > in.size())
+					return false;
+				cell->friend_setMapState(in[at], in[at + 1]);
+				at += 2;
+				++cells;
+			}
+		}
+		if (cells != count)
+			return false;
+	}
+	return m_zoneManager.friend_setState(in, at) && at == in.size();
+}
+
+void Pathfinder::friend_getUnitCells(std::vector<UnitCell>& out)
+{
+	out.clear();
+	if (m_map == nullptr)
+		return;
+	for (Int layer = LAYER_GROUND; layer <= LAYER_LAST; ++layer)
+	{
+		for (Int x = m_extent.lo.x; x <= m_extent.hi.x; ++x)
+		{
+			for (Int y = m_extent.lo.y; y <= m_extent.hi.y; ++y)
+			{
+				PathfindCell *cell = layer == LAYER_GROUND ? &m_map[x][y] : m_layers[layer].getCell(x, y);
+				if (cell == nullptr)
+					continue;
+				const ObjectID goalUnit = cell->getGoalUnit();
+				const ObjectID posUnit = cell->getPosUnit();
+				const ObjectID goalAircraft = cell->getGoalAircraft();
+				if (cell->getFlags() == PathfindCell::NO_UNITS && !cell->isAircraftGoal()
+					&& goalUnit == INVALID_ID && posUnit == INVALID_ID && goalAircraft == INVALID_ID)
+					continue;
+				UnitCell unit;
+				unit.layer = layer;
+				unit.x = x;
+				unit.y = y;
+				unit.flags = static_cast<UnsignedByte>(cell->getFlags());
+				unit.aircraftGoal = cell->isAircraftGoal() ? 1 : 0;
+				unit.goalUnit = goalUnit;
+				unit.posUnit = posUnit;
+				unit.goalAircraft = goalAircraft;
+				out.push_back(unit);
+			}
+		}
+	}
+}
+
+Int Pathfinder::friend_setUnitCells(const std::vector<UnitCell>& cells)
+{
+	if (m_map == nullptr)
+		return static_cast<Int>(cells.size());
+	for (Int layer = LAYER_GROUND; layer <= LAYER_LAST; ++layer)
+	{
+		for (Int x = m_extent.lo.x; x <= m_extent.hi.x; ++x)
+		{
+			for (Int y = m_extent.lo.y; y <= m_extent.hi.y; ++y)
+			{
+				PathfindCell *cell = layer == LAYER_GROUND ? &m_map[x][y] : m_layers[layer].getCell(x, y);
+				if (cell != nullptr && (cell->getFlags() != PathfindCell::NO_UNITS || cell->isAircraftGoal()
+					|| cell->getGoalUnit() != INVALID_ID || cell->getPosUnit() != INVALID_ID || cell->getGoalAircraft() != INVALID_ID))
+					cell->friend_clearUnits();
+			}
+		}
+	}
+	Int failed = 0;
+	for (size_t i = 0; i < cells.size(); ++i)
+	{
+		const UnitCell& unit = cells[i];
+		PathfindCell *cell = nullptr;
+		if (unit.layer >= LAYER_GROUND && unit.layer <= LAYER_LAST && unit.x >= m_extent.lo.x && unit.x <= m_extent.hi.x
+			&& unit.y >= m_extent.lo.y && unit.y <= m_extent.hi.y)
+			cell = unit.layer == LAYER_GROUND ? &m_map[unit.x][unit.y] : m_layers[unit.layer].getCell(unit.x, unit.y);
+		ICoord2D pos;
+		pos.x = unit.x;
+		pos.y = unit.y;
+		if (cell == nullptr || !cell->friend_setUnits(unit.flags, unit.aircraftGoal != 0, unit.goalUnit, unit.posUnit, unit.goalAircraft, pos))
+			++failed;
+	}
+	return failed;
+}
 #endif
 
 Bool Pathfinder::queueForPath(ObjectID id)
 {
+	LOGIC_TRACE(("path queue %u", static_cast<unsigned>(id)));
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	if (s_authoritativeServer)
 		return queueForPathOnServer(id);
@@ -2871,6 +3059,7 @@ void Pathfinder::processPathfindQueue()
 	m_lastQueueZones = FALSE;
 #endif
 	if (m_zoneManager.needToCalculateZones()) {
+		LOGIC_TRACE(("zones calculate"));
 		m_zoneManager.calculateZones(m_map, m_layers, m_extent);
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 		m_lastQueueZones = TRUE;
@@ -2900,11 +3089,29 @@ void Pathfinder::processPathfindQueue()
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	// The server goes on beyond the usual budget while the frame has time for it.
 	const std::chrono::steady_clock::time_point serverStart = std::chrono::steady_clock::now();
-	const auto serverHasTime = [this, &serverStart]()
+	// The requests taken, and where the time stopped the queue: a replay notes it, its playback stops there (setQueueStops).
+	const UnsignedInt queueFrame = TheGameLogic->getFrame();
+	if (queueFrame != s_queueFrame)
+	{
+		s_queueFrame = queueFrame;
+		s_queueCall = 0;
+	}
+	const UnsignedInt queueCall = s_queueCall++;
+	const Int playedStop = s_queueStopOf != nullptr ? s_queueStopOf(queueFrame, queueCall) : -1;
+	UnsignedInt taken = 0;
+	Bool stoppedByTime = FALSE;
+	const auto serverHasTime = [this, &serverStart, &taken, &stoppedByTime, playedStop]()
 	{
 		if (!s_authoritativeServer || m_cumulativeCellsAllocated >= 8 * PATHFIND_CELLS_PER_FRAME)
 			return false;
-		return s_deterministic || std::chrono::steady_clock::now() - serverStart < std::chrono::milliseconds(6);
+		if (s_deterministic)
+			return true;
+		if (s_queueStopOf != nullptr)
+			return playedStop < 0 || taken < static_cast<UnsignedInt>(playedStop);
+		if (std::chrono::steady_clock::now() - serverStart < std::chrono::milliseconds(6))
+			return true;
+		stoppedByTime = TRUE;
+		return false;
 	};
 	if (s_authoritativeServer)
 	{
@@ -2924,6 +3131,18 @@ void Pathfinder::processPathfindQueue()
 			if (ai) {
 				ai->doPathfind(this);
 				pathsFound++;
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+				if (TheLogicTrace != nullptr)
+				{
+					Int nodes = 0;
+					Path *found = ai->getPath();
+					for (PathNode *node = found != nullptr ? found->getFirstNode() : nullptr; node != nullptr; node = node->getNext())
+						++nodes;
+					const Coord3D *last = found != nullptr && found->getLastNode() != nullptr ? found->getLastNode()->getPosition() : nullptr;
+					LOGIC_TRACE(("path found %u, cells %d, nodes %d, to %.3f %.3f %.3f", static_cast<unsigned>(obj->getID()), m_cumulativeCellsAllocated,
+						nodes, last != nullptr ? last->x : 0.0f, last != nullptr ? last->y : 0.0f, last != nullptr ? last->z : 0.0f));
+				}
+#endif
 			}
 		}
 		m_queuePRHead = m_queuePRHead+1;
@@ -2931,11 +3150,14 @@ void Pathfinder::processPathfindQueue()
 			m_queuePRHead = 0;
 		}
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		++taken;
 		if (s_authoritativeServer)
 			refillQueueFromOverflow();
 #endif
 	}
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	if (stoppedByTime && s_queueStopNoted != nullptr)
+		s_queueStopNoted(queueFrame, queueCall, taken);
 	s_pathsFound += static_cast<UnsignedInt>(pathsFound);
 	s_pathSearchStats.queueCells += static_cast<UnsignedInt64>(m_cumulativeCellsAllocated);
 	m_lastQueuePaths = pathsFound;

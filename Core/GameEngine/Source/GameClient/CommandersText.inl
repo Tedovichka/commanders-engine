@@ -485,4 +485,18 @@ static const WideChar* const COMMANDERS_TEXTS[CT_COUNT][11] =
 		L"\u8D85\u7D1A\u6B66\u5668  %d", // chinese
 		L"\uC288\uD37C\uBB34\uAE30  %d", // korean
 	},
+	// CT_SAVE_EXIT_ASKED: %ls asks to save and exit. Esc to agree.
+	{
+		L"%ls asks to save and exit. Esc to agree.", // english
+		L"%ls m\u00F6chte speichern und beenden. Esc zum Zustimmen.", // german
+		L"%ls demande de sauvegarder et quitter. \u00C9chap pour accepter.", // french
+		L"%ls pide guardar y salir. Esc para aceptar.", // spanish
+		L"%ls chiede di salvare e uscire. Esc per accettare.", // italian
+		L"%ls prosi o zapis i wyj\u015Bcie. Esc, aby si\u0119 zgodzi\u0107.", // polish
+		L"%ls \u043F\u0440\u0435\u0434\u043B\u0430\u0433\u0430\u0435\u0442 \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C \u0438 \u0432\u044B\u0439\u0442\u0438. Esc \u2014 \u0447\u0442\u043E\u0431\u044B \u0441\u043E\u0433\u043B\u0430\u0441\u0438\u0442\u044C\u0441\u044F.", // russian
+		L"%ls pede para salvar e sair. Esc para concordar.", // brazilian
+		L".\uFE94\uFED8\uFED3\u0627\uFEEE\uFEE4\uFEE0\uFEDF Esc \uFEC2\uFED0\uFEBF\u0627 .\u062C\u0648\uFEAE\uFEA8\uFEDF\u0627\u0648 \uFEC6\uFED4\uFEA4\uFEDF\u0627 \uFE90\uFEE0\uFEC4\uFEF3 %ls", // arabic
+		L"%ls \u8981\u6C42\u5132\u5B58\u4E26\u96E2\u958B\u3002\u6309 Esc \u540C\u610F\u3002", // chinese
+		L"\uC800\uC7A5 \uD6C4 \uB098\uAC00\uAE30 \uC694\uCCAD: %ls. Esc\uB97C \uB20C\uB7EC \uB3D9\uC758\uD558\uC138\uC694.", // korean
+	},
 };

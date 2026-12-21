@@ -92,6 +92,32 @@ public:
 	virtual Bool isLocalDefeat() override;												///< convenience function
 	virtual Bool amIObserver() override { return m_isObserver;} 	///< Am I an observer?( need this for scripts )
 	virtual UnsignedInt getEndFrame() override { return m_endFrame; }	///< on which frame was the game effectively over?
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	virtual void friend_getState( std::vector<UnsignedInt>& out ) const override
+	{
+		out.clear();
+		out.push_back( m_endFrame );
+		out.push_back( m_localPlayerDefeated ? 1 : 0 );
+		out.push_back( m_singleAllianceRemaining ? 1 : 0 );
+		out.push_back( MAX_PLAYER_COUNT );
+		for( Int i = 0; i < MAX_PLAYER_COUNT; ++i )
+			out.push_back( ( m_isDefeated[ i ] ? 1 : 0 ) | ( m_isVictorious[ i ] ? 2 : 0 ) );
+	}
+	virtual Bool friend_setState( const std::vector<UnsignedInt>& in ) override
+	{
+		if( in.size() != 4 + MAX_PLAYER_COUNT || in[ 3 ] != MAX_PLAYER_COUNT )
+			return FALSE;
+		m_endFrame = in[ 0 ];
+		m_localPlayerDefeated = in[ 1 ] != 0;
+		m_singleAllianceRemaining = in[ 2 ] != 0;
+		for( Int i = 0; i < MAX_PLAYER_COUNT; ++i )
+		{
+			m_isDefeated[ i ] = ( in[ 4 + i ] & 1 ) != 0;
+			m_isVictorious[ i ] = ( in[ 4 + i ] & 2 ) != 0;
+		}
+		return TRUE;
+	}
+#endif
 private:
 	Player* findFirstUndefeatedPlayer(); ///< Find the first player that has not been defeated.
 	void markAllianceVictorious(Player* victoriousPlayer); ///< Mark the victorious player and his allies as victorious.

@@ -321,6 +321,56 @@ void PathfindCell::setGoalUnit(ObjectID unitID, const ICoord2D &pos )
 }
 
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+void PathfindCell::friend_clearUnits()
+{
+	PATHFIND_KEEP_SWEEP_BYTE;
+	if (m_info) {
+		m_info->m_goalUnitID = INVALID_ID;
+		m_info->m_posUnitID = INVALID_ID;
+		m_info->m_goalAircraftID = INVALID_ID;
+	}
+	m_flags = NO_UNITS;
+	m_aircraftGoal = false;
+	releaseInfo();
+}
+
+Bool PathfindCell::friend_setUnits(UnsignedByte flags, Bool aircraftGoal, ObjectID goalUnit, ObjectID posUnit, ObjectID goalAircraft, const ICoord2D &pos)
+{
+	PATHFIND_KEEP_SWEEP_BYTE;
+	if (!allocateInfo(pos))
+		return false;
+	m_info->m_goalUnitID = goalUnit;
+	m_info->m_posUnitID = posUnit;
+	m_info->m_goalAircraftID = goalAircraft;
+	m_flags = flags;
+	m_aircraftGoal = aircraftGoal ? 1 : 0;
+	return true;
+}
+
+void PathfindCell::friend_getMapState(UnsignedInt &obstacle, UnsignedInt &bits) const
+{
+	obstacle = static_cast<UnsignedInt>(m_obstacleID);
+	bits = static_cast<UnsignedInt>(m_zone) | (static_cast<UnsignedInt>(m_type) << 16) | (static_cast<UnsignedInt>(m_connectsToLayer) << 20)
+		| (static_cast<UnsignedInt>(m_layer) << 24) | (m_pinched ? 1u << 28 : 0u) | (m_obstacleIsFence ? 1u << 29 : 0u)
+		| (m_obstacleIsTransparent ? 1u << 30 : 0u) | (m_blockedByAlly ? 1u << 31 : 0u);
+}
+
+void PathfindCell::friend_setMapState(UnsignedInt obstacle, UnsignedInt bits)
+{
+	PATHFIND_KEEP_SWEEP_BYTE;
+	m_obstacleID = static_cast<ObjectID>(obstacle);
+	m_zone = static_cast<zoneStorageType>(bits & 0xffffu);
+	m_type = static_cast<UnsignedByte>((bits >> 16) & 0xfu);
+	m_connectsToLayer = static_cast<UnsignedByte>((bits >> 20) & 0xfu);
+	m_layer = static_cast<UnsignedByte>((bits >> 24) & 0xfu);
+	m_pinched = (bits >> 28) & 1u;
+	m_obstacleIsFence = (bits >> 29) & 1u;
+	m_obstacleIsTransparent = (bits >> 30) & 1u;
+	m_blockedByAlly = (bits >> 31) & 1u;
+}
+#endif
+
 /**
  * Sets the goal aircraft into the info record for a cell.
  */

@@ -60,6 +60,15 @@ public:
 	/// cell holds while the map is zoned.
 	Int getZoneCountOfLastCalculation() const { return m_lastZoneCount; }
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	// TheSuperHackers @bugfix tedovichka 21/12/2026 The zones as the game has them, for a saved game of the server
+	// (Pathfinder::friend_getMapState). The game calculates them again only some frames after the map changed, and
+	// changes them in place where a structure went: a load that calculates them anew searches other cells until then.
+	void friend_getState(std::vector<UnsignedInt>& out) const;
+	/// False if the blocks are not those of the map.
+	Bool friend_setState(const std::vector<UnsignedInt>& in, size_t& at);
+#endif
+
 	/// return zone relative the the block zone that this cell resides in.
 	zoneStorageType getBlockZone(LocomotorSurfaceTypeMask acceptableSurfaces, Bool crusher, Int cellX, Int cellY, PathfindCell **map) const;
 	void allocateBlocks(const IRegion2D &globalBounds);

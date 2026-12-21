@@ -3351,7 +3351,12 @@ void AIPlayer::xfer( Xfer *xfer )
 {
 
 	// version
+#if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
+#else
+	// TheSuperHackers @feature tedovichka 21/12/2026 Version 2: where its repair dozer started and the supply center that was attacked.
+	XferVersion currentVersion = 2;
+#endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -3512,6 +3517,12 @@ void AIPlayer::xfer( Xfer *xfer )
 	xfer->xferBool( &m_dozerIsRepairing );
 	xfer->xferInt( &m_bridgeTimer );
 
+	if( version >= 2 )
+	{
+		xfer->xferCoord3D( &m_repairDozerOrigin );
+		xfer->xferUnsignedInt( &m_supplySourceAttackCheckFrame );
+		xfer->xferObjectID( &m_attackedSupplyCenter );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------

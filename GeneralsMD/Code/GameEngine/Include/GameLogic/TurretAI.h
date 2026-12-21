@@ -359,6 +359,7 @@ private:
 	AudioEventRTS							m_turretRotOrPitchSound;		///< Sound of turret rotation
 	UnsignedInt								m_enableSweepUntil;
 	Team*											m_victimInitialTeam; // The team of the victim at the BEGINNING of the attack. If it changes, we may need to stop the attack.
+	Bool											m_loadedVictimTeam = FALSE;	///< the load put back m_victimInitialTeam, which loadPostProcess keeps
 	mutable TurretTargetType	m_target;
 	UnsignedInt								m_continuousFireExpirationFrame;
 	UnsignedInt								m_sleepUntil;

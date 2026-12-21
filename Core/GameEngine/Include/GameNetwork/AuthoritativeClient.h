@@ -39,6 +39,7 @@
 #include "Common/GameType.h"
 
 struct Coord3D;
+struct ReplicatedPlayback;
 struct ReplicatedPlayerStats;
 class Player;
 
@@ -124,6 +125,11 @@ public:
 	/// The timer of a superweapon that the server told about, for superweapons the client cannot see.
 	/// readyFrame counts in the client's frames.
 	static Bool getSuperweaponTimer(ObjectID id, UnsignedInt& readyFrame, Bool& ready);
+	/// TheSuperHackers @feature tedovichka 22/12/2026 The broadcast is the playback of a replay that its spectator pauses,
+	/// plays faster and seeks (ServerReplay.h): how it plays, FALSE for any other game; and an order of the spectator, with
+	/// the logic frame of a seek, or -1 for none.
+	static Bool getPlayback(ReplicatedPlayback& out);
+	static void orderPlayback(Bool paused, UnsignedInt speed, Int seekFrame);
 	/// The numbers of a player that the server sent its spectators (ReplicatedPlayerStats); FALSE until they came, and for a
 	/// player, who gets none.
 	static Bool getPlayerStats(const Player* player, ReplicatedPlayerStats& out);

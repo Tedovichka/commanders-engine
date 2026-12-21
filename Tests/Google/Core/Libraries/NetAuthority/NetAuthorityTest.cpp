@@ -1206,6 +1206,65 @@ TEST(NetAuthorityInterest, StructuresLeaveFrozenGhostsInTheFog)
 	EXPECT_EQ(view.count(3), 0u);
 }
 
+// TheSuperHackers @feature tedovichka 21/12/2026 A saved game keeps what each player knows of the structures: a new manager
+// that gets it before its first update has the views of the manager that went on, ghosts and all.
+TEST(NetAuthorityInterest, KnownStructuresCarryTheViewsOverToANewManager)
+{
+	std::vector<EntityInfo> entities;
+	entities.push_back(makeEntity(1, makeTank(0, 0.0f, 0.0f)));
+	entities.push_back(makeEntity(2, makeTank(1, 50.0f, 0.0f), true));     // enemy structure, seen, then a ghost
+	entities.push_back(makeEntity(3, makeTank(1, 60.0f, 0.0f)));           // enemy unit beside it
+	entities.push_back(makeEntity(4, makeTank(9, 3000.0f, 0.0f), true));   // structure of the map, shown in the fog
+	entities.push_back(makeEntity(5, makeTank(0, -3000.0f, 0.0f), true));  // own structure, far away
+
+	TestOracle oracle(&entities);
+	InterestManager before(2);
+	before.update(entities, oracle);
+	entities[0].state.x = quantizePosition(5000.0f);
+	entities[1].state.health = 10;
+	before.update(entities, oracle);
+	ASSERT_TRUE(before.isGhost(0, 2));
+	ASSERT_TRUE(before.isGhost(0, 4));
+
+	InterestManager after(2);
+	for (int player = 0; player < 2; ++player)
+		after.setKnownStructures(player, before.getKnownStructures(player));
+	EXPECT_EQ(before.getKnownStructures(0).size(), 3u);
+
+	// The game goes on the same in both: the structure is destroyed out of sight, the player comes back to its place.
+	for (int step = 0; step < 3; ++step)
+	{
+		if (step == 1)
+			entities.erase(entities.begin() + 1);
+		if (step == 2)
+			entities[0].state.x = quantizePosition(0.0f);
+		before.update(entities, oracle);
+		after.update(entities, oracle);
+		EXPECT_EQ(after.hashViews(), before.hashViews()) << "step " << step;
+		for (int player = 0; player < 2; ++player)
+			EXPECT_TRUE(after.getView(player) == before.getView(player)) << "step " << step << ", player " << player;
+	}
+	EXPECT_EQ(after.getView(0).count(2), 0u);
+	EXPECT_TRUE(after.isGhost(0, 4));
+}
+
+TEST(NetAuthorityInterest, KnownStructuresTakeTheirOrderAndOneOfTwice)
+{
+	InterestManager interest(1);
+	std::vector<InterestManager::KnownStructure> known(3);
+	known[0].id = 7;
+	known[0].ghost = true;
+	known[1].id = 3;
+	known[2].id = 7;
+	interest.setKnownStructures(0, known);
+	ASSERT_EQ(interest.getView(0).size(), 2u);
+	EXPECT_EQ(interest.getView(0).begin()->first, 3u);
+	EXPECT_FALSE(interest.isGhost(0, 3));
+	EXPECT_TRUE(interest.isGhost(0, 7));
+	interest.setKnownStructures(5, known);
+	EXPECT_TRUE(interest.getKnownStructures(5).empty());
+}
+
 TEST(NetAuthorityInterest, DestroyedStructureStaysUntilItsLocationIsSeen)
 {
 	std::vector<EntityInfo> entities;

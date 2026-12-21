@@ -106,6 +106,15 @@ public:
 
 	bool hasFrame() const { return m_sequence != 0; }
 	uint32_t getFrame() const { return m_frame; }
+	/// The sequence of the last frame record.
+	uint32_t getSequence() const { return m_sequence; }
+	/// The records go on after another encoder's, whose spectators saw its records up to that sequence: the next keyframe
+	/// has a later one, and replaces their view. A fork of the game server that goes on from an older world does this.
+	void continueAfter(uint32_t sequence)
+	{
+		if (sequence > m_sequence)
+			m_sequence = sequence;
+	}
 	/// The view of the last frame record.
 	const EntityMap& getView() const { return m_view; }
 
@@ -276,6 +285,9 @@ public:
 	void send(const std::vector<uint8_t>& records, bool keyframe);
 	/// Sends an END record and the end of the request, and waits up to the timeout for them to leave.
 	void finish(uint32_t reason, uint32_t timeoutMs);
+	/// Lets the connection go without a word, and connects again at the next update. A fork of the game server whose
+	/// process goes on with the connection does this: it closes its own handle of the socket only.
+	void dropConnection();
 
 	/// What happened to the connection since the last call, for the log.
 	std::vector<std::string> takeMessages();
@@ -357,6 +369,36 @@ private:
 	uint64_t m_bytesReceived;
 	std::vector<uint8_t> m_buffer;
 	std::vector<uint8_t> m_body;
+};
+
+/// TheSuperHackers @feature tedovichka 22/12/2026 The spectator's orders for the playback of a replay (PlaybackControl.h):
+/// a short request to the relay beside the broadcast, GET <path of the orders> with the ticket, one at a time.
+class BroadcastControl
+{
+public:
+	BroadcastControl(const NetAddress& relay, const std::string& watchPath, uint64_t ticket);
+
+	/// Starts the request of the query; false while one is under way.
+	bool send(const std::string& query, uint64_t nowMs);
+	/// Call once per frame: connects, sends, and ends the request once the relay answered, closed, or took too long.
+	void update(uint64_t nowMs);
+	bool isBusy() const { return m_busy; }
+	/// The HTTP status of the last answer, 0 for none, -1 for a request that failed.
+	int getLastStatus() const { return m_lastStatus; }
+
+private:
+	void end(int status);
+
+	NetAddress m_relay;
+	std::string m_watchPath;
+	uint64_t m_ticket;
+	TcpSocket m_socket;
+	std::string m_request;
+	std::string m_answer;
+	bool m_busy;
+	bool m_sent;
+	uint64_t m_startedMs;
+	int m_lastStatus;
 };
 
 /// "http://a.b.c.d:port/path" into its address and path.

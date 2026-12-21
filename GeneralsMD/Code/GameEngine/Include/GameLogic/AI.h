@@ -317,6 +317,21 @@ public:
 	static void parseScience( INI* ini, void *instance, void *store, const void *userData );					///< Parse the image part of the INI file
 
 	UnsignedInt getNextGroupID() { return ++m_nextGroupID; }
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	// TheSuperHackers @feature tedovichka 21/12/2026 The groups of the units and the counters of the groups and the formations,
+	// which a save game does not keep: a loaded game of the server puts them back (ServerSaves.cpp), so that the units go
+	// on at the speed of their group and new groups and formations get the numbers they would have got.
+	struct SavedGroup
+	{
+		UnsignedInt id;
+		Real speed;
+		Bool dirty;
+		std::vector<ObjectID> members;
+	};
+	void friend_getGroups(std::vector<SavedGroup>& out, UnsignedInt& nextGroupID, Int& nextFormationID) const;
+	/// The count of members that were not found or not taken.
+	Int friend_setGroups(const std::vector<SavedGroup>& groups, UnsignedInt nextGroupID, Int nextFormationID);
+#endif
 
 protected:
 	Pathfinder *m_pathfinder;							///< the pathfinding system

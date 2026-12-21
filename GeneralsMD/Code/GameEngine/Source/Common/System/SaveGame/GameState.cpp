@@ -1550,6 +1550,62 @@ void GameState::xferSaveData( Xfer *xfer, SnapshotType which )
 
 }
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+// ------------------------------------------------------------------------------------------------
+void GameState::addServerSnapshotBlock( AsciiString blockName, Snapshot *snapshot )
+{
+	addSnapshotBlock( blockName, snapshot, SNAPSHOT_SERVER );
+}
+
+// ------------------------------------------------------------------------------------------------
+/** Saves or loads a game of the authoritative server. A load reads the blocks, then post processes them as a
+	* load of a save game does; the caller has started the game of the save (ServerSaves::load). */
+// ------------------------------------------------------------------------------------------------
+void GameState::xferServerGame( Xfer *xfer )
+{
+	SaveGameInfo *gameInfo = getSaveGameInfo();
+	if( xfer->getXferMode() == XFER_SAVE )
+	{
+		gameInfo->saveFileType = SAVE_FILE_TYPE_NORMAL;
+		gameInfo->missionMapName.clear();
+		xferSaveData( xfer, SNAPSHOT_SERVER );
+		return;
+	}
+
+	m_snapshotPostProcessList.clear();
+	LatchRestore<Bool> inLoadGame( m_isInLoadGame, TRUE );
+	if( TheGhostObjectManager )
+		TheGhostObjectManager->saveLockGhostObjects( TRUE );
+	try
+	{
+		xferSaveData( xfer, SNAPSHOT_SERVER );
+	}
+	catch( ... )
+	{
+		if( TheGhostObjectManager )
+			TheGhostObjectManager->saveLockGhostObjects( FALSE );
+		m_snapshotPostProcessList.clear();
+		throw;
+	}
+	if( TheGhostObjectManager )
+		TheGhostObjectManager->saveLockGhostObjects( FALSE );
+	// The update of the partition at the end of the post process registers every object, and would let those that touch collide,
+	// which the game did in its frames before: their collisions come with the next frame, as the save has them dirty.
+	const Bool collisions = ThePartitionManager->areCollisionsEnabled();
+	ThePartitionManager->setCollisionsEnabled( FALSE );
+	try
+	{
+		gameStatePostProcessLoad();
+	}
+	catch( ... )
+	{
+		ThePartitionManager->setCollisionsEnabled( collisions );
+		throw;
+	}
+	ThePartitionManager->setCollisionsEnabled( collisions );
+}
+#endif
+
 // ------------------------------------------------------------------------------------------------
 /** Add a snapshot to the post process list for later */
 // ------------------------------------------------------------------------------------------------

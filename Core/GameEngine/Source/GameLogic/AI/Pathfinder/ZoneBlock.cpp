@@ -56,6 +56,56 @@ void ZoneBlock::freeZones()
 	m_crusherZones = nullptr;
 }
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+void ZoneBlock::friend_getState(std::vector<UnsignedInt>& out) const
+{
+	out.push_back(static_cast<UnsignedInt>(m_cellOrigin.x));
+	out.push_back(static_cast<UnsignedInt>(m_cellOrigin.y));
+	out.push_back(m_firstZone);
+	out.push_back(m_numZones);
+	const Bool tables = m_groundCliffZones != nullptr;
+	out.push_back(tables ? m_zonesAllocated : 0);
+	if (tables)
+	{
+		const zoneStorageType *all[4] = { m_groundCliffZones, m_groundWaterZones, m_groundRubbleZones, m_crusherZones };
+		for (Int t = 0; t < 4; ++t)
+			for (Int i = 0; i < m_zonesAllocated; ++i)
+				out.push_back(all[t][i]);
+	}
+	out.push_back(m_interactsWithBridge ? 1 : 0);
+	out.push_back(m_markedPassable ? 1 : 0);
+}
+
+Bool ZoneBlock::friend_setState(const std::vector<UnsignedInt>& in, size_t& at)
+{
+	if (at + 5 > in.size())
+		return false;
+	m_cellOrigin.x = static_cast<Int>(in[at++]);
+	m_cellOrigin.y = static_cast<Int>(in[at++]);
+	m_firstZone = static_cast<zoneStorageType>(in[at++]);
+	m_numZones = static_cast<UnsignedShort>(in[at++]);
+	const UnsignedInt allocated = in[at++];
+	if (at + 4 * static_cast<size_t>(allocated) + 2 > in.size())
+		return false;
+	freeZones();
+	m_zonesAllocated = static_cast<UnsignedShort>(allocated);
+	if (allocated > 0)
+	{
+		m_groundCliffZones = MSGNEW("PathfindZoneInfo") zoneStorageType[allocated];
+		m_groundWaterZones = MSGNEW("PathfindZoneInfo") zoneStorageType[allocated];
+		m_groundRubbleZones = MSGNEW("PathfindZoneInfo") zoneStorageType[allocated];
+		m_crusherZones = MSGNEW("PathfindZoneInfo") zoneStorageType[allocated];
+		zoneStorageType *all[4] = { m_groundCliffZones, m_groundWaterZones, m_groundRubbleZones, m_crusherZones };
+		for (Int t = 0; t < 4; ++t)
+			for (UnsignedInt i = 0; i < allocated; ++i)
+				all[t][i] = static_cast<zoneStorageType>(in[at++]);
+	}
+	m_interactsWithBridge = in[at++] != 0;
+	m_markedPassable = in[at++] != 0;
+	return true;
+}
+#endif
+
 /* Allocate zone equivalency arrays large enough to hold required entries.  If the arrays are already
 large enough, reuse.  Then calculate terrain equivalencies. */
 void ZoneBlock::blockCalculateZones(PathfindCell **map, PathfindLayer layers[], const IRegion2D &bounds)

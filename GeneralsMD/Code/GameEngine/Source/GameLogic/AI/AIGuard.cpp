@@ -333,7 +333,12 @@ void AIGuardMachine::crc( Xfer *xfer )
 void AIGuardMachine::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 2;
+#else
+  // TheSuperHackers @feature tedovichka 21/12/2026 Version 3: how it guards.
+  XferVersion currentVersion = 3;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 
@@ -355,6 +360,10 @@ void AIGuardMachine::xfer( Xfer *xfer )
 		}
 	}
 
+	if( version >= 3 )
+	{
+		xfer->xferUser( &m_guardMode, sizeof( m_guardMode ) );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -378,9 +387,25 @@ void AIGuardInnerState::crc( Xfer *xfer )
 void AIGuardInnerState::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 1;
+#else
+  // TheSuperHackers @bugfix tedovichka 21/12/2026 Version 2: the attack or the entry that it runs, and its exit conditions.
+  XferVersion currentVersion = 2;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
+
+	if( version >= 2 )
+	{
+		xfer->xferInt( &m_exitConditions.m_conditionsToConsider );
+		xfer->xferCoord3D( &m_exitConditions.m_center );
+		xfer->xferReal( &m_exitConditions.m_radiusSqr );
+		xfer->xferUnsignedInt( &m_exitConditions.m_attackGiveUpFrame );
+		xferInnerAttackState( xfer, m_attackState, getMachine(), FALSE, &m_exitConditions );
+		xferInnerEnterState( xfer, m_enterState, getMachine() );
+		m_loadedInner = xfer->getXferMode() == XFER_LOAD;
+	}
 
 }
 
@@ -389,6 +414,11 @@ void AIGuardInnerState::xfer( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 void AIGuardInnerState::loadPostProcess()
 {
+	if( m_loadedInner )
+	{
+		m_loadedInner = FALSE;
+		return;
+	}
 	onEnter();
 }
 
@@ -509,9 +539,23 @@ void AIGuardOuterState::crc( Xfer *xfer )
 void AIGuardOuterState::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 1;
+#else
+  // TheSuperHackers @bugfix tedovichka 21/12/2026 Version 2: the attack that it runs, and its exit conditions.
+  XferVersion currentVersion = 2;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
+
+	if( version >= 2 )
+	{
+		xfer->xferInt( &m_exitConditions.m_conditionsToConsider );
+		xfer->xferCoord3D( &m_exitConditions.m_center );
+		xfer->xferReal( &m_exitConditions.m_radiusSqr );
+		xfer->xferUnsignedInt( &m_exitConditions.m_attackGiveUpFrame );
+		xferInnerAttackState( xfer, m_attackState, getMachine(), FALSE, &m_exitConditions );
+	}
 
 }
 
@@ -708,11 +752,21 @@ void AIGuardIdleState::crc( Xfer *xfer )
 void AIGuardIdleState::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 1;
+#else
+  // TheSuperHackers @feature tedovichka 21/12/2026 Version 2: where its guardee was.
+  XferVersion currentVersion = 2;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 
 	xfer->xferUnsignedInt(&m_nextEnemyScanTime);
+
+	if( version >= 2 )
+	{
+		xfer->xferCoord3D( &m_guardeePos );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -919,15 +973,35 @@ void AIGuardAttackAggressorState::crc( Xfer *xfer )
 void AIGuardAttackAggressorState::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 1;
+#else
+  // TheSuperHackers @bugfix tedovichka 21/12/2026 Version 2: the attack that it runs, and its exit conditions.
+  XferVersion currentVersion = 2;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
+
+	if( version >= 2 )
+	{
+		xfer->xferInt( &m_exitConditions.m_conditionsToConsider );
+		xfer->xferCoord3D( &m_exitConditions.m_center );
+		xfer->xferReal( &m_exitConditions.m_radiusSqr );
+		xfer->xferUnsignedInt( &m_exitConditions.m_attackGiveUpFrame );
+		xferInnerAttackState( xfer, m_attackState, getMachine(), TRUE, &m_exitConditions );
+		m_loadedInner = xfer->getXferMode() == XFER_LOAD;
+	}
 
 }
 
 //-------------------------------------------------------------------------------------------------
 void AIGuardAttackAggressorState::loadPostProcess()
 {
+	if( m_loadedInner )
+	{
+		m_loadedInner = FALSE;
+		return;
+	}
 	onEnter();
 }
 

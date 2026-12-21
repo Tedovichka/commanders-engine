@@ -774,7 +774,8 @@ void DumbProjectileBehavior::xfer( Xfer *xfer )
 #if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
 #else
-	XferVersion currentVersion = 2;
+	// TheSuperHackers @feature tedovichka 21/12/2026 Version 3: its extra bonus flags and whether it detonated.
+	XferVersion currentVersion = 3;
 #endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
@@ -831,6 +832,11 @@ void DumbProjectileBehavior::xfer( Xfer *xfer )
 		xfer->xferInt( &m_currentFlightPathStep );
 	}
 
+	if( version >= 3 )
+	{
+		xfer->xferUser( &m_extraBonusFlags, sizeof( m_extraBonusFlags ) );
+		xfer->xferBool( &m_hasDetonated );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------

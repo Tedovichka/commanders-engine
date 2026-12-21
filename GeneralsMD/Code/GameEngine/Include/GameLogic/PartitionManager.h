@@ -417,6 +417,12 @@ public:
 	// into the cell or leaves it (friend_noteCoverageChange), so thousands of projectiles in a cell are not read by each.
 	const std::vector<PartitionData*>& getOthersOfFriendTeam( const Team* team, UnsignedInt update );
 	void friend_noteCoverageChange( const PartitionData* module );
+	// TheSuperHackers @feature tedovichka 21/12/2026 The shroud, threat and value of the cell for every player in bytes, for a
+	// saved game of the server (PartitionManager::friend_getCellState).
+	static size_t friend_getStateBytes() { return sizeof(ShroudLevel) * MAX_PLAYER_COUNT + 2 * sizeof(Int) * MAX_PLAYER_COUNT; }
+	const ShroudLevel& friend_getShroudLevel( Int playerIndex ) const { return m_shroudLevel[playerIndex]; }
+	void friend_getState( char *out ) const;
+	void friend_setState( const char *in );
 #else
 	CellAndObjectIntersection *getFirstCoiInCell() { return m_firstCoiInCell; }
 #endif
@@ -635,6 +641,13 @@ public:
 	ObjectShroudStatus friend_getShroudednessPrevious(Int playerIndex) {return m_shroudednessPrevious[playerIndex];}
 
 	void friend_removeAllTouchedCells() { removeAllTouchedCells(); }	///< this is only for use by PartitionManager
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	// TheSuperHackers @feature tedovichka 21/12/2026 For a saved game of the server, only for the PartitionManager: the cell
+	// that the module last had its center in, and a cell it covers, as the update of the cells had them.
+	const PartitionCell *friend_getLastCell() const { return m_lastCell; }
+	void friend_setLastCell( const PartitionCell *cell ) { m_lastCell = cell; }
+	void friend_addCoverage( PartitionCell *cell ) { addSubPixToCoverage( cell ); }
+#endif
 	void friend_updateCellsTouched()	{ updateCellsTouched(); } ///< this is only for use by PartitionManager
 	Int friend_getCoiInUseCount() { return m_coiInUseCount; } ///< this is only for use by PartitionManager
 	PartitionData* friend_getNextDirty() const { return m_nextDirty; } ///< this is only for use by PartitionManager
@@ -1472,6 +1485,36 @@ public:
 	static void setSkipFriendProjectilePairs(Bool skip) { s_skipFriendProjectilePairs = skip; }
 	static Bool isSkippingFriendProjectilePairs() { return s_skipFriendProjectilePairs; }
 	static UnsignedInt getFriendTeamUpdate() { return s_friendTeamUpdate; }
+
+	// TheSuperHackers @feature tedovichka 21/12/2026 The orders of the lists of the partition, which a loaded game of the server
+	// puts back (ServerSaves.cpp): the searches of the partition find the objects of a cell in the order of its list, and the
+	// update takes the dirty modules in the order of theirs. A load registers the objects in the order of the list of
+	// objects, which puts them otherwise. modules: the objects of the modules in the order of the list; cells: for each cell
+	// with objects, its index, the count and the objects in the order of its list; dirty: the objects of the dirty list in its
+	// order, each followed by 1 if it needs its cells updated. Modules without an object (ghost objects) count as INVALID_ID.
+	/// lastCells: the cell of friend_getLastCell of each module of modules, -1 for none.
+	void friend_getOrder(std::vector<ObjectID>& modules, std::vector<Int>& lastCells, std::vector<UnsignedInt>& cells,
+		std::vector<UnsignedInt>& dirty);
+	/// Puts the orders back, and the cells of the modules that needed their cells updated as they were: the update after the
+	/// load gave them new ones. The count of lists that could not be put back goes to mismatched.
+	Bool friend_setOrder(const std::vector<ObjectID>& modules, const std::vector<Int>& lastCells, const std::vector<UnsignedInt>& cells,
+		const std::vector<UnsignedInt>& dirty, Int& mismatched);
+	/// A sighting waiting to be undone, as the queue of the partition holds it.
+	struct SavedSighting
+	{
+		Coord3D where;
+		Real howFar;
+		PlayerMaskType forWhom;
+		UnsignedInt data;
+	};
+	/// The shroud, threat and value of every cell (PartitionCell::friend_getState) and the queue of sightings to undo: a load
+	/// lets every object look again where it is, which changes both after the save put them back.
+	void friend_getCellState(std::vector<char>& cells, std::vector<SavedSighting>& undo) const;
+	/// For the trace of the logic: for each player index a hash of the shroud of all cells, the cells it looks at, and those it
+	/// has fogged.
+	void friend_getShroudSums(std::vector<UnsignedInt>& out) const;
+	Bool friend_setCellState(const std::vector<char>& cells, const std::vector<SavedSighting>& undo);
+	Bool areCollisionsEnabled() const { return m_collisionsEnabled; }
 
 	// --------------- inherited from Snapshot interface --------------
 	virtual void crc( Xfer *xfer ) override;

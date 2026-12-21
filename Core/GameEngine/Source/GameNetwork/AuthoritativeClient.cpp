@@ -99,6 +99,7 @@
 #include "GameNetwork/NetworkDefs.h"
 
 #include "Broadcast.h"
+#include "PlaybackControl.h"
 #include "ClientConnection.h"
 #include "ContainerSync.h"
 #include "LatencySimulator.h"
@@ -417,6 +418,11 @@ public:
 	virtual uint32_t getFrameRateRejection() const { return 0; }
 	/// The version of the protocol of a server that rejected ours, or 0.
 	virtual uint32_t getProtocolRejection() const { return 0; }
+	/// TheSuperHackers @feature tedovichka 21/12/2026 Whether the server ended the connection as one that never had its session:
+	/// a game server that crashed and started again from its autosave, on the same port.
+	virtual bool isUnknownSession() const { return false; }
+	/// Whether the server ended the connection because it ended the game, as when every player agreed to save and exit.
+	virtual bool isGameEndedByServer() const { return false; }
 	/// The ids whose state in getView() changed or came, and those that went, since the last call, sorted: false
 	/// when the link does not know them, and the client compares all it shows (SnapshotPlayout::takeShownChanges).
 	virtual bool takeShownChanges(std::vector<EntityId>& changed, std::vector<EntityId>& removed)
@@ -451,6 +457,9 @@ public:
 	virtual void disconnect() = 0;
 	/// When the server last sent anything, to notice a server that crashed or hangs.
 	virtual uint64_t getLastHeardMs() const = 0;
+	/// TheSuperHackers @feature tedovichka 22/12/2026 An order of the spectator of the playback of a replay, a seek to that
+	/// logic frame or none (-1): only the link of a broadcast sends it, to the relay.
+	virtual void orderPlayback(bool paused, uint32_t speed, int64_t seekFrame) { (void)paused; (void)speed; (void)seekFrame; }
 };
 
 class UdpLink : public ServerLink
@@ -533,6 +542,18 @@ public:
 			case ClientConnection::STATE_DISCONNECTED: return LINK_DISCONNECTED;
 			default: return LINK_CONNECTING;
 		}
+	}
+
+	virtual bool isUnknownSession() const override
+	{
+		return m_connection != nullptr && m_connection->getState() == ClientConnection::STATE_DISCONNECTED
+			&& m_connection->getCloseReason() == DISCONNECT_UNKNOWN_SESSION;
+	}
+
+	virtual bool isGameEndedByServer() const override
+	{
+		return m_connection != nullptr && m_connection->getState() == ClientConnection::STATE_DISCONNECTED
+			&& m_connection->getCloseReason() == DISCONNECT_GAME_OVER;
 	}
 
 	virtual uint32_t getProtocolRejection() const override
@@ -646,24 +667,7 @@ private:
 /// still count; their sounds and effects are long over.
 Bool isStateEvent(const std::vector<uint8_t>& event)
 {
-	switch (GetEventKind(event))
-	{
-		case ENGINE_EVENT_PLAYER_TABLE:
-		case ENGINE_EVENT_GAME_RESULT:
-		case ENGINE_EVENT_PAUSE:
-		case ENGINE_EVENT_SUPERWEAPON:
-		case ENGINE_EVENT_AUDIO_STOP:
-		case ENGINE_EVENT_BEACON_TEXT:
-		case ENGINE_EVENT_SCRIPT_UI:
-		case ENGINE_EVENT_PLAYER_UPGRADES:
-		case ENGINE_EVENT_SCRIPT_COMMANDS:
-		case ENGINE_EVENT_SELECTION:
-		case ENGINE_EVENT_PLAYER_STATS:
-		case ENGINE_EVENT_RADIUS_DECAL:
-			return TRUE;
-		default:
-			return FALSE;
-	}
+	return IsStateEvent(event);
 }
 
 // A spectator of the lobby watches the broadcast of the game, which the relay of the lobby holds
@@ -724,8 +728,10 @@ public:
 	explicit BroadcastLink(const ClientSettings& settings)
 #if RTS_WEB
 		: m_downlink(settings.watchPath, settings.joinToken)
+		, m_control(settings.watchPath, settings.joinToken)
 #else
 		: m_downlink(settings.watchRelay, settings.watchPath, settings.joinToken)
+		, m_control(settings.watchRelay, settings.watchPath, settings.joinToken)
 #endif
 		, m_openedMs(0)
 		, m_shownWait(0)
@@ -759,6 +765,19 @@ public:
 		m_downlink.update(steadyMilliseconds());
 		BroadcastReceiver& receiver = m_downlink.getReceiver();
 		receiver.play(steadyMilliseconds());
+		// The orders of the spectator of a playback, one request at a time.
+		m_control.update(steadyMilliseconds());
+		if (!m_control.isBusy() && m_orders.isWaiting())
+		{
+			m_control.send(m_orders.take(), steadyMilliseconds());
+			m_control.update(steadyMilliseconds());
+		}
+		if (m_control.getLastStatus() != m_lastControlStatus)
+		{
+			m_lastControlStatus = m_control.getLastStatus();
+			if (m_lastControlStatus != 0 && m_lastControlStatus != 200 && m_lastControlStatus != 204)
+				AuthorityLog("the relay did not take the order for the playback: %d", m_lastControlStatus);
+		}
 
 		if (m_downlink.getConnections() != m_lastConnections)
 		{
@@ -856,6 +875,14 @@ public:
 		m_disconnected = true;
 	}
 
+	virtual void orderPlayback(bool paused, uint32_t speed, int64_t seekFrame) override
+	{
+		if (seekFrame >= 0)
+			m_orders.seek(static_cast<uint32_t>(seekFrame), paused, speed);
+		else
+			m_orders.play(paused, speed);
+	}
+
 	/// The checksum of the data of a broadcast refused for them, as the server's of a player who has other data.
 	virtual uint32_t getDataRejection() const override
 	{
@@ -874,9 +901,13 @@ protected:
 private:
 #if RTS_WEB
 	WebBroadcastDownlink m_downlink;
+	WebBroadcastControl m_control;
 #else
 	BroadcastDownlink m_downlink;
+	BroadcastControl m_control;
 #endif
+	PlaybackOrders m_orders;
+	int m_lastControlStatus = 0;
 	uint64_t m_openedMs;
 	uint32_t m_shownWait;
 	bool m_disconnected;
@@ -1164,6 +1195,16 @@ public:
 			logParticleSystems();
 		}
 
+		// TheSuperHackers @feature tedovichka 21/12/2026 A game server that crashed starts again from its autosave on the same
+		// port, with the same tickets, and knows no session of before: the client joins it again with its ticket, a few times.
+		if (m_link->isUnknownSession() && m_restartRejoins < MAX_RESTART_REJOINS)
+		{
+			++m_restartRejoins;
+			AuthorityLog("the server does not know this session, as one that started again: joining it again (%u)", m_restartRejoins);
+			const ClientSettings settings = m_settings;
+			if (reconnect(settings))
+				return;
+		}
 		if (m_link->getState() == ServerLink::LINK_REJECTED || m_link->getState() == ServerLink::LINK_DISCONNECTED)
 		{
 			if (!m_settings.benchmark.empty())
@@ -1959,6 +2000,21 @@ public:
 		return FALSE;
 	}
 
+	/// TheSuperHackers @feature tedovichka 22/12/2026 The broadcast is the playback of a replay: how it plays.
+	Bool getPlayback(ReplicatedPlayback& out) const
+	{
+		if (!m_hasPlayback)
+			return FALSE;
+		out = m_playback;
+		return TRUE;
+	}
+
+	void orderPlayback(Bool paused, UnsignedInt speed, Int seekFrame)
+	{
+		if (m_link != nullptr && m_hasPlayback)
+			m_link->orderPlayback(paused != FALSE, speed, seekFrame);
+	}
+
 	Bool getSuperweaponTimer(ObjectID id, UnsignedInt& readyFrame, Bool& ready) const
 	{
 		const std::map<ObjectID, KnownSuperweapon>::const_iterator it = m_superweapons.find(id);
@@ -2229,6 +2285,19 @@ private:
 					Int boundary;
 					if (ReadMapBoundaryEvent(events[i], boundary))
 						setMapBoundary(boundary);
+					break;
+				}
+				case ENGINE_EVENT_PLAYBACK:
+				{
+					ReplicatedPlayback playback;
+					if (ReadPlaybackEvent(events[i], playback))
+					{
+						if (!m_hasPlayback)
+							AuthorityLog("the broadcast is the playback of a replay of %u logic frames%s", static_cast<unsigned>(playback.length),
+								playback.canGoBack ? ", which goes back too" : "");
+						m_playback = playback;
+						m_hasPlayback = true;
+					}
 					break;
 				}
 				case ENGINE_EVENT_FLOATING_TEXT:
@@ -2676,7 +2745,9 @@ private:
 
 		if (gameOver && !m_resultShown)
 		{
-			beginEndOfGame(localVictorious ? ScriptAction::VICTORY : ScriptAction::DEFEAT);
+			// TheSuperHackers @feature tedovichka 22/12/2026 The spectator of a playback that goes back stays in the game at its end.
+			if (!m_hasPlayback || !m_playback.canGoBack)
+				beginEndOfGame(localVictorious ? ScriptAction::VICTORY : ScriptAction::DEFEAT);
 			m_resultShown = true;
 			AuthorityLog("the game is over, %s", localVictorious ? "victory" : "defeat");
 		}
@@ -2793,6 +2864,20 @@ private:
 			AuthorityLog("player %d asks for a pause", pause.requestedBy);
 		}
 		m_pauseRequestedBy = pause.requestedBy;
+		// TheSuperHackers @feature tedovichka 21/12/2026 A player asks to save and exit: everybody hears of it, and agrees in the
+		// menu of the match.
+		if (pause.saveExitBy >= 0 && pause.saveExitBy != m_saveExitBy)
+		{
+			Player* asking = findLocalPlayer(pause.saveExitBy);
+			RGBColor yellow;
+			yellow.red = 0.95f;
+			yellow.green = 0.79f;
+			yellow.blue = 0.30f;
+			TheInGameUI->messageColor(&yellow, UnicodeString(commandersText(CT_SAVE_EXIT_ASKED)),
+				asking != nullptr ? asking->getPlayerDisplayName().str() : commandersText(CT_SOMEONE));
+			AuthorityLog("player %d asks to save and exit", pause.saveExitBy);
+		}
+		m_saveExitBy = pause.saveExitBy;
 		if (!pause.isPaused())
 		{
 			if (m_paused)
@@ -2912,6 +2997,15 @@ private:
 				pause.requestNeeded, (pause.requestVoters & myBit) != 0 ? 1 : 0, asking != nullptr ? Utf8(asking->getPlayerDisplayName()).str() : "?");
 			text.concat(line);
 		}
+		// The save and exit asked for: as the pause asked for. Pages before it skip the line.
+		if (pause.saveExitBy >= 0)
+		{
+			Player* asking = findLocalPlayer(pause.saveExitBy);
+			AsciiString line;
+			line.format("saveexit=%d\t%u\t%u\t%u\t%d\t%s\n", pause.saveExitBy, pause.saveExitSecondsLeft, countBits(pause.saveExitVoters),
+				pause.saveExitNeeded, (pause.saveExitVoters & myBit) != 0 ? 1 : 0, asking != nullptr ? Utf8(asking->getPlayerDisplayName()).str() : "?");
+			text.concat(line);
+		}
 		if (pause.pauseSecondsLeft > 0)
 		{
 			Player* asking = findLocalPlayer(pause.pausedBy);
@@ -2940,8 +3034,9 @@ public:
 	// A vote of the player about a waiting player or about a pause, which the server takes before the game logic.
 	void vote(EngineVote kind, Int serverPlayerIndex)
 	{
-		static const char* const kinds[] = { "kick", "wait for", "pause, asked by", "go on, paused by" };
-		AuthorityLog("the player votes to %s player %d", kinds[kind], serverPlayerIndex);
+		static const char* const kinds[] = { "kick", "wait for", "pause, asked by", "go on, paused by", "save the game, by", "save and exit, by" };
+		AuthorityLog("the player votes to %s player %d", kind >= 0 && kind < static_cast<Int>(sizeof(kinds) / sizeof(kinds[0])) ? kinds[kind] : "?",
+			serverPlayerIndex);
 		m_link->queueCommand(MakeVoteCommand(kind, serverPlayerIndex));
 	}
 
@@ -4188,8 +4283,11 @@ private:
 		s_protocolRejectedBy = m_link != nullptr ? m_link->getProtocolRejection() : 0;
 		// Not the end of the game, nor a refusal of the server: the connection went, as when the network of the
 		// player froze and the server dropped the session. The lobby can join the match again.
+		// TheSuperHackers @bugfix tedovichka 21/12/2026 Nor a server that ended the game itself, as one that every player agreed
+		// to save and exit: the lobby has its ending.
 		s_connectionLost = m_link != nullptr && m_link->getState() == ServerLink::LINK_DISCONNECTED && !m_resultShown
-			&& m_endOfGame.start == 0 && s_dataRejectedBy == 0 && s_frameRateRejectedBy == 0 && s_protocolRejectedBy == 0 && s_ownLeave == 0;
+			&& m_endOfGame.start == 0 && s_dataRejectedBy == 0 && s_frameRateRejectedBy == 0 && s_protocolRejectedBy == 0 && s_ownLeave == 0
+			&& !m_link->isGameEndedByServer();
 		if (s_connectionLost)
 			AuthorityLog("the connection to the server was lost before the game was over");
 		// After the result the victory or defeat window ends the game by its timer.
@@ -4287,10 +4385,14 @@ private:
 	bool m_retaliationSent = false;    ///< The setting of retaliation went to the server
 	Bool m_retaliation = TRUE;         ///< As it went
 	UnsignedInt m_gameStartViewFrame;  ///< The view frame of the first frame of the game, or 0
+	UnsignedInt m_restartRejoins = 0;  ///< Joins again of a server that started again (isUnknownSession)
+	static const UnsignedInt MAX_RESTART_REJOINS = 3;
 	std::map<UnsignedInt, AudioHandle> m_loopingSounds;  ///< Server handle to local handle of looping sounds
 	std::map<ObjectID, KnownSuperweapon> m_superweapons;
 	UnsignedInt64 m_defeatedPlayers;
 	bool m_resultShown;
+	ReplicatedPlayback m_playback;
+	bool m_hasPlayback = false;
 	struct EndOfGame
 	{
 		UnsignedInt start = 0;  ///< The client frame at which it began, or 0
@@ -4308,6 +4410,7 @@ private:
 	bool m_paused;
 	UnsignedInt m_pauseShownAt;
 	Int m_pauseRequestedBy = -1;
+	Int m_saveExitBy = -1;
 	bool m_serverSilenceShown;
 	bool m_awaitingWholeView = false;  ///< Connected again: the world waits for the whole view of the new connection
 	uint64_t m_awaitingSinceMs = 0;
@@ -4594,7 +4697,7 @@ Bool AuthoritativeClient::reconnect(const char* configPath)
 
 void AuthoritativeClient::vote(Int kind, Int serverPlayerIndex)
 {
-	if (s_world != nullptr && kind >= VOTE_KICK && kind <= VOTE_RESUME)
+	if (s_world != nullptr && kind >= VOTE_KICK && kind <= VOTE_SAVE_EXIT)
 		s_world->vote(static_cast<EngineVote>(kind), serverPlayerIndex);
 }
 
@@ -4687,6 +4790,17 @@ void AuthoritativeClient::setCameraHeight(Int percent)
 Bool AuthoritativeClient::getPlayerStats(const Player* player, ReplicatedPlayerStats& out)
 {
 	return s_world != nullptr && s_world->getPlayerStats(player, out);
+}
+
+Bool AuthoritativeClient::getPlayback(ReplicatedPlayback& out)
+{
+	return s_world != nullptr && s_world->getPlayback(out);
+}
+
+void AuthoritativeClient::orderPlayback(Bool paused, UnsignedInt speed, Int seekFrame)
+{
+	if (s_world != nullptr)
+		s_world->orderPlayback(paused, speed, seekFrame);
 }
 
 Bool AuthoritativeClient::getSuperweaponTimer(ObjectID id, UnsignedInt& readyFrame, Bool& ready)

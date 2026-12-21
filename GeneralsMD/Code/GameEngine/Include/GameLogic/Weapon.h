@@ -884,6 +884,12 @@ public:
 
 	static void parseWeaponTemplateDefinition(INI* ini);
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	// TheSuperHackers @feature tedovichka 21/12/2026 The damage of weapons that comes later, which a save game does not keep:
+	// a saved game of the server keeps it (ServerSaves.cpp), so that the loaded game deals it when the game would have.
+	void friend_xferDelayedDamage(Xfer *xfer);
+#endif
+
 protected:
 
 	WeaponTemplate *findWeaponTemplatePrivate( NameKeyType key ) const;

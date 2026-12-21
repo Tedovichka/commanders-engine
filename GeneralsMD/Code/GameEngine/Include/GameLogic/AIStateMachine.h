@@ -611,12 +611,16 @@ public:
 		m_moveAsGroup(asGroup), AIInternalMoveToState( machine, "AIFollowWaypointPathState" )
 	{
 		m_angle = 0.0f;
+		m_currentWaypoint = nullptr;
+		m_priorWaypoint = nullptr;
 	}
 	AIFollowWaypointPathState( StateMachine *machine, Bool asGroup, Bool isFollow) :
 		m_isFollowWaypointPathState(isFollow), m_moveAsGroup(asGroup), AIInternalMoveToState( machine,
 																"AIFollowWaypointPathState" )
 	{
 		m_angle = 0.0f;
+		m_currentWaypoint = nullptr;
+		m_priorWaypoint = nullptr;
 	}
 	virtual StateReturnType onEnter() override;
 	virtual void onExit( StateExitType status ) override;
@@ -1019,6 +1023,7 @@ private:
 	const Bool							m_follow;
 	const Bool							m_isAttackingObject;								// if false, attacking position
 	const Bool							m_isForceAttacking;
+	Bool										m_loadedOnEnterValues;			///< the load put back the team and the weapon of onEnter, which loadPostProcess keeps
 };
 
 //-----------------------------------------------------------------------------------------------------------
@@ -1027,7 +1032,7 @@ class AIAttackSquadState : public State
 	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(AIAttackSquadState, "AIAttackSquadState")
 public:
 	AIAttackSquadState( StateMachine *machine, AttackExitConditionsInterface *attackParameters = nullptr) :
-			State( machine , "AIAttackSquadState") {	}
+			State( machine , "AIAttackSquadState"), m_attackSquadMachine( nullptr ) {	}
 	//~AIAttackSquadState();
 
 	virtual Bool isAttack() const override { return m_attackSquadMachine ? m_attackSquadMachine->isInAttackState() : FALSE; }
@@ -1112,6 +1117,12 @@ public:
 	virtual StateReturnType update() override;
 	virtual void onExit( StateExitType status ) override;
 };
+
+// TheSuperHackers @bugfix tedovichka 21/12/2026 A state of the guard machines runs an attack or an entry inside itself, which
+// its save did not keep: a load began the attack again, or lost it. These keep it in the state's own xfer. On load they make
+// it as the state's onEnter does, without entering it.
+void xferInnerAttackState( Xfer *xfer, AIAttackState *&attack, StateMachine *machine, Bool follow, AttackExitConditionsInterface *conditions );
+void xferInnerEnterState( Xfer *xfer, AIEnterState *&enter, StateMachine *machine );
 EMPTY_DTOR(AIEnterState)
 
 //-----------------------------------------------------------------------------------------------------------

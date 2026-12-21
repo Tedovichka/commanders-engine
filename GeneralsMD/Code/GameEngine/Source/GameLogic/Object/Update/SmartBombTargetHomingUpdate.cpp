@@ -130,14 +130,23 @@ void SmartBombTargetHomingUpdate::xfer( Xfer *xfer )
 {
 
 	// version
+#if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
+#else
+	// TheSuperHackers @feature tedovichka 21/12/2026 Version 2: its target.
+	XferVersion currentVersion = 2;
+#endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
 	// extend base class
 	UpdateModule::xfer( xfer );
 
-
+	if( version >= 2 )
+	{
+		xfer->xferBool( &m_targetReceived );
+		xfer->xferCoord3D( &m_target );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------

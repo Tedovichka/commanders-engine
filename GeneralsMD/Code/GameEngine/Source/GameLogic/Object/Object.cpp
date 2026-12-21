@@ -29,6 +29,7 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/LogicTrace.h"
 #define DEFINE_WEAPONCONDITIONMAP
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 #include <algorithm>
@@ -5296,6 +5297,7 @@ void Object::removeThreat()
 //-------------------------------------------------------------------------------------------------
 void Object::look()
 {
+	LOGIC_TRACE(("look %u", static_cast<unsigned>(getID())));
 	if( ! m_partitionLastLook->isInvalid() )
 	{
 		DEBUG_CRASH( ("An Object is looking, but hasn't unlooked the last one.") );
@@ -5394,6 +5396,7 @@ void Object::look()
 //-------------------------------------------------------------------------------------------------
 void Object::unlook()
 {
+	LOGIC_TRACE(("unlook %u", static_cast<unsigned>(getID())));
 	if( m_partitionLastLook->isInvalid() )
 	{
 		// Your very first action will be an unlook, so of course you haven't looked yet.  This is not an error
@@ -5432,6 +5435,7 @@ void Object::unlook()
 //-------------------------------------------------------------------------------------------------
 void Object::shroud()
 {
+	LOGIC_TRACE(("shroud %u", static_cast<unsigned>(getID())));
 	if( ! m_partitionLastShroud->isInvalid() )
 	{
 		DEBUG_CRASH( ("An Object is shrouding, but hasn't unshrouded the last one.") );
@@ -5470,6 +5474,7 @@ void Object::shroud()
 //-------------------------------------------------------------------------------------------------
 void Object::unshroud()
 {
+	LOGIC_TRACE(("unshroud %u", static_cast<unsigned>(getID())));
 	if( m_partitionLastShroud->isInvalid() )
 	{
 		// Your very first action will be an unlook, so of course you haven't looked yet.  This is not an error
@@ -5585,6 +5590,73 @@ void Object::visitAIObjectsAround( const Coord3D *pos, void (*visit)( Object *ob
 			visitSightCell(y * SIGHT_CELLS + x, visit, userData);
 	}
 	visitSightCell(SIGHT_FAR, visit, userData);
+}
+
+SightingInfo *Object::friend_getPartitionSighting( Int which )
+{
+	switch( which )
+	{
+		case 0: return m_partitionLastLook;
+		case 1: return m_partitionRevealAllLastLook;
+		case 2: return m_partitionLastShroud;
+		case 3: return m_partitionLastThreat;
+		case 4: return m_partitionLastValue;
+		default: return nullptr;
+	}
+}
+
+void Object::friend_getSightGrid( std::vector<UnsignedInt> &cells, std::vector<Int> &places )
+{
+	cells.clear();
+	for (Int cell = 0; cell <= SIGHT_FAR; ++cell)
+	{
+		const std::vector<ObjectID> &list = s_sightCells[cell];
+		if (list.empty())
+			continue;
+		cells.push_back((UnsignedInt)cell);
+		cells.push_back((UnsignedInt)list.size());
+		for (size_t i = 0; i < list.size(); ++i)
+			cells.push_back((UnsignedInt)list[i]);
+	}
+	places.clear();
+	for (Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject())
+	{
+		if (obj->m_sightCell < 0)
+			continue;
+		places.push_back((Int)obj->m_id);
+		places.push_back(obj->m_sightCell);
+		places.push_back(obj->m_sightIndex);
+	}
+}
+
+void Object::friend_setSightGrid( const std::vector<UnsignedInt> &cells, const std::vector<Int> &places )
+{
+	for (Int cell = 0; cell <= SIGHT_FAR; ++cell)
+		s_sightCells[cell].clear();
+	for (size_t at = 0; at + 1 < cells.size();)
+	{
+		const UnsignedInt cell = cells[at];
+		const UnsignedInt count = cells[at + 1];
+		at += 2;
+		for (UnsignedInt i = 0; i < count && at < cells.size(); ++i, ++at)
+		{
+			if (cell <= (UnsignedInt)SIGHT_FAR)
+				s_sightCells[cell].push_back((ObjectID)cells[at]);
+		}
+	}
+	for (Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject())
+	{
+		obj->m_sightCell = -1;
+		obj->m_sightIndex = -1;
+	}
+	for (size_t at = 0; at + 2 < places.size(); at += 3)
+	{
+		Object *obj = TheGameLogic->findObjectByID((ObjectID)places[at]);
+		if (obj == nullptr)
+			continue;
+		obj->m_sightCell = places[at + 1];
+		obj->m_sightIndex = places[at + 2];
+	}
 }
 
 void Object::takeSightGridRepairs( UnsignedInt &staleEntries, UnsignedInt &misplaced )

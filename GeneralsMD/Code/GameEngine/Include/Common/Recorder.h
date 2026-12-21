@@ -150,6 +150,11 @@ public:
 	// plays as the same game: the test of the client trace compares the two, see ClientTrace.h.
 	Bool startLiveRecording(const AsciiString& path);
 	void stopLiveRecording();
+
+	// TheSuperHackers @feature tedovichka 22/12/2026 A fork of the game server that plays a replay shares the place in the
+	// file with the process it came from (ServerReplay.h): where the playback reads on, and its file opened again there.
+	Int getPlaybackFilePosition();
+	Bool reopenPlaybackFile(Int position);
 #if defined(RTS_DEBUG)
 	Bool analyzeReplay( AsciiString filename );
 #endif

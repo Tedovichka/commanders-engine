@@ -67,6 +67,8 @@ enum EngineVote
 	VOTE_WAIT = 1,     ///< Wait another minute for the waiting player
 	VOTE_PAUSE = 2,    ///< Ask for a pause of a minute, or agree to the pause another player asked for
 	VOTE_RESUME = 3,   ///< Go on before the minute of the pause is over; it takes every player
+	VOTE_SAVE = 4,     ///< TheSuperHackers @feature tedovichka 21/12/2026 Save the game now (ServerSaves.h); any player who plays
+	VOTE_SAVE_EXIT = 5,///< Ask to save the game and end the match as saved, or agree to it; it takes every player who plays
 };
 
 /// The pause that a player asks for: how long it lasts, how long the others have to agree, and the share of them it takes.
@@ -225,7 +227,8 @@ enum EngineEventKind
 	ENGINE_EVENT_BEAM = 25,           ///< A laser beam that the logic made as a drawable with no object, like the Particle Uplink Cannon's
 	ENGINE_EVENT_RADIUS_DECAL = 26,  ///< A decal that the logic drew on the ground, like the mark at the target of a general's power
 	ENGINE_EVENT_WORLD_ANIMATION = 27, ///< A 2D animation over a place, like the dollar that rises where a crate of money was picked up
-	ENGINE_EVENT_MAP_BOUNDARY = 28    ///< The border of the map that the scripts switched to (MAP_SWITCH_BORDER), which the camera keeps to
+	ENGINE_EVENT_MAP_BOUNDARY = 28,   ///< The border of the map that the scripts switched to (MAP_SWITCH_BORDER), which the camera keeps to
+	ENGINE_EVENT_PLAYBACK = 29        ///< The broadcast is the playback of a replay: its length, and how it plays (ReplicatedPlayback)
 };
 
 /// What a script of the map shows on the screen. The scripts run on the server only.
@@ -315,6 +318,9 @@ void SetGameStartServerFrame(uint32_t frame);
 
 /// Returns the kind of an event, or 0 when it is empty.
 Int GetEventKind(const std::vector<uint8_t>& event);
+/// Events that make up the state of the game, not a moment of it like a sound or an explosion: those of frames that a
+/// spectator played at once to catch up still count, and a broadcast that runs the logic ahead keeps them.
+Bool IsStateEvent(const std::vector<uint8_t>& event);
 
 bool ReadAudioEvent(const std::vector<uint8_t>& event, ReplicatedAudioEvent& out);
 bool ReadPlayerStateEvent(const std::vector<uint8_t>& event, UnsignedInt& money, Bool& hasRadar);
@@ -557,17 +563,47 @@ struct ReplicatedPause
 	UnsignedInt64 resumeVoters = 0;      ///< The players who want to go on before its end
 	UnsignedInt resumeNeeded = 0;        ///< Every player
 
+	// TheSuperHackers @feature tedovichka 21/12/2026 To save the game and end the match as saved, which a player asked for:
+	// it takes every player who plays. The event has it only while it is asked for, so that its form is as before otherwise.
+	Int saveExitBy = -1;                 ///< The player who asked, -1: nobody asks
+	UnsignedInt saveExitSecondsLeft = 0; ///< The time left to agree
+	UnsignedInt64 saveExitVoters = 0;    ///< The players who agreed, he who asked too
+	UnsignedInt saveExitNeeded = 0;      ///< Every player who plays
+
 	/// The world stands still: for players who lost the connection, or for a pause that the players agreed to.
 	Bool isPaused() const { return !waiting.empty() || pauseSecondsLeft > 0; }
 
-	/// Anything for the players to see: a pause, or a pause asked for.
-	Bool isShown() const { return isPaused() || requestedBy >= 0; }
+	/// Anything for the players to see: a pause, a pause asked for, or a save and exit asked for.
+	Bool isShown() const { return isPaused() || requestedBy >= 0 || saveExitBy >= 0; }
 	bool operator==(const ReplicatedPause& other) const;
 	bool operator!=(const ReplicatedPause& other) const { return !(*this == other); }
 };
 
 void WritePauseEvent(const ReplicatedPause& pause, std::vector<uint8_t>& out);
 bool ReadPauseEvent(const std::vector<uint8_t>& event, ReplicatedPause& pause);
+
+/// TheSuperHackers @feature tedovichka 22/12/2026 The game server plays a replay for its spectator (ServerReplay.h), who
+/// pauses it, plays it faster, and goes to another moment of it: its length and how it plays now.
+struct ReplicatedPlayback
+{
+	uint32_t length = 0;      ///< The logic frames of the replay
+	uint32_t speed = 1;       ///< The logic frames of each frame of the broadcast
+	bool paused = false;
+	bool ended = false;       ///< It stands at its end, where the spectator may go back from
+	bool seeking = false;     ///< The server runs the logic to seekFrame, and the broadcast stands meanwhile
+	bool canGoBack = false;   ///< It goes to a moment before the one it plays, not only after it
+	uint32_t seekFrame = 0;
+
+	bool operator==(const ReplicatedPlayback& other) const
+	{
+		return length == other.length && speed == other.speed && paused == other.paused && ended == other.ended
+			&& seeking == other.seeking && canGoBack == other.canGoBack && seekFrame == other.seekFrame;
+	}
+	bool operator!=(const ReplicatedPlayback& other) const { return !(*this == other); }
+};
+
+void WritePlaybackEvent(const ReplicatedPlayback& playback, std::vector<uint8_t>& out);
+bool ReadPlaybackEvent(const std::vector<uint8_t>& event, ReplicatedPlayback& playback);
 
 /// A structure with a superweapon, whose timer everybody sees in the game, also in the fog.
 struct ReplicatedSuperweapon

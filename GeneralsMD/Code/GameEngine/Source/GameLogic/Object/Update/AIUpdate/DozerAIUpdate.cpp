@@ -2579,7 +2579,8 @@ void DozerAIUpdate::xfer( Xfer *xfer )
 #if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
 #else
-	XferVersion currentVersion = 2;
+	// TheSuperHackers @feature tedovichka 21/12/2026 Version 3: whether its building is a rebuild.
+	XferVersion currentVersion = 3;
 #endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
@@ -2621,6 +2622,8 @@ void DozerAIUpdate::xfer( Xfer *xfer )
 	}
 	xfer->xferUser(&m_buildSubTask, sizeof(m_buildSubTask));
 
+	if (version >= 3)
+		xfer->xferBool(&m_isRebuild);
 }
 
 // ------------------------------------------------------------------------------------------------
