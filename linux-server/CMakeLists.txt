@@ -51,6 +51,11 @@ if(SERVER_FRAME_POINTERS)
 	list(APPEND SERVER_FLAGS -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer)
 endif()
 add_compile_options(${SERVER_FLAGS})
+# TheSuperHackers @tweak tedovichka 21/12/2026 __FILE__ names a source file by its path in the tree, as in the build of the
+# game (cmake/compilers.cmake). This project of its own names its sources by their absolute paths: the game server of the kits
+# kept the folders of the build machine in its strings, where the random values of the game name their file.
+get_filename_component(ROOT_ABSOLUTE "${ROOT}" ABSOLUTE)
+add_compile_options("-fmacro-prefix-map=${ROOT_ABSOLUTE}/=")
 add_link_options(${ARCH_FLAGS} -fuse-ld=lld ${ARCH_PIE_LINK} -Wl,-z,relro,-z,now)
 
 add_compile_definitions(

@@ -34,6 +34,11 @@ else()
 	list(APPEND WEB_FLAGS -O2 -g1)
 endif()
 add_compile_options(${WEB_FLAGS})
+# TheSuperHackers @tweak tedovichka 21/12/2026 __FILE__ names a source file by its path in the tree, as in the build of the
+# game (cmake/compilers.cmake). This project of its own names its sources by their absolute paths: the engine that the site gives out
+# kept the folders of the build machine in its strings, where the random values of the game name their file.
+get_filename_component(ROOT_ABSOLUTE "${ROOT}" ABSOLUTE)
+add_compile_options("-fmacro-prefix-map=${ROOT_ABSOLUTE}/=")
 # TheSuperHackers @performance tedovichka 10/11/2026 WEB_THREADS: the engine with threads (the pthreads of Emscripten,
 # its memory a SharedArrayBuffer), commanders-mt.js and .wasm beside commanders.js, a build of its own (build/web-mt):
 # every object of it has the atomics. A page isolated from other origins (COOP and COEP, the lobby's) loads it, and
