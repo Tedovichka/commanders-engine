@@ -499,4 +499,32 @@ static const WideChar* const COMMANDERS_TEXTS[CT_COUNT][11] =
 		L"%ls \u8981\u6C42\u5132\u5B58\u4E26\u96E2\u958B\u3002\u6309 Esc \u540C\u610F\u3002", // chinese
 		L"\uC800\uC7A5 \uD6C4 \uB098\uAC00\uAE30 \uC694\uCCAD: %ls. Esc\uB97C \uB20C\uB7EC \uB3D9\uC758\uD558\uC138\uC694.", // korean
 	},
+	// CT_PLAYBACK_VICTORY: Victory
+	{
+		L"Victory", // english
+		L"Sieg", // german
+		L"Victoire", // french
+		L"Victoria", // spanish
+		L"Vittoria", // italian
+		L"Zwyci\u0119stwo", // polish
+		L"\u041F\u043E\u0431\u0435\u0434\u0430", // russian
+		L"Vit\u00F3ria", // brazilian
+		L"\uFEAE\uFEBC\uFEE7", // arabic
+		L"\u52DD\u5229", // chinese
+		L"\uC2B9\uB9AC", // korean
+	},
+	// CT_PLAYBACK_DEFEAT: Defeat
+	{
+		L"Defeat", // english
+		L"Niederlage", // german
+		L"D\u00E9faite", // french
+		L"Derrota", // spanish
+		L"Sconfitta", // italian
+		L"Pora\u017Cka", // polish
+		L"\u041F\u043E\u0440\u0430\u0436\u0435\u043D\u0438\u0435", // russian
+		L"Derrota", // brazilian
+		L"\uFE94\uFEE4\uFEF3\uFEB0\uFEEB", // arabic
+		L"\u5931\u6557", // chinese
+		L"\uD328\uBC30", // korean
+	},
 };

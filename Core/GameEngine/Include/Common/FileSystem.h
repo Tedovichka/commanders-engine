@@ -199,6 +199,39 @@ public:
 	static Bool isHiddenLoose(const Char* filename);
 	/// Whether one of the hidden paths is an archive (*.big): the mod replaces the game's archives.
 	static Bool hidesArchives();
+	/// TheSuperHackers @feature tedovichka 22/12/2026 The loose files under a path of the game folder read from under
+	/// another (the Loose of a mod's mod.ini): a mod of the data of Generals takes the AI scripts of Generals, which lie
+	/// loose in its folder. target may start with "<Generals>", the folder of Generals (setGeneralsFolder).
+	static void aliasLoose(const Char* path, const Char* target);
+	/// The path read instead of a loose file, if one of the aliases has it.
+	static Bool findLooseAlias(const Char* filename, AsciiString& target);
+	/// The folder whose archives of Generals the engine loads (BIGFileSystem): ZH_Generals on Steam, or the registry's.
+	/// The first one given stays.
+	static void setGeneralsFolderOnce(const AsciiString& folder);
+	/// A path with "<Generals>" at its start as the folder of Generals; other paths as they are.
+	static AsciiString withGeneralsFolder(const AsciiString& path);
+	/// Whether a path matches a pattern where '*' is any text, both compared as keys (makePathKey).
+	static Bool matchesPathPattern(const Char* pattern, const Char* path);
+
+	/// TheSuperHackers @feature tedovichka 23/12/2026 Files inside archives of the game that a mod hides (mod.ini:
+	/// HideInArchive = <archive> <path>, '*' for any text): an archive whose file name matches gives none of its files
+	/// under the path. Generals' mod hides the art of Zero Hour's language archives, which W3DFileSystem looks in first
+	/// (Data/<language>/Art/Textures) and whose UI atlases have Zero Hour's layout under the names of Generals'.
+	static void hideInArchives(const Char* archivePattern, const Char* pathPattern);
+	static Bool hidesInArchives();
+	static Bool isHiddenInArchive(const AsciiString& archiveName, const AsciiString& path);
+	/// TheSuperHackers @feature tedovichka 23/12/2026 Archives of the game folders that a mod puts over the others (mod.ini:
+	/// Over = <path>, '*' for any text, <Generals> for the folder of Generals): each then wins every file it has, in the
+	/// order of the lines, and the mod's own archives over them all (BIGFileSystem::loadMods). Generals' mod puts Generals'
+	/// art and sounds over Zero Hour's of the same names.
+	/// With a path pattern, only the archive's files under it (Over = <archive> <path>).
+	struct ArchiveOver
+	{
+		AsciiString archive;
+		AsciiString path;	///< empty for all the files of the archive
+	};
+	static void putArchiveOver(const Char* pattern, const Char* pathPattern);
+	static const std::vector<ArchiveOver>& getArchivesOver();
 	/// TheSuperHackers @feature tedovichka 04/11/2026 Whether a loose file of the game folder is not one the game reads:
 	/// any but its cursors, water, movies, the scripts and language filter it ships, the maps of Maps and the user data, as the INI, texts or
 	/// windows a mod left there. What the game writes is not restricted.

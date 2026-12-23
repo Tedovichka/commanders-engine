@@ -360,6 +360,23 @@ Bool BIGFileSystem::loadArchiveFilesFromDirectory(AsciiString dir, AsciiString f
 	TheLocalFileSystem->getFileListInDirectory(dir, "", fileMask, filenameList, TRUE);
 	const std::string generals = s_gameFolders ? generalsFolderIn(filenameList) : std::string();
 
+	// TheSuperHackers @feature tedovichka 22/12/2026 The folder of Generals as the search gave it, for the loose files a mod
+	// reads from there (FileSystem::aliasLoose): the first one found.
+	if (!generals.empty())
+	{
+		for (const AsciiString& path : filenameList)
+		{
+			const std::string key = pathKey(path.str());
+			if (folderOf(key) == generals && key.substr(key.find_last_of('\\') + 1) == "ini.big")
+			{
+				AsciiString folder = path;
+				folder.truncateBy(strlen("INI.big"));
+				FileSystem::setGeneralsFolderOnce(folder);
+				break;
+			}
+		}
+	}
+
 	Bool actuallyAdded = FALSE;
 	FilenameListIter it = filenameList.begin();
 	while (it != filenameList.end()) {
@@ -434,6 +451,26 @@ void BIGFileSystem::loadMods()
 		{
 			DEBUG_LOG(("BIGFileSystem::loadMods - could not openArchiveFile(%s)", TheGlobalData->m_modBIG.str()));
 		}
+	}
+
+	// TheSuperHackers @feature tedovichka 23/12/2026 The archives of the game folders that the mod puts over the others, in
+	// the order of its lines (FileSystem::putArchiveOver), before its own archives, which win still. Each archive of the map
+	// whose path matches, in the order of the map.
+	for (const FileSystem::ArchiveOver& over : FileSystem::getArchivesOver())
+	{
+		const AsciiString pattern = FileSystem::withGeneralsFolder(over.archive);
+		Bool found = FALSE;
+		for (ArchiveFileMap::iterator archive = m_archiveFileMap.begin(); archive != m_archiveFileMap.end(); ++archive)
+		{
+			if (!FileSystem::matchesPathPattern(pattern.str(), archive->first.str()))
+				continue;
+			loadIntoDirectoryTree(archive->second, TRUE, over.path.isEmpty() ? nullptr : over.path.str());
+			GameLog::write("Archive %s over the others%s%s: the mod puts it there", archive->first.str(),
+				over.path.isEmpty() ? "" : ", its files ", over.path.str());
+			found = TRUE;
+		}
+		if (!found)
+			GameLog::write("No archive is %s, which the mod puts over the others", pattern.str());
 	}
 
 	if (TheGlobalData->m_modDir.isNotEmpty())

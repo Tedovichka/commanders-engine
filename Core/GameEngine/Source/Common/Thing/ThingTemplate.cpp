@@ -624,6 +624,14 @@ void ThingTemplate::parseModuleName(INI* ini, void *instance, void* store, const
 
 	ModuleData* data = TheModuleFactory->newModuleDataFromINI(ini, tokenStr, type, moduleTagStr);
 
+	// TheSuperHackers @bugfix tedovichka 22/12/2026 A module that this game does not have (one of the other game's data)
+	// stops the load with an error of its line, rather than a null pointer that ends the process.
+	if (data == nullptr)
+	{
+		INI::noteCheckReason("'%s' is no module of this game", tokenStr.str());
+		throw INI_INVALID_DATA;
+	}
+
 	if (data->isAiModuleData())
 	{
 		Bool replaced = mi->clearAiModuleInfo();

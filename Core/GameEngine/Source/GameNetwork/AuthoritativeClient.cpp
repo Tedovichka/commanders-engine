@@ -2015,6 +2015,28 @@ public:
 			m_link->orderPlayback(paused != FALSE, speed, seekFrame);
 	}
 
+	/// TheSuperHackers @feature tedovichka 22/12/2026 The end of the game as the server decided it: the players who won and
+	/// those who lost, in the order of the server's players; none until the game is over.
+	Int getGameResult(Player** players, Bool* won, Int most) const
+	{
+		if (!m_gameOver)
+			return 0;
+		Int count = 0;
+		for (Int i = 0; i < 64 && count < most; ++i)
+		{
+			const UnsignedInt64 bit = static_cast<UnsignedInt64>(1) << i;
+			if (((m_defeatedPlayers | m_victoriousPlayers) & bit) == 0)
+				continue;
+			Player* player = findLocalPlayer(i);
+			if (player == nullptr)
+				continue;
+			players[count] = player;
+			won[count] = (m_victoriousPlayers & bit) != 0 && (m_defeatedPlayers & bit) == 0;
+			++count;
+		}
+		return count;
+	}
+
 	Bool getSuperweaponTimer(ObjectID id, UnsignedInt& readyFrame, Bool& ready) const
 	{
 		const std::map<ObjectID, KnownSuperweapon>::const_iterator it = m_superweapons.find(id);
@@ -2712,6 +2734,8 @@ private:
 		const Player* local = ThePlayerList->getLocalPlayer();
 		const UnsignedInt64 newlyDefeated = defeated & ~m_defeatedPlayers;
 		m_defeatedPlayers = defeated;
+		m_victoriousPlayers = victorious;
+		m_gameOver = gameOver != FALSE;
 		bool localDefeated = false;
 		bool localVictorious = false;
 		for (Int i = 0; i < 64; ++i)
@@ -4390,6 +4414,8 @@ private:
 	std::map<UnsignedInt, AudioHandle> m_loopingSounds;  ///< Server handle to local handle of looping sounds
 	std::map<ObjectID, KnownSuperweapon> m_superweapons;
 	UnsignedInt64 m_defeatedPlayers;
+	UnsignedInt64 m_victoriousPlayers = 0;
+	bool m_gameOver = false;
 	bool m_resultShown;
 	ReplicatedPlayback m_playback;
 	bool m_hasPlayback = false;
@@ -4801,6 +4827,11 @@ void AuthoritativeClient::orderPlayback(Bool paused, UnsignedInt speed, Int seek
 {
 	if (s_world != nullptr)
 		s_world->orderPlayback(paused, speed, seekFrame);
+}
+
+Int AuthoritativeClient::getGameResult(Player** players, Bool* won, Int most)
+{
+	return s_world != nullptr ? s_world->getGameResult(players, won, most) : 0;
 }
 
 Bool AuthoritativeClient::getSuperweaponTimer(ObjectID id, UnsignedInt& readyFrame, Bool& ready)

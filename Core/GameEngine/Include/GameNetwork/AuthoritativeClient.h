@@ -130,6 +130,9 @@ public:
 	/// the logic frame of a seek, or -1 for none.
 	static Bool getPlayback(ReplicatedPlayback& out);
 	static void orderPlayback(Bool paused, UnsignedInt speed, Int seekFrame);
+	/// The end of the game as the server decided it: up to most players who won or lost, with won for each; 0 until the game
+	/// is over.
+	static Int getGameResult(Player** players, Bool* won, Int most);
 	/// The numbers of a player that the server sent its spectators (ReplicatedPlayerStats); FALSE until they came, and for a
 	/// player, who gets none.
 	static Bool getPlayerStats(const Player* player, ReplicatedPlayerStats& out);

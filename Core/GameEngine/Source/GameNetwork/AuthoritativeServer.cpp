@@ -1294,8 +1294,9 @@ struct ServerSettings
 	bool deterministic = false;            ///< For tests: the same game whatever the speed, with the CRC of the world in the log
 	uint32_t crcEvery = 300;               ///< For deterministic tests: the logic frames from one CRC of the world to the next
 	bool crcLog = false;                   ///< For tests of replays: the CRC of the world every crcEvery frames, without deterministic paths
-	uint32_t crcObjectsFrame = 0;          ///< For deterministic tests: the frame of the CRC of each object, and of <config>.crc<frame>.bin, 0 for none
-	uint32_t crcDumpObject = 0;            ///< For deterministic tests: the object whose CRC data goes to <config>.object<id>.bin on that frame
+	uint32_t crcObjectsFrame = 0;          ///< For deterministic tests and crcLog: the frame of the CRC of each object, and of <config>.crc<frame>.bin, 0 for none
+	uint32_t crcDumpObject = 0;            ///< For deterministic tests and crcLog: the object whose CRC data goes to <config>.object<id>.bin on that frame
+	uint32_t crcObjectsEvery = 0;          ///< For deterministic tests and crcLog: the saved state of every object every so many logic frames, 0 for none
 	uint32_t workerThreads = 3;            ///< Threads beside the main one for the views and snapshots of the clients, 0 for none
 	uint32_t snapshotsPerSecond = 30;      ///< How often the clients get the world, which draw the frames between; at most the logic rate
 	uint32_t snapshotBytes = 32 * 1024;    ///< The most a snapshot carries, the rest of the differences with the next ones; 0 for no limit
@@ -1550,6 +1551,10 @@ bool loadSettings(const std::string& path, ServerSettings& out)
 		else if (key == "crcObjectsFrame")
 		{
 			out.crcObjectsFrame = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
+		}
+		else if (key == "crcObjectsEvery")
+		{
+			out.crcObjectsEvery = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
 		}
 		else if (key == "crcDumpObject")
 		{
@@ -3969,6 +3974,19 @@ UnsignedInt hashOfUnitCells()
 	return hash;
 }
 
+// TheSuperHackers @feature tedovichka 22/12/2026 For crcObjectsEvery: the hash of the whole state of every object, as a saved
+// game holds it, a line each. A match cannot be played again as it went, so its states must be in its log at many frames:
+// beside those of its playback, the first object that differs and the frame before which it went otherwise.
+void LogObjectStates(const std::string& configPath)
+{
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	const std::string statePath = configPath + ".state.tmp";
+	for (Object* obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+		AuthorityLog("state of object %u %s on logic frame %u: %08x", static_cast<unsigned>(obj->getID()),
+			obj->getTemplate()->getName().str(), static_cast<unsigned>(frame), static_cast<unsigned>(hashOfSavedState(statePath, obj)));
+	std::remove(statePath.c_str());
+}
+
 void LogObjectCRCs(const std::string& configPath, UnsignedInt dumpObject)
 {
 	const UnsignedInt frame = TheGameLogic->getFrame();
@@ -6111,6 +6129,14 @@ Int AuthoritativeServer::run()
 			TheGameLogic->UPDATE();
 			if ((settings.deterministic || settings.crcLog) && TheGameLogic->isInGame() && TheGameLogic->getFrame() % settings.crcEvery == 0)
 				AuthorityLog("crc of logic frame %u: %08x", static_cast<unsigned>(TheGameLogic->getFrame()), static_cast<unsigned>(TheGameLogic->getCRC(CRC_RECALC)));
+			// TheSuperHackers @feature tedovichka 22/12/2026 The CRC of every object on crcObjectsFrame, as the match logs it: where
+			// a playback goes otherwise than its match, or than another playback of it, it shows which object went first.
+			if ((settings.deterministic || settings.crcLog) && settings.crcObjectsFrame != 0 && TheGameLogic->isInGame()
+				&& TheGameLogic->getFrame() == settings.crcObjectsFrame)
+				LogObjectCRCs(s_configPath, settings.crcDumpObject);
+			if ((settings.deterministic || settings.crcLog) && settings.crcObjectsEvery > 0 && TheGameLogic->isInGame()
+				&& TheGameLogic->getFrame() % settings.crcObjectsEvery == 0)
+				LogObjectStates(s_configPath);
 			if (!TheGameLogic->isInGame())
 				return;
 			// TheSuperHackers @bugfix tedovichka 22/12/2026 The tracks of the motion go on from every frame they saw: the
@@ -6189,8 +6215,12 @@ Int AuthoritativeServer::run()
 			// A match and the playback of its replay log the same CRCs with crcLog.
 			if ((settings.deterministic || settings.crcLog) && TheGameLogic->isInGame() && TheGameLogic->getFrame() % settings.crcEvery == 0)
 				AuthorityLog("crc of logic frame %u: %08x", static_cast<unsigned>(TheGameLogic->getFrame()), static_cast<unsigned>(TheGameLogic->getCRC(CRC_RECALC)));
-			if (settings.deterministic && TheGameLogic->isInGame() && TheGameLogic->getFrame() == settings.crcObjectsFrame)
+			if ((settings.deterministic || settings.crcLog) && settings.crcObjectsFrame != 0 && TheGameLogic->isInGame()
+				&& TheGameLogic->getFrame() == settings.crcObjectsFrame)
 				LogObjectCRCs(s_configPath, settings.crcDumpObject);
+			if ((settings.deterministic || settings.crcLog) && settings.crcObjectsEvery > 0 && TheGameLogic->isInGame()
+				&& TheGameLogic->getFrame() % settings.crcObjectsEvery == 0)
+				LogObjectStates(s_configPath);
 			if (settings.deterministic && settings.crcDumpObject != 0 && TheGameLogic->isInGame()
 				&& TheGameLogic->getFrame() + 1 >= settings.crcObjectsFrame && TheGameLogic->getFrame() <= settings.crcObjectsFrame)
 				SaveObject(s_configPath, settings.crcDumpObject);
@@ -6333,8 +6363,19 @@ Int AuthoritativeServer::run()
 				playback.writeStateEvent(playbackEvent);
 			if (playback.isOpen() && playback.takeStateChanged())
 				broadcast->recordEvent(playbackEvent);
-			broadcast->update(frameRecorded ? &entities : nullptr);
+			// TheSuperHackers @bugfix tedovichka 22/12/2026 A seek ahead dropped the events of its steps, the changes of the state
+			// with them, and the keyframe after it carries the state with the sequence of the frame before it: a spectator who
+			// watches already gets that frame, and the relay gives him no keyframe but the one he started from. So he never heard
+			// of what changed during the seek, as the end of the game: the frame after a seek carries the whole state too.
 			const Bool keyframeAfterSeek = playback.takeKeyframeWanted();
+			if (keyframeAfterSeek && !playback.isSeeking())
+			{
+				EventList state;
+				eventSender.writeBroadcastState(state);
+				for (size_t i = 0; i < state.size(); ++i)
+					broadcast->recordEvent(state[i]);
+			}
+			broadcast->update(frameRecorded ? &entities : nullptr);
 			if ((broadcast->wantsKeyframe() || keyframeAfterSeek) && !playback.isSeeking())
 			{
 				EventList state;

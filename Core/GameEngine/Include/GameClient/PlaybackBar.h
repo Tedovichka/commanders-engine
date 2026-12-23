@@ -21,6 +21,9 @@
 // spectator (ServerReplay.h), above the control bar: pause and play, the speed (1x, 2x, 4x, 8x), the time and the length,
 // and the line of the replay, where a click goes to that moment; one that goes back only where the server can. It shows
 // what the broadcast says of the playback, and the spectator's last order until the broadcast says it too.
+// TheSuperHackers @feature tedovichka 22/12/2026 A playback that goes back stays in the game at its end, where the bar stands
+// at the end of its line: above it the bar shows the end of the game as it ended, each player who won and each who lost,
+// for as long as the world shown is over.
 #pragma once
 
 #include "Lib/BaseType.h"
@@ -52,11 +55,14 @@ private:
 		Bool canGoBack;
 	};
 
+	enum { MAX_RESULTS = 16 };
+
 	Bool shown(Shown &out) const;
 	void layout();
 	Bool inside(Int x, Int y) const;
 	UnsignedInt frameAt(Int x, const Shown &state) const;
-	void setText(DisplayString *&string, const UnicodeString &text);
+	void setText(DisplayString *&string, const UnicodeString &text, GameFont *font = nullptr);
+	void drawResult(const Shown &state);
 
 	Int m_left, m_top, m_width, m_height;
 	Int m_playRight, m_speedRight, m_timeRight;     ///< The right edges of the button, the speed and the time
@@ -66,6 +72,10 @@ private:
 	DisplayString *m_speedText;
 	DisplayString *m_timeText;
 	DisplayString *m_hoverText;
+	GameFont *m_resultFont;
+	Int m_resultFontHeight;
+	DisplayString *m_resultNames[MAX_RESULTS];
+	DisplayString *m_resultWords[MAX_RESULTS];
 	Int m_mouseX, m_mouseY;
 	Bool m_dragging;
 	/// The last order, shown until the broadcast says the same or a while went by.

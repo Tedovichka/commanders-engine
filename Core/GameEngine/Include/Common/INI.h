@@ -258,6 +258,30 @@ public:
 	static void parseWindowTransitions( INI* ini );
 	static void parseChallengeModeDefinition( INI* ini );
 
+	// TheSuperHackers @feature tedovichka 22/12/2026 The check of the data (-checkINI). Every error of the INI files goes to
+	// the console with its file, line, block and reason, and the load goes on past it: a field that does not read is
+	// skipped, a block or a module that does not read up to its End (found by the indent of the lines). Unknown fields,
+	// which the game skips silently, and names of things that no INI defines, which the game takes as none, are reported
+	// too. The engine ends after its start with the count of each kind: one run lists everything the data lacks.
+	static Bool isChecking() { return s_checking; }
+	static void setChecking(Bool on) { s_checking = on; }
+	/// The reason of the error about to be thrown, for the check's report: the name that no list has, a missing value.
+	static void noteCheckReason(const char* format, ...);
+	/// A line of the check's report about a line of the file being read (its file, the line, the block): a kind, what.
+	void reportCheck(UnsignedInt lineNum, const char* kind, const char* format, ...);
+	/// A name of a thing that no INI defines, which the game takes as none (kind: FXList, Weapon...).
+	void reportMissingReference(const char* kind, const char* name);
+	/// A line of the check's report that is not about a line of an INI file: a file missing, a subsystem stopped.
+	static void reportCheckOther(const char* kind, const char* format, ...);
+	/// What the exception being handled says, or the reason noted for it (inside a catch only).
+	static AsciiString describeCurrentException();
+	/// The counts of the check's report; the code the engine ends with: 0 with no errors, 3 with errors.
+	static Int finishCheck();
+
+	/// TheSuperHackers @feature tedovichka 22/12/2026 Adds the edits of a mod (a file of edits, see INIEdits.h), which apply
+	/// to every INI file read from now on. source: its name for the messages.
+	static void addEdits(const char* source, const char* text, size_t size);
+
 	AsciiString getFilename() const { return m_filename; }
 	INILoadType getLoadType() const { return m_loadType; }
 	UnsignedInt getLineNum() const { return m_lineNum; }
@@ -422,4 +446,19 @@ protected:
 #ifdef DEBUG_CRASHING
 	char m_curBlockStart[ INI_MAX_CHARS_PER_LINE+1 ];	///< first line of cur block
 #endif
+
+	// The check of the data (isChecking): the line last read as it was, its indent and whether it is an End, and the
+	// first line of the block being read. Kept only while checking.
+	static Bool s_checking;
+	char m_checkLine[ INI_MAX_CHARS_PER_LINE+1 ];
+	UnsignedInt m_checkIndent;
+	Bool m_checkLineIsEnd;
+	AsciiString m_checkBlock;
+
+	/// Whether the next line that is not empty is indented deeper than indent: the line read opened a block.
+	Bool checkNextLineIsDeeper(UnsignedInt indent) const;
+	/// Reads up to the End indented at most as indent, or to the end of the file.
+	void checkSkipBlock(UnsignedInt indent);
+	/// After an error at a line indented so: past what is left of a block that the line opened, if any (lineNum: the line).
+	void checkRecover(UnsignedInt lineNum, UnsignedInt indent);
 };

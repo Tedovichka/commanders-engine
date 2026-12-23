@@ -168,6 +168,9 @@ protected:
 	ArchivedDirectoryInfoResult getArchivedDirectoryInfo(const Char* directory);
 
 	virtual void loadIntoDirectoryTree(ArchiveFile *archiveFile, Bool overwrite = FALSE);	///< load the archive file's header information and apply it to the global archive directory tree.
+	/// TheSuperHackers @feature tedovichka 23/12/2026 The same for the files of the archive whose paths match a pattern
+	/// ('*' any text, FileSystem::matchesPathPattern), or all for none (a mod's Over of one file of an archive).
+	void loadIntoDirectoryTree(ArchiveFile *archiveFile, Bool overwrite, const Char* onlyPathPattern);
 
 	ArchiveFileMap m_archiveFileMap;
 	ArchivedDirectoryInfo m_rootDirectory;

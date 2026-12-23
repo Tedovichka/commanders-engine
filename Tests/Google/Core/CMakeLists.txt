@@ -5,6 +5,7 @@ set(COREI_GOOGLETEST_SRC
     GameEngine/Common/FileSystemTest.cpp
     GameEngine/Common/FileSystemTestFixture.h
     GameEngine/Common/INITest.cpp
+    GameEngine/Common/INIEditsTest.cpp
     GameEngine/Common/INIRulesTest.cpp
     GameEngine/GameClient/DisplayStringDummyTest.cpp
     GameEngine/GameClient/GamepadTest.cpp

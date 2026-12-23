@@ -28,13 +28,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <string>
+#include <vector>
 
 #include "Common/ArchiveFileSystem.h"
 #include "Common/ClientTrace.h"
 #include "Common/CommandLine.h"
 #include "Common/CRCDebug.h"
 #include "Common/FileSystem.h"
+#include "Common/GameRules.h"
+#include "Common/INI.h"
 #include "Common/LocalFileSystem.h"
 #include "Common/version.h"
 #include "Common/WorkingDirectory.h"
@@ -1157,7 +1161,18 @@ Int parseUpdateImages(char *args[], int num)
 // the game folder named so (INIZH.big) is not loaded either, and the mod's archives then load with the game's, before
 // GameData.ini is read: C&C World War II replaces the game's archives, as GenLauncher does in the game folder. Other keys
 // are for later versions.
-static void applyModConfig(const std::string& text)
+// TheSuperHackers @feature tedovichka 22/12/2026 Two keys for a mod that is the data of another game (C&C Generals):
+// Edits = <a file in the mod folder>: edits of the INI files, applied as the engine reads them (INIEdits.h); the mod ships
+// them rather than the files. Loose = <path> from <path>: the loose files under the first path of the game folder are read
+// from under the second, which may start with <Generals>, the folder of Generals whose archives the engine loads
+// (ZH_Generals on Steam): the AI scripts of Generals in Data/Scripts. Rules = Generals: the rules of retail Generals where
+// the code of Zero Hour does otherwise (GameRules.h), for the mod of Generals' own data. TheSuperHackers @feature tedovichka
+// 23/12/2026 HideInArchive = <archive> <path>: the files under the path of the archives of that name are absent
+// (FileSystem::hideInArchives); Over = <path> [<files>]: an archive of the game folders put over the others, or only its
+// files that match (putArchiveOver).
+Bool GameRules::s_generals = FALSE;
+
+static void applyModConfig(const std::string& text, const AsciiString& modDir)
 {
 	size_t start = 0;
 	while (start < text.size())
@@ -1185,6 +1200,62 @@ static void applyModConfig(const std::string& text)
 			FileSystem::hideLoose(value.c_str());
 			DEBUG_LOG(("The mod hides the loose files of '%s'.", value.c_str()));
 		}
+		else if (stricmp(key.c_str(), "Edits") == 0 && !value.empty())
+		{
+			// The command line may be read more than once: each file of edits is added once.
+			static std::vector<std::string> added;
+			AsciiString path = modDir;
+			path.concat(value.c_str());
+			if (std::find(added.begin(), added.end(), std::string(path.str())) != added.end())
+				continue;
+			added.push_back(path.str());
+			File* file = TheLocalFileSystem->openFile(path.str(), File::READ | File::BINARY);
+			if (file == nullptr)
+			{
+				printf("mod.ini: the edits '%s' are not there\n", path.str());
+				if (INI::isChecking())
+					INI::reportCheckOther("MISSING-FILE", "%s (Edits of mod.ini)", path.str());
+				continue;
+			}
+			const Int size = file->size();
+			std::string edits(size > 0 ? size : 0, '\0');
+			if (size > 0 && file->read(&edits[0], size) != size)
+				edits.clear();
+			file->close();
+			INI::addEdits(value.c_str(), edits.data(), edits.size());
+		}
+		else if (stricmp(key.c_str(), "HideInArchive") == 0 && !value.empty())
+		{
+			const size_t space = value.find_first_of(" \t");
+			if (space != std::string::npos)
+				FileSystem::hideInArchives(value.substr(0, space).c_str(), trimmed(value.substr(space + 1)).c_str());
+			else
+				printf("mod.ini: 'HideInArchive = %s' wants <archive> <path>\n", value.c_str());
+		}
+		else if (stricmp(key.c_str(), "Over") == 0 && !value.empty())
+		{
+			// Over = <archive> [<path>]: the archive, or only its files under the path.
+			const size_t space = value.find_first_of(" \t");
+			if (space == std::string::npos)
+				FileSystem::putArchiveOver(value.c_str(), nullptr);
+			else
+				FileSystem::putArchiveOver(value.substr(0, space).c_str(), trimmed(value.substr(space + 1)).c_str());
+		}
+		else if (stricmp(key.c_str(), "Rules") == 0 && !value.empty())
+		{
+			if (stricmp(value.c_str(), "Generals") == 0)
+				GameRules::setGenerals(TRUE);
+			else
+				printf("mod.ini: 'Rules = %s' is not known here\n", value.c_str());
+		}
+		else if (stricmp(key.c_str(), "Loose") == 0 && !value.empty())
+		{
+			const size_t from = value.find(" from ");
+			if (from != std::string::npos)
+				FileSystem::aliasLoose(trimmed(value.substr(0, from)).c_str(), trimmed(value.substr(from + 6)).c_str());
+			else
+				printf("mod.ini: 'Loose = %s' wants <path> from <path>\n", value.c_str());
+		}
 		else
 			DEBUG_LOG(("mod.ini: '%s' is not known here.", key.c_str()));
 	}
@@ -1202,7 +1273,7 @@ void CommandLine::readModConfig(const AsciiString& modDir)
 	if (size > 0 && file->read(&text[0], size) != size)
 		text.clear();
 	file->close();
-	applyModConfig(text);
+	applyModConfig(text, modDir);
 }
 
 // The folder that -mod names: a full path as it is, any other under the user data folder.
@@ -1428,9 +1499,22 @@ Int parseLogicFramesPerSecond(char *args[], int num)
 	return num > 1 ? 2 : 1;
 }
 
+// TheSuperHackers @feature tedovichka 22/12/2026 The check of the data, see INI::isChecking.
+Int parseCheckINI(char *args[], int num)
+{
+	INI::setChecking(TRUE);
+	return 1;
+}
+
 static CommandLineParam paramsForStartup[] =
 {
 	{ "-logicFramesPerSecond", parseLogicFramesPerSecond },
+
+	// TheSuperHackers @feature tedovichka 22/12/2026
+	// Check the data: every error of the INI files on the console with its file, line and reason, the load going on
+	// past each, and the end of the process once the engine has started, with the counts. See INI::isChecking.
+	{ "-checkINI", parseCheckINI },
+
 	{ "-win", parseWin },
 	{ "-fullscreen", parseNoWin },
 

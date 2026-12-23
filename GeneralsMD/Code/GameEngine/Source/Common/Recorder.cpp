@@ -1659,7 +1659,11 @@ void RecorderClass::readArgument(GameMessageArgumentDataType type, GameMessage *
 			Int theint;
 			m_file->read(&theint, sizeof(theint));
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
-			if (ClientTrace::playsServerReplay())
+			// TheSuperHackers @bugfix tedovichka 22/12/2026 The replay of the authoritative server names the upgrades and sciences
+			// of the orders by their place in the INI files (writeToFile), which each reader turns into its own key: the server
+			// that plays it back too. It took the place for a key, found no such upgrade or science, and the playback went
+			// otherwise than its match from the first order of a player that researched or bought one.
+			if (ClientTrace::playsServerReplay() || AuthoritativeServer::isRequested())
 				theint = LocalOrderArgument(msg->getType(), msg->getArgumentCount(), theint);
 #endif
 			msg->appendIntegerArgument(theint);

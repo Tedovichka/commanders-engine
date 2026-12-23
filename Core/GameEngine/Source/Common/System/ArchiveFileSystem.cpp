@@ -49,6 +49,7 @@
 #include "Common/ArchiveFile.h"
 #include "Common/ArchiveFileSystem.h"
 #include "Common/AsciiString.h"
+#include "Common/FileSystem.h"
 #include "Common/PerfTimer.h"
 
 
@@ -128,15 +129,31 @@ ArchiveFileSystem::~ArchiveFileSystem()
 
 void ArchiveFileSystem::loadIntoDirectoryTree(ArchiveFile *archiveFile, Bool overwrite)
 {
+	loadIntoDirectoryTree(archiveFile, overwrite, nullptr);
+}
+
+void ArchiveFileSystem::loadIntoDirectoryTree(ArchiveFile *archiveFile, Bool overwrite, const Char* onlyPathPattern)
+{
 
 	FilenameList filenameList;
 
 	archiveFile->getFileListInDirectory("", "", "*", filenameList, TRUE);
 
+	// TheSuperHackers @feature tedovichka 23/12/2026 The files of the archive that a mod hides (FileSystem::hideInArchives).
+	const Bool hides = FileSystem::hidesInArchives();
+	const AsciiString archiveName = hides ? archiveFile->getName() : AsciiString::TheEmptyString;
+
 	FilenameListIter it = filenameList.begin();
 
 	while (it != filenameList.end())
 	{
+		if ((hides && FileSystem::isHiddenInArchive(archiveName, *it))
+			|| (onlyPathPattern != nullptr && !FileSystem::matchesPathPattern(onlyPathPattern, it->str())))
+		{
+			++it;
+			continue;
+		}
+
 		ArchivedDirectoryInfo *dirInfo = &m_rootDirectory;
 
 		AsciiString path;

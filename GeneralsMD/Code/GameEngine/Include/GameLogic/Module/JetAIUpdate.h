@@ -49,6 +49,7 @@ public:
 	Real										m_parkingOffset;									///< tweaking the park loc
 	Real										m_sneakyOffsetWhenAttacking;			///< our sneaky offset when attacking (or zero)
 	Bool										m_keepsParkingSpaceWhenAirborne;	///< if t, keeps its parking space reservation even when airborne
+	Real										m_takeoffSpeedForMaxLift;					///< share of the top speed that gives full lift on takeoff (Generals' rules only, GameRules.h)
 	Bool										m_needsRunway;										///< if t, needs runways to takeoff/land
 	UnsignedInt							m_takeoffPause;										///< pre-takeoff pause
 	LocomotorSetType				m_attackingLoco;									///< custom attacking loco
@@ -105,6 +106,7 @@ public:
 	const Coord3D* friend_getProducerLocation() const { return &m_producerLocation; }
 	Real friend_getOutOfAmmoDamagePerSecond() const { return getJetAIUpdateModuleData()->m_outOfAmmoDamagePerSecond; }
 	Bool friend_keepsParkingSpaceWhenAirborne() const { return getJetAIUpdateModuleData()->m_keepsParkingSpaceWhenAirborne; }
+	Real friend_getTakeoffSpeedForMaxLift() const { return getJetAIUpdateModuleData()->m_takeoffSpeedForMaxLift; }
 	Bool friend_needsRunway() const { return getJetAIUpdateModuleData()->m_needsRunway; }
 	Real friend_getTakeoffDistForMaxLift() const { return getJetAIUpdateModuleData()->m_takeoffDistForMaxLift; }
 	Real friend_getMinHeight() const { return getJetAIUpdateModuleData()->m_minHeight; }

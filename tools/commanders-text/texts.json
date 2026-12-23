@@ -489,6 +489,34 @@
    "arabic": "%ls يطلب الحفظ والخروج. اضغط Esc للموافقة.",
    "chinese": "%ls 要求儲存並離開。按 Esc 同意。",
    "korean": "저장 후 나가기 요청: %ls. Esc를 눌러 동의하세요."
+  },
+  {
+   "id": "CT_PLAYBACK_VICTORY",
+   "english": "Victory",
+   "german": "Sieg",
+   "french": "Victoire",
+   "spanish": "Victoria",
+   "italian": "Vittoria",
+   "polish": "Zwycięstwo",
+   "russian": "Победа",
+   "brazilian": "Vitória",
+   "arabic": "نصر",
+   "chinese": "勝利",
+   "korean": "승리"
+  },
+  {
+   "id": "CT_PLAYBACK_DEFEAT",
+   "english": "Defeat",
+   "german": "Niederlage",
+   "french": "Défaite",
+   "spanish": "Derrota",
+   "italian": "Sconfitta",
+   "polish": "Porażka",
+   "russian": "Поражение",
+   "brazilian": "Derrota",
+   "arabic": "هزيمة",
+   "chinese": "失敗",
+   "korean": "패배"
   }
  ]
 }

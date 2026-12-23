@@ -28,6 +28,9 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include <cstdio>
+#include <cstdlib>
+
 #include "Common/ActionManager.h"
 #include "Common/AudioAffect.h"
 #include "Common/BuildAssistant.h"
@@ -39,6 +42,7 @@
 #include "Common/PlayerList.h"
 #include "Common/GameAudio.h"
 #include "Common/GameEngine.h"
+#include "Common/GameRules.h"
 #include "Common/INI.h"
 #include "Common/INIException.h"
 #include "Common/MessageStream.h"
@@ -387,6 +391,22 @@ Bool GameEngine::isGameHalted()
 /** -----------------------------------------------------------------------------------------------
  * Initialize the game engine by initializing the GameLogic and GameClient.
  */
+
+// TheSuperHackers @feature tedovichka 22/12/2026 The end of the check of the data (-checkINI, see INI::isChecking) once
+// the engine has started, or where its start stopped: the counts of the report, and the end of the process, without the
+// shutdown of a start that may be half done. Ends with 0 when nothing stops the game, else 3.
+static void endCheckOfTheData(const char* stoppedBy)
+{
+	if (stoppedBy != nullptr)
+		INI::reportCheckOther("SUBSYSTEM", "the start of the engine stops: %s", stoppedBy);
+	else
+		INI::reportCheckOther("START", "the engine has started; the data have the checksum %08X", TheGlobalData->m_iniCRC);
+	const Int code = INI::finishCheck();
+	fflush(stdout);
+	fflush(stderr);
+	std::_Exit(code);
+}
+
 void GameEngine::init()
 {
 	GameLog::writeLine("The engine starts");
@@ -698,6 +718,14 @@ void GameEngine::init()
 	#endif/////////////////////////////////////////////////////////////////////////////////////////////
 
 
+		// TheSuperHackers @feature tedovichka 22/12/2026 The rules of retail Generals (GameRules.h) are part of the data: an
+		// engine without them gets another checksum. Nothing is added without them.
+		if (GameRules::generals())
+		{
+			char mark[] = "Rules = Generals";
+			xferCRC.xferUser(mark, sizeof(mark) - 1);
+		}
+
 		xferCRC.close();
 		TheWritableGlobalData->m_iniCRC = xferCRC.getCRC();
 		DEBUG_LOG(("INI CRC is 0x%8.8X", TheGlobalData->m_iniCRC));
@@ -800,6 +828,8 @@ void GameEngine::init()
 	}
 	catch (INIException e)
 	{
+		if (INI::isChecking())
+			endCheckOfTheData(e.mFailureMessage);
 		if (e.mFailureMessage)
 			RELEASE_CRASH((e.mFailureMessage));
 		else
@@ -808,12 +838,17 @@ void GameEngine::init()
 	}
 	catch (...)
 	{
+		if (INI::isChecking())
+			endCheckOfTheData(INI::describeCurrentException().str());
 		RELEASE_CRASH(("Uncaught Exception during initialization."));
 	}
 
 	resetSubsystems();
 
 	HideControlBar();
+
+	if (INI::isChecking())
+		endCheckOfTheData(nullptr);
 }
 
 /** -----------------------------------------------------------------------------------------------

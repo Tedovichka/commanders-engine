@@ -29,6 +29,7 @@
 #include "Common/SubsystemInterface.h"
 #include "Common/Xfer.h"
 #include "Common/GameLog.h"
+#include "Common/INI.h"
 
 
 #ifdef DUMP_PERF_STATS
@@ -158,13 +159,26 @@ void SubsystemInterfaceList::initSubsystem(SubsystemInterface* sys, const char* 
 	GameLog::write("Init %s", name.str());
 	const UnsignedInt started = timeGetTime();
 	sys->setName(name);
-	sys->init();
+	// TheSuperHackers @feature tedovichka 22/12/2026 The check of the data (INI::isChecking) reports a subsystem that
+	// stops the start, and goes on with the next one.
+	try
+	{
+		sys->init();
 
-	INI ini;
-	if (path1)
-		ini.loadFileDirectory(path1, INI_LOAD_OVERWRITE, pXfer );
-	if (path2)
-		ini.loadFileDirectory(path2, INI_LOAD_OVERWRITE, pXfer );
+		INI ini;
+		if (path1)
+			ini.loadFileDirectory(path1, INI_LOAD_OVERWRITE, pXfer );
+		if (path2)
+			ini.loadFileDirectory(path2, INI_LOAD_OVERWRITE, pXfer );
+	}
+	catch (...)
+	{
+		if (!INI::isChecking())
+			throw;
+		const AsciiString what = INI::describeCurrentException();
+		INI::reportCheckOther("SUBSYSTEM", "%s stops the start (its INI: %s, %s): %s", name.str(), path1 ? path1 : "none",
+			path2 ? path2 : "none", what.str());
+	}
 
 	m_subsystems.push_back(sys);
 	GameLog::write("%s ready in %u ms", name.str(), timeGetTime() - started);
@@ -175,7 +189,18 @@ void SubsystemInterfaceList::postProcessLoadAll()
 {
 	for (SubsystemList::iterator it = m_subsystems.begin(); it != m_subsystems.end(); ++it)
 	{
-		(*it)->postProcessLoad();
+		try
+		{
+			(*it)->postProcessLoad();
+		}
+		catch (...)
+		{
+			if (!INI::isChecking())
+				throw;
+			const AsciiString what = INI::describeCurrentException();
+			INI::reportCheckOther("SUBSYSTEM", "%s stops the start after the INI files (postProcessLoad): %s",
+				(*it)->getName().str(), what.str());
+		}
 	}
 }
 

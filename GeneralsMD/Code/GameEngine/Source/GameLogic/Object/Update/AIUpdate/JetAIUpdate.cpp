@@ -28,6 +28,7 @@
 
 #define DEFINE_LOCOMOTORSET_NAMES
 
+#include "Common/GameRules.h"
 #include "Common/ActionManager.h"
 #include "Common/GlobalData.h"
 #include "Common/MiscAudio.h"
@@ -867,6 +868,18 @@ public:
 			ParkingPlaceBehaviorInterface* pp = getPP(jet->getProducerID());
 			if (pp)
 				pp->transferRunwayReservationToNextInLineForTakeoff(jet->getID());
+
+			// TheSuperHackers @feature tedovichka 22/12/2026 Generals' rules (GameRules.h): the lift grows with the speed, to
+			// the full lift at TakeoffSpeedForMaxLift of the top speed, as Generals' JetAIUpdate has it.
+			if (GameRules::generals())
+			{
+				PhysicsBehavior* physics = jet->getPhysics();
+				Real ratio = physics->getVelocityMagnitude() / (m_maxSpeed * jetAI->friend_getTakeoffSpeedForMaxLift());
+				if (ratio < 0.0f) ratio = 0.0f;
+				if (ratio > 1.0f) ratio = 1.0f;
+				jetAI->getCurLocomotor()->setMaxLift(m_maxLift * ratio);
+				return AIFollowPathState::update();
+			}
 
 			//Calculate the distance of the jet from the end of the runway as a ratio from the start.
 			//As it approaches the end of the runway, the plane will gain more lift, even if it's already
@@ -1805,6 +1818,7 @@ JetAIUpdateModuleData::JetAIUpdateModuleData()
 	m_outOfAmmoDamagePerSecond = 0;
 	m_needsRunway = true;
 	m_keepsParkingSpaceWhenAirborne = true;
+	m_takeoffSpeedForMaxLift = 1.0f;
 	m_takeoffDistForMaxLift = 0.0f;
 	m_minHeight = 0.0f;
 	m_parkingOffset = 0.0f;
@@ -1832,6 +1846,8 @@ JetAIUpdateModuleData::JetAIUpdateModuleData()
 		{ "OutOfAmmoDamagePerSecond",			INI::parsePercentToReal, nullptr, offsetof( JetAIUpdateModuleData, m_outOfAmmoDamagePerSecond ) },
 		{ "NeedsRunway",									INI::parseBool, nullptr, offsetof( JetAIUpdateModuleData, m_needsRunway ) },
 		{ "KeepsParkingSpaceWhenAirborne",INI::parseBool, nullptr, offsetof( JetAIUpdateModuleData, m_keepsParkingSpaceWhenAirborne ) },
+		// TheSuperHackers @feature tedovichka 22/12/2026 Generals' field, read by its rules only (GameRules.h).
+		{ "TakeoffSpeedForMaxLift",				INI::parsePercentToReal, nullptr, offsetof( JetAIUpdateModuleData, m_takeoffSpeedForMaxLift ) },
 		{ "TakeoffDistForMaxLift",				INI::parsePercentToReal, nullptr, offsetof( JetAIUpdateModuleData, m_takeoffDistForMaxLift ) },
 		{ "TakeoffPause",									INI::parseDurationUnsignedInt, nullptr, offsetof( JetAIUpdateModuleData, m_takeoffPause ) },
 		{ "MinHeight",										INI::parseReal, nullptr, offsetof( JetAIUpdateModuleData, m_minHeight ) },

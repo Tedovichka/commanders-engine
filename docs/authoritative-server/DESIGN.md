@@ -710,6 +710,9 @@ how fast the machine was. So the server that writes the replay of a match (`repl
 its time stopped the queue, with the requests taken. The playback refuses another build, other data (the checksum of the
 INIs in the header of the replay) or other settings of the logic in its config, and stops the queue at the same requests
 instead of by its own time. The config of a playback takes the setting lines of the notes, after its own.
+The orders of the replay name an upgrade or a science by its place in the INI files, not by the name key of the server
+that wrote it (`PortableOrderArgument`); every reader turns the place into its own key (`LocalOrderArgument`), the
+playback on a server as much as a client that plays the replay.
 
 `crcLog=1` writes the CRC of the world every `crcEvery` logic frames without the deterministic paths of `deterministic=1`:
 a match and the playback of its replay, both with it, must log the same lines.
@@ -729,7 +732,9 @@ playback over the control bar of his client (`Core/GameEngine/Source/GameClient/
 - The tracks of the motion see every step, shown or not: a track goes on from the frames it saw, and with every frame
   the view of the broadcast is the match's at every frame, as its hash in the log shows, also after a seek.
 - Ahead: the server steps the logic alone, 40 ms of each frame of the server, with no event; the broadcast
-  stands without keyframes, then goes on with one at the moment. Further ahead than one snapshot from a snapshot of an
+  stands without keyframes, then goes on with one at the moment; the frame of that moment carries the whole state of the
+  keyframe too (the players, the result, the pause, the superweapons, the upgrades, the timers of the scripts), since a
+  spectator who watches already gets no keyframe from the relay but the one he started from. Further ahead than one snapshot from a snapshot of an
   earlier pass, it goes on from that one as it goes back.
 - Back, on the Linux server: every `playbackSnapshotSeconds` (30) of the game a fork of the server stops at that moment and
   waits on a FIFO in `<replay>.snapshots/`, its memory shared with the server until either changes it; at most
@@ -740,8 +745,15 @@ playback over the control bar of his client (`Core/GameEngine/Source/GameClient/
   ahead to the moment. The first process of the game, which the node or the lobby watches, is the snapshot of the start:
   it reaps the others, ends when the server that plays ends, with its code, and takes every snapshot with it; when it is
   killed, the others see the end of a pipe and end too. The forks have one thread: a playback runs no worker threads.
-- A playback that goes back stands at its end, and the client shows no window of the result there; the lobby ends it when
-  its spectator is gone. Elsewhere a playback goes ahead only, and ends at its end as before.
+- A playback that goes back stands at its end, and the client shows no window of the result there, whose timer would end
+  the game; the bar stands at the end of its line, where play goes back to the start, and above it the bar shows the end of
+  the game as it ended, each player who won and each who lost, while the world shown is over. The lobby ends it when its
+  spectator is gone. Elsewhere a playback goes ahead only, and ends at its end as before.
+- `crcLog=1` with `crcObjectsFrame` logs the CRC of every object on that frame, in a match and in every step of a playback:
+  where two runs part between two CRCs of the world, the first object that differs. `crcObjectsEvery` logs the hash of the
+  whole state of every object every so many frames, for a match, which cannot be played again as it went:
+  `tools/client-trace/replay-match-check.sh` plays a match with a player who gives orders and the playback of its replay on
+  the same Linux server, with the settings of a node, and `compare-replay-crc.py` reports where they part.
 
 ### What the client does not show yet
 

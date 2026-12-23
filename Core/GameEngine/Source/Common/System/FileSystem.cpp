@@ -51,6 +51,7 @@
 
 #include "Common/file.h"
 #include "Common/FileSystem.h"
+#include "Common/INI.h"
 
 #include "Common/ArchiveFileSystem.h"
 #include "Common/GameAudio.h"
@@ -133,6 +134,67 @@ static UnsignedByte toPathKeyChar(Char ch)
 // TheSuperHackers @feature tedovichka 04/11/2026 The loose paths of the game folder that the game must not see (the Hide
 // of a mod's mod.ini, CommandLine.cpp): the keys of their paths, without a separator at the end.
 static std::vector<AsciiString> s_hiddenLoose;
+
+// TheSuperHackers @feature tedovichka 22/12/2026 The loose paths of the game folder read from elsewhere (the Loose of a
+// mod's mod.ini): the key of the path and the path read instead; and the folder of Generals that "<Generals>" names there.
+struct LooseAlias
+{
+	AsciiString key;
+	AsciiString target;
+};
+static std::vector<LooseAlias> s_looseAliases;
+static AsciiString s_generalsFolder;
+
+// TheSuperHackers @feature tedovichka 23/12/2026 The files a mod hides inside archives (HideInArchive of mod.ini): the
+// pattern of the archive's file name and that of the paths, both as keys; and the archives it puts over the others (Over).
+struct ArchiveHide
+{
+	AsciiString archive;
+	AsciiString path;
+};
+static std::vector<ArchiveHide> s_archiveHides;
+static std::vector<FileSystem::ArchiveOver> s_archivesOver;
+
+// A path as a key (lower case, '\\' for each separator), without a "./" before it.
+static AsciiString patternKey(const Char* path)
+{
+	if (path[0] == '.' && isPathSeparator(path[1]))
+		path += 2;
+	AsciiString key;
+	for (const Char* c = path; *c != '\0'; ++c)
+		key.concat(static_cast<Char>(toPathKeyChar(*c)));
+	return key;
+}
+
+// Whether a key matches a pattern key where '*' is any text.
+static Bool globMatches(const Char* p, const Char* t)
+{
+	const Char* star = nullptr;
+	const Char* mark = t;
+	while (*t != '\0')
+	{
+		if (*p == '*')
+		{
+			star = p++;
+			mark = t;
+		}
+		else if (*p == *t)
+		{
+			++p;
+			++t;
+		}
+		else if (star != nullptr)
+		{
+			p = star + 1;
+			t = ++mark;
+		}
+		else
+			return FALSE;
+	}
+	while (*p == '*')
+		++p;
+	return *p == '\0';
+}
 
 static const Char* getPathKeyPairEnd(const Char* path)
 {
@@ -223,6 +285,18 @@ File*		FileSystem::openFile( const Char *filename, Int access, size_t bufferSize
 #endif
 
 	const Bool writes = (access & (File::WRITE | File::CREATE)) != 0;
+
+	// TheSuperHackers @feature tedovichka 22/12/2026 A loose file that a mod reads from elsewhere (findLooseAlias).
+	AsciiString aliased;
+	if (!writes && instance == 0 && TheLocalFileSystem != nullptr && findLooseAlias(filename, aliased))
+	{
+		file = TheLocalFileSystem->openFile(aliased.str(), access, bufferSize);
+		if (INI::isChecking())
+			INI::reportCheckOther("LOOSE", "%s read from %s%s", filename, aliased.str(), file != nullptr ? "" : ": not there");
+		if (file != nullptr)
+			return file;
+	}
+
 	if ( TheLocalFileSystem != nullptr && !isHiddenLoose(filename) && (writes || !isForeignLoose(filename)) )
 	{
 		if (instance != 0)
@@ -279,6 +353,10 @@ File*		FileSystem::openFile( const Char *filename, Int access, size_t bufferSize
 Bool FileSystem::doesFileExist(const Char *filename, FileInstance instance) const
 {
 	USE_PERF_TIMER(FileSystem)
+
+	AsciiString aliased;
+	if (instance == 0 && findLooseAlias(filename, aliased) && TheLocalFileSystem->doesFileExist(aliased.str()))
+		return TRUE;
 
 #if ENABLE_FILESYSTEM_EXISTENCE_CACHE
 	Char keyBuffer[_MAX_PATH];
@@ -363,6 +441,11 @@ Bool FileSystem::getFileInfo(const AsciiString& filename, FileInfo *fileInfo, Fi
 		return FALSE;
 	}
 	memset(fileInfo, 0, sizeof(*fileInfo));
+
+	AsciiString aliased;
+	if (instance == 0 && findLooseAlias(filename.str(), aliased) && TheLocalFileSystem->getFileInfo(aliased, fileInfo)) {
+		return TRUE;
+	}
 
 	if (!isHiddenLoose(filename.str()) && !isForeignLoose(filename.str()) && TheLocalFileSystem->getFileInfo(filename, fileInfo)) {
 		if (instance == 0) {
@@ -531,6 +614,163 @@ void FileSystem::hideLoose(const Char* path)
 	// The command line may be read more than once.
 	if (hidden.isNotEmpty() && std::find(s_hiddenLoose.begin(), s_hiddenLoose.end(), hidden) == s_hiddenLoose.end())
 		s_hiddenLoose.push_back(hidden);
+}
+
+//============================================================================
+// FileSystem::aliasLoose
+//============================================================================
+void FileSystem::aliasLoose(const Char* path, const Char* target)
+{
+	LooseAlias alias;
+	for (const Char* c = path; *c != '\0'; ++c)
+		alias.key.concat(static_cast<Char>(toPathKeyChar(*c)));
+	while (alias.key.isNotEmpty() && alias.key.getCharAt(alias.key.getLength() - 1) == '\\')
+		alias.key.removeLastChar();
+	alias.target = target;
+	while (alias.target.isNotEmpty() && isPathSeparator(alias.target.getCharAt(alias.target.getLength() - 1)))
+		alias.target.removeLastChar();
+	if (alias.key.isEmpty() || alias.target.isEmpty())
+		return;
+	// The command line may be read more than once.
+	for (const LooseAlias& known : s_looseAliases)
+		if (known.key == alias.key)
+			return;
+	s_looseAliases.push_back(alias);
+}
+
+//============================================================================
+// FileSystem::setGeneralsFolderOnce
+//============================================================================
+void FileSystem::setGeneralsFolderOnce(const AsciiString& folder)
+{
+	if (s_generalsFolder.isNotEmpty())
+		return;
+	s_generalsFolder = folder;
+	while (s_generalsFolder.isNotEmpty() && isPathSeparator(s_generalsFolder.getCharAt(s_generalsFolder.getLength() - 1)))
+		s_generalsFolder.removeLastChar();
+}
+
+//============================================================================
+// FileSystem::withGeneralsFolder
+//============================================================================
+AsciiString FileSystem::withGeneralsFolder(const AsciiString& path)
+{
+	static const Char GENERALS[] = "<Generals>";
+	const size_t generalsLength = sizeof(GENERALS) - 1;
+	if (strnicmp(path.str(), GENERALS, generalsLength) != 0 || s_generalsFolder.isEmpty())
+		return path;
+	AsciiString out = s_generalsFolder;
+	out.concat(path.str() + generalsLength);
+	return out;
+}
+
+//============================================================================
+// FileSystem::matchesPathPattern
+//============================================================================
+Bool FileSystem::matchesPathPattern(const Char* pattern, const Char* path)
+{
+	return globMatches(patternKey(pattern).str(), patternKey(path).str());
+}
+
+//============================================================================
+// FileSystem::hideInArchives
+//============================================================================
+void FileSystem::hideInArchives(const Char* archivePattern, const Char* pathPattern)
+{
+	ArchiveHide hide;
+	hide.archive = patternKey(archivePattern);
+	hide.path = patternKey(pathPattern);
+	while (hide.path.isNotEmpty() && hide.path.getCharAt(hide.path.getLength() - 1) == '\\')
+		hide.path.removeLastChar();
+	if (hide.archive.isEmpty() || hide.path.isEmpty())
+		return;
+	// The files under the path, at any depth.
+	hide.path.concat("\\*");
+	for (const ArchiveHide& known : s_archiveHides)
+		if (known.archive == hide.archive && known.path == hide.path)
+			return;
+	s_archiveHides.push_back(hide);
+}
+
+Bool FileSystem::hidesInArchives()
+{
+	return !s_archiveHides.empty();
+}
+
+Bool FileSystem::isHiddenInArchive(const AsciiString& archiveName, const AsciiString& path)
+{
+	if (s_archiveHides.empty())
+		return FALSE;
+	const Char* name = archiveName.str();
+	for (const Char* c = name; *c != '\0'; ++c)
+		if (isPathSeparator(*c))
+			name = c + 1;
+	const AsciiString archiveKey = patternKey(name);
+	const AsciiString pathKey = patternKey(path.str());
+	for (const ArchiveHide& hide : s_archiveHides)
+		if (globMatches(hide.archive.str(), archiveKey.str()) && globMatches(hide.path.str(), pathKey.str()))
+			return TRUE;
+	return FALSE;
+}
+
+//============================================================================
+// FileSystem::putArchiveOver
+//============================================================================
+void FileSystem::putArchiveOver(const Char* pattern, const Char* pathPattern)
+{
+	ArchiveOver over;
+	over.archive = pattern;
+	over.path = pathPattern != nullptr ? pathPattern : "";
+	if (over.archive.isEmpty())
+		return;
+	// The command line may be read more than once.
+	for (const ArchiveOver& known : s_archivesOver)
+		if (known.archive == over.archive && known.path == over.path)
+			return;
+	s_archivesOver.push_back(over);
+}
+
+const std::vector<FileSystem::ArchiveOver>& FileSystem::getArchivesOver()
+{
+	return s_archivesOver;
+}
+
+//============================================================================
+// FileSystem::findLooseAlias
+//============================================================================
+Bool FileSystem::findLooseAlias(const Char* filename, AsciiString& target)
+{
+	if (filename == nullptr)
+		return FALSE;
+	const Char* name = filename;
+	if (name[0] == '.' && isPathSeparator(name[1]))
+		name += 2;
+	for (const LooseAlias& alias : s_looseAliases)
+	{
+		const Char* a = alias.key.str();
+		const Char* f = name;
+		while (*a != '\0' && toPathKeyChar(*f) == static_cast<UnsignedByte>(*a))
+		{
+			++a;
+			++f;
+		}
+		if (*a != '\0' || !isPathSeparator(*f))
+			continue;
+		static const Char GENERALS[] = "<Generals>";
+		const size_t generalsLength = sizeof(GENERALS) - 1;
+		if (strnicmp(alias.target.str(), GENERALS, generalsLength) == 0)
+		{
+			if (s_generalsFolder.isEmpty())
+				continue;
+			target = s_generalsFolder;
+			target.concat(alias.target.str() + generalsLength);
+		}
+		else
+			target = alias.target;
+		target.concat(f);
+		return TRUE;
+	}
+	return FALSE;
 }
 
 //============================================================================

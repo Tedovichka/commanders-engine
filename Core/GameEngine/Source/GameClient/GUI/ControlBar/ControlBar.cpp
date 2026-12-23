@@ -43,6 +43,7 @@
 #include "Common/NameKeyGenerator.h"
 #include "Common/Override.h"
 #include "Common/PlayerTemplate.h"
+#include "Common/GameRules.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "Common/ProductionPrerequisite.h"
@@ -414,15 +415,18 @@ void ControlBar::populatePurchaseScience( Player* player )
 	}
 
 #if RTS_GENERALS
-	win = TheWindowManager->winGetWindowFromId( m_contextParent[ CP_PURCHASE_SCIENCE ], TheNameKeyGenerator->nameToKey( "GeneralsExpPoints.wnd:StaticTextLevel" ) );
+	const Bool showsLevel = TRUE;
+#else
+	// redundant to StaticTextTitle in the Zero Hour context, but Generals' window has it: TheSuperHackers @feature
+	// tedovichka 23/12/2026 shown with the rules of Generals (GameRules.h), which its mod uses with that window.
+	const Bool showsLevel = GameRules::generals();
+#endif
+	win = showsLevel ? TheWindowManager->winGetWindowFromId( m_contextParent[ CP_PURCHASE_SCIENCE ], TheNameKeyGenerator->nameToKey( "GeneralsExpPoints.wnd:StaticTextLevel" ) ) : nullptr;
 	if(win)
 	{
 		tempUS.format(TheGameText->fetch("SCIENCE:Rank"), player->getRankLevel());
 		GadgetStaticTextSetText(win, tempUS);
 	}
-#else
-	// redundant to StaticTextTitle in the Zero Hour context
-#endif
 
 	win = TheWindowManager->winGetWindowFromId( m_contextParent[ CP_PURCHASE_SCIENCE ], TheNameKeyGenerator->nameToKey( "GeneralsExpPoints.wnd:ProgressBarExperience" ) );
 	if(win)
@@ -3618,11 +3622,16 @@ Bool ControlBar::hasAnyShortcutSelection() const
 Bool ControlBar::canShowSpecialPowerShortcut() const
 {
 #ifdef RTS_GENERALS
+	const Bool generalsPowers = TRUE;
+#else
+	// TheSuperHackers @feature tedovichka 23/12/2026 And Generals' data on Zero Hour, with the rules of Generals (GameRules.h):
+	// without them its general's powers never showed on the right of the screen.
+	const Bool generalsPowers = GameRules::generals();
+#endif
 	// Special Powers in Generals do not have the ShortcutPower flag set and therefore this function
 	// is satisfied with the presence of a Command Center, which is supposed to host Special Powers.
-	if (ThePlayerList->getLocalPlayer()->findNaturalCommandCenter() != nullptr)
+	if (generalsPowers && ThePlayerList->getLocalPlayer()->findNaturalCommandCenter() != nullptr)
 		return true;
-#endif
 
 	if (hasAnyShortcutSelection())
 		return true;

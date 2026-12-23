@@ -26,7 +26,9 @@
 #include "Common/GameCommon.h"
 #include "Common/MessageStream.h"
 #include "Common/NameKeyGenerator.h"
+#include "Common/Player.h"
 #include "GameClient/Color.h"
+#include "GameClient/CommandersText.h"
 #include "GameClient/Display.h"
 #include "GameClient/DisplayString.h"
 #include "GameClient/DisplayStringManager.h"
@@ -55,6 +57,7 @@ namespace
 	const Color PLAYED = GameMakeColor(196, 160, 72, 255);
 	const Color TARGET = GameMakeColor(150, 190, 230, 255);
 	const Color TEXT = GameMakeColor(235, 230, 215, 255);
+	const Color LOST = GameMakeColor(200, 96, 84, 255);
 	const Color DROP = GameMakeColor(0, 0, 0, 255);
 	/// An order shows at once, and the broadcast's state again once it says the same, or after this.
 	const UnsignedInt ORDER_SHOWN_MS = 3000;
@@ -84,10 +87,16 @@ PlaybackBar::PlaybackBar()
 	, m_trackLeft(0), m_trackRight(0)
 	, m_font(nullptr), m_fontHeight(0)
 	, m_speedText(nullptr), m_timeText(nullptr), m_hoverText(nullptr)
+	, m_resultFont(nullptr), m_resultFontHeight(0)
 	, m_mouseX(-1), m_mouseY(-1)
 	, m_dragging(FALSE)
 	, m_orderPaused(FALSE), m_orderSpeed(1), m_orderedMs(0), m_orderSeek(-1)
 {
+	for (Int i = 0; i < MAX_RESULTS; ++i)
+	{
+		m_resultNames[i] = nullptr;
+		m_resultWords[i] = nullptr;
+	}
 }
 
 PlaybackBar::~PlaybackBar()
@@ -100,6 +109,13 @@ PlaybackBar::~PlaybackBar()
 			TheDisplayStringManager->freeDisplayString(m_timeText);
 		if (m_hoverText)
 			TheDisplayStringManager->freeDisplayString(m_hoverText);
+		for (Int i = 0; i < MAX_RESULTS; ++i)
+		{
+			if (m_resultNames[i])
+				TheDisplayStringManager->freeDisplayString(m_resultNames[i]);
+			if (m_resultWords[i])
+				TheDisplayStringManager->freeDisplayString(m_resultWords[i]);
+		}
 	}
 }
 
@@ -176,14 +192,14 @@ void PlaybackBar::layout()
 	m_trackRight = m_left + m_width - pad;
 }
 
-void PlaybackBar::setText(DisplayString *&string, const UnicodeString &text)
+void PlaybackBar::setText(DisplayString *&string, const UnicodeString &text, GameFont *font)
 {
 	if (string == nullptr)
 	{
 		string = TheDisplayStringManager->newDisplayString();
 		if (string == nullptr)
 			return;
-		string->setFont(m_font);
+		string->setFont(font != nullptr ? font : m_font);
 	}
 	if (string->getText().compare(text) != 0)
 		string->setText(text);
@@ -289,6 +305,70 @@ void PlaybackBar::draw()
 			m_hoverText->draw(tx, m_top - h - 3, TEXT, DROP);
 		}
 	}
+	drawResult(state);
+}
+
+void PlaybackBar::drawResult(const Shown &state)
+{
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	// A playback that cannot go back ends as the game did, with the windows of its end (AuthoritativeClient.cpp).
+	Player *players[MAX_RESULTS];
+	Bool won[MAX_RESULTS];
+	const Int count = state.canGoBack ? AuthoritativeClient::getGameResult(players, won, MAX_RESULTS) : 0;
+	if (count <= 0)
+		return;
+	const Int rowHeight = m_height * 5 / 4;
+	if (m_resultFont == nullptr || m_resultFontHeight != rowHeight)
+	{
+		m_resultFont = FindFontForHeight(BAR_FONT, TRUE, std::max(8, rowHeight - 6));
+		m_resultFontHeight = rowHeight;
+		for (Int i = 0; i < MAX_RESULTS; ++i)
+		{
+			if (m_resultNames[i])
+				m_resultNames[i]->setFont(m_resultFont);
+			if (m_resultWords[i])
+				m_resultWords[i]->setFont(m_resultFont);
+		}
+	}
+	if (m_resultFont == nullptr)
+		return;
+	Int nameWidth = 0;
+	Int wordWidth = 0;
+	for (Int i = 0; i < count; ++i)
+	{
+		setText(m_resultNames[i], players[i]->getPlayerDisplayName(), m_resultFont);
+		setText(m_resultWords[i], UnicodeString(commandersText(won[i] ? CT_PLAYBACK_VICTORY : CT_PLAYBACK_DEFEAT)), m_resultFont);
+		if (m_resultNames[i])
+			nameWidth = std::max(nameWidth, m_resultNames[i]->getWidth());
+		if (m_resultWords[i])
+			wordWidth = std::max(wordWidth, m_resultWords[i]->getWidth());
+	}
+	// Above the bar and the time under the mouse, in the middle of the screen.
+	const Int pad = rowHeight / 2;
+	const Int width = pad + nameWidth + 2 * pad + wordWidth + pad;
+	const Int height = pad + count * rowHeight;
+	const Int left = (TheDisplay->getWidth() - width) / 2;
+	const Int top = std::max(0, m_top - m_height - height);
+	TheDisplay->drawFillRect(left, top, width, height, PANEL);
+	TheDisplay->drawOpenRect(left, top, width, height, 1.0f, PANEL_EDGE);
+	for (Int i = 0; i < count; ++i)
+	{
+		const Int y = top + pad / 2 + i * rowHeight;
+		Int w, h;
+		if (m_resultNames[i])
+		{
+			m_resultNames[i]->getSize(&w, &h);
+			m_resultNames[i]->draw(left + pad, y + (rowHeight - h) / 2, players[i]->getPlayerColor(), DROP);
+		}
+		if (m_resultWords[i])
+		{
+			m_resultWords[i]->getSize(&w, &h);
+			m_resultWords[i]->draw(left + width - pad - w, y + (rowHeight - h) / 2, won[i] ? PLAYED : LOST, DROP);
+		}
+	}
+#else
+	(void)state;
+#endif
 }
 
 Bool PlaybackBar::translate(const GameMessage *msg)

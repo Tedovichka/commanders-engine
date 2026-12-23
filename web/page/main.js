@@ -2027,11 +2027,14 @@ function belongsTo(archive, language) {
 // the player's folder is in the engine's file system). And the cursors of the Community Patch (the files of its index,
 // from v223 on), which the engine reads as files from Data/Cursors of the folder of -mod and never from an archive: the
 // patch's ForceAttackGround is SCCAttack7.ani, which no game folder has (9 Nov 2026: no cursor for a force attack on the
-// ground). Their names are their paths in that folder.
+// ground). Their names are their paths in that folder. TheSuperHackers @bugfix tedovichka 23/12/2026 And the edits of the
+// INI files that mod.ini names (Edits = generals-edits.ini, the mod of C&C Generals' own data), which the engine reads
+// from the same folder: every .ini at the top of the files of the index, as mod.ini. On staging v360 they never reached
+// /mod/ and the engine of a Generals room stopped at its weapons.
 function modWanted(entries, language) {
 	return entries
 		.map((e) => Object.assign({}, e, { name: e.name.replace(/\.copatch$/i, '.big') }))
-		.filter((e) => (/\.big$/i.test(e.name) && belongsTo(e.name, language)) || /^mod\.ini$/i.test(e.name)
+		.filter((e) => (/\.big$/i.test(e.name) && belongsTo(e.name, language)) || /^[^/\\]+\.ini$/i.test(e.name)
 			|| /^data\/cursors\/[^/\\]+\.ani$/i.test(e.name));
 }
 

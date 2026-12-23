@@ -34,6 +34,7 @@
 #include "Common/INI.h"
 #include "Common/ArchiveFileSystem.h"
 #include "Common/INIException.h"
+#include "Common/INIEdits.h"
 #include "Common/INIRules.h"
 
 #include "Common/DamageFX.h"
@@ -80,6 +81,235 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 static Xfer *s_xfer = nullptr;
+
+//-------------------------------------------------------------------------------------------------
+// TheSuperHackers @feature tedovichka 22/12/2026 The check of the data (-checkINI), see INI::isChecking. Its report goes
+// to the console, a line for each finding, as "INI check: <KIND> <file>:<line> [<block>]: <what>". The kinds that stop
+// the game without the check: ERROR, UNKNOWN-BLOCK, MISSING-FILE, SUBSYSTEM. The others it goes past: UNKNOWN-FIELD
+// (skipped), MISSING (a name of a thing that no INI defines, taken as none), DUPLICATE (the block skipped). FILE lines
+// name each INI file read and where it came from, EDITED those the edits of a mod changed, LOOSE the files read from
+// elsewhere for a mod (FileSystem::aliasLoose), UNUSED-EDIT the edits that changed nothing.
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+// TheSuperHackers @feature tedovichka 22/12/2026 The edits of a mod (mod.ini: Edits = <file>), applied to each INI file
+// as it is read, see INIEdits.h.
+//-------------------------------------------------------------------------------------------------
+static IniEdits& theEdits()
+{
+	static IniEdits edits;
+	return edits;
+}
+
+Bool INI::s_checking = FALSE;
+static char s_checkReason[512] = "";
+
+struct CheckCount
+{
+	const char* kind;
+	Bool stops;
+	Int count;
+};
+static CheckCount s_checkCounts[] =
+{
+	{ "ERROR", TRUE, 0 },
+	{ "UNKNOWN-BLOCK", TRUE, 0 },
+	{ "MISSING-FILE", TRUE, 0 },
+	{ "SUBSYSTEM", TRUE, 0 },
+	{ "UNKNOWN-FIELD", FALSE, 0 },
+	{ "MISSING", FALSE, 0 },
+	{ "DUPLICATE", FALSE, 0 },
+	{ "FILE", FALSE, 0 },
+	{ "EDITED", FALSE, 0 },
+	{ "UNUSED-EDIT", FALSE, 0 },
+	{ "LOOSE", FALSE, 0 },
+};
+
+static void writeCheckLine(const char* kind, const char* text)
+{
+	for (CheckCount& c : s_checkCounts)
+		if (strcmp(c.kind, kind) == 0)
+			++c.count;
+	printf("INI check: %s %s\n", kind, text);
+	fflush(stdout);
+}
+
+// The reason noted for the error being reported, else the one given; a note is used once.
+static AsciiString takeCheckReason(const char* otherwise)
+{
+	AsciiString reason = s_checkReason[0] != '\0' ? s_checkReason : otherwise;
+	s_checkReason[0] = '\0';
+	return reason;
+}
+
+AsciiString INI::describeCurrentException()
+{
+	AsciiString what;
+	try
+	{
+		throw;
+	}
+	catch (INIException& e)
+	{
+		what = e.mFailureMessage != nullptr ? e.mFailureMessage : "an INIException";
+		what.trimEnd();
+	}
+	catch (decltype(INI_INVALID_DATA))
+	{
+		// Every error of the reader has this code.
+		what = "a value or name that does not read";
+	}
+	catch (ErrorCode code)
+	{
+		what.format("error code 0x%08X", (UnsignedInt)code);
+	}
+	catch (...)
+	{
+		what = "an exception";
+	}
+	return takeCheckReason(what.str());
+}
+
+// A line of an INI file without the white space around it.
+static AsciiString checkTrimmed(const char* line)
+{
+	AsciiString text = line;
+	text.trim();
+	return text;
+}
+
+// Where a file the INI reads comes from: a loose file of the game folder, or the archive that holds it.
+static AsciiString fileOrigin(const AsciiString& filename)
+{
+	AsciiString from;
+	if (TheLocalFileSystem != nullptr && !FileSystem::isHiddenLoose(filename.str()) && !FileSystem::isForeignLoose(filename.str())
+		&& TheLocalFileSystem->doesFileExist(filename.str()))
+		from = "the game folder, as a loose file";
+	else if (TheArchiveFileSystem != nullptr)
+		from = TheArchiveFileSystem->getArchiveNameForFile(filename);
+	return from;
+}
+
+void INI::noteCheckReason(const char* format, ...)
+{
+	if (!s_checking)
+		return;
+	va_list args;
+	va_start(args, format);
+	vsnprintf(s_checkReason, sizeof(s_checkReason), format, args);
+	va_end(args);
+}
+
+void INI::reportCheck(UnsignedInt lineNum, const char* kind, const char* format, ...)
+{
+	char what[2048];
+	va_list args;
+	va_start(args, format);
+	vsnprintf(what, sizeof(what), format, args);
+	va_end(args);
+	char text[3072];
+	snprintf(text, sizeof(text), "%s:%u [%s]: %s", m_filename.str(), lineNum, m_checkBlock.str(), what);
+	writeCheckLine(kind, text);
+}
+
+void INI::reportMissingReference(const char* kind, const char* name)
+{
+	if (s_checking && name != nullptr && stricmp(name, "None") != 0)
+		reportCheck(m_lineNum, "MISSING", "no INI defines the %s '%s' (taken as none): '%s'", kind, name, checkTrimmed(m_checkLine).str());
+}
+
+void INI::reportCheckOther(const char* kind, const char* format, ...)
+{
+	char text[2048];
+	va_list args;
+	va_start(args, format);
+	vsnprintf(text, sizeof(text), format, args);
+	va_end(args);
+	writeCheckLine(kind, text);
+}
+
+Int INI::finishCheck()
+{
+	for (const std::string& unused : theEdits().unused())
+		reportCheckOther("UNUSED-EDIT", "the edit of line %s changed nothing", unused.c_str());
+	AsciiString counts;
+	Bool stops = FALSE;
+	for (const CheckCount& c : s_checkCounts)
+	{
+		AsciiString one;
+		one.format("%s%s %d", counts.isEmpty() ? "" : ", ", c.kind, c.count);
+		counts.concat(one);
+		if (c.stops && c.count > 0)
+			stops = TRUE;
+	}
+	printf("INI check: done: %s; %s\n", counts.str(), stops ? "the game would stop" : "nothing that stops the game");
+	fflush(stdout);
+	return stops ? 3 : 0;
+}
+
+void INI::addEdits(const char* source, const char* text, size_t size)
+{
+	std::vector<std::string> errors;
+	theEdits().parse(std::string(text, size), errors);
+	for (const std::string& error : errors)
+	{
+		printf("Edits of the INI files '%s': line %s\n", source, error.c_str());
+		if (s_checking)
+			reportCheckOther("ERROR", "%s:%s (an edit that does not read)", source, error.c_str());
+	}
+	fflush(stdout);
+}
+
+Bool INI::checkNextLineIsDeeper(UnsignedInt indent) const
+{
+	unsigned pos = m_readBufferNext;
+	while (pos < m_readBufferUsed)
+	{
+		// White space as readLine makes it: every character from 1 to 32 but the end of the line.
+		UnsignedInt lineIndent = 0;
+		while (pos < m_readBufferUsed && m_readBuffer[pos] != '\n' && m_readBuffer[pos] > 0 && m_readBuffer[pos] <= ' ')
+		{
+			++pos;
+			++lineIndent;
+		}
+		if (pos >= m_readBufferUsed)
+			return FALSE;
+		if (m_readBuffer[pos] == '\n' || m_readBuffer[pos] == ';')
+		{
+			// An empty line or a comment: the next one.
+			while (pos < m_readBufferUsed && m_readBuffer[pos] != '\n')
+				++pos;
+			++pos;
+			continue;
+		}
+		return lineIndent > indent;
+	}
+	return FALSE;
+}
+
+void INI::checkSkipBlock(UnsignedInt indent)
+{
+	while (!m_endOfFile)
+	{
+		readLine();
+		if (m_checkLineIsEnd && m_checkIndent <= indent)
+			return;
+	}
+}
+
+void INI::checkRecover(UnsignedInt lineNum, UnsignedInt indent)
+{
+	if (m_lineNum == lineNum)
+	{
+		// Nothing read past the line: a block it opened is still ahead.
+		if (checkNextLineIsDeeper(indent))
+			checkSkipBlock(indent);
+	}
+	else if (!(m_checkLineIsEnd && m_checkIndent <= indent))
+	{
+		// Stopped inside the block the line opened.
+		checkSkipBlock(indent);
+	}
+}
 
 //-------------------------------------------------------------------------------------------------
 /** This is the table of data types we can have in INI files.  To add a new data type
@@ -189,6 +419,9 @@ INI::INI()
 #ifdef DEBUG_CRASHING
 	m_curBlockStart[0]	= 0;
 #endif
+	m_checkLine[0] = 0;
+	m_checkIndent = 0;
+	m_checkLineIsEnd = FALSE;
 
 }
 
@@ -224,6 +457,11 @@ UnsignedInt INI::loadFileDirectory( AsciiString fileDirName, INILoadType loadTyp
 	const Bool expectFileFound = (loadFlags & LoadFlags_ExpectFileFound) != 0;
 	if (expectFileFound && filesRead == 0)
 	{
+		if (s_checking)
+		{
+			reportCheckOther("MISSING-FILE", "%s: neither the file nor any *.ini in %s\\", iniFile.str(), iniDir.str());
+			return 0;
+		}
 		throw INI_CANT_OPEN_FILE;
 	}
 
@@ -278,6 +516,11 @@ UnsignedInt INI::loadDirectory( AsciiString dirName, INILoadType loadType, Xfer 
 	const Bool expectFileFound = (loadFlags & LoadFlags_ExpectFileFound) != 0;
 	if (expectFileFound && filesRead == 0)
 	{
+		if (s_checking)
+		{
+			reportCheckOther("MISSING-FILE", "no *.ini in %s", dirName.str());
+			return 0;
+		}
 		throw INI_CANT_OPEN_FILE;
 	}
 
@@ -310,6 +553,22 @@ void INI::prepFile( AsciiString filename, INILoadType loadType )
 	m_readBufferNext = 0;
 	m_readBufferUsed = file->size();
 	m_readBuffer = file->readEntireAndClose();
+
+	// TheSuperHackers @feature tedovichka 22/12/2026 The edits of a mod for this file (see INIEdits.h), before the text is read.
+	if (!theEdits().empty() && theEdits().appliesTo(filename.str()))
+	{
+		int changed = 0;
+		const std::string edited = theEdits().apply(filename.str(), std::string(m_readBuffer, m_readBufferUsed), changed);
+		if (changed > 0)
+		{
+			delete[] m_readBuffer;
+			m_readBuffer = NEW char[edited.size() + 1];
+			memcpy(m_readBuffer, edited.data(), edited.size());
+			m_readBufferUsed = (unsigned)edited.size();
+		}
+		if (s_checking && changed > 0)
+			reportCheckOther("EDITED", "%s: %d lines changed by the edits of the mod", filename.str(), changed);
+	}
 
 	// save our filename
 	m_filename = filename;
@@ -383,6 +642,16 @@ UnsignedInt INI::load( AsciiString filename, INILoadType loadType, Xfer *pXfer )
 	setFPMode(); // so we have consistent Real values for GameLogic -MDC
 
 	s_xfer = pXfer;
+	if (s_checking)
+	{
+		if (!TheFileSystem->doesFileExist(filename.str()))
+		{
+			reportCheckOther("MISSING-FILE", "%s", filename.str());
+			return 0;
+		}
+		const AsciiString from = fileOrigin(filename);
+		reportCheckOther("FILE", "%s from %s", filename.str(), from.isEmpty() ? "an unknown place" : from.str());
+	}
 	prepFile(filename, loadType);
 
 	try
@@ -396,6 +665,8 @@ UnsignedInt INI::load( AsciiString filename, INILoadType loadType, Xfer *pXfer )
 			readLine();
 
 			AsciiString currentLine = m_buffer;
+			const UnsignedInt blockLineNum = m_lineNum;
+			const UnsignedInt blockIndent = m_checkIndent;
 
 			// the first word is the type of data we're processing
 			const char *token = strtok( m_buffer, getSeps() );
@@ -408,19 +679,29 @@ UnsignedInt INI::load( AsciiString filename, INILoadType loadType, Xfer *pXfer )
 					static_assert(ARRAY_SIZE(m_curBlockStart) >= ARRAY_SIZE(m_buffer), "Incorrect array size");
 					strcpy(m_curBlockStart, m_buffer);
 					#endif
+					if (s_checking)
+					{
+						m_checkBlock = checkTrimmed(currentLine.str());
+						s_checkReason[0] = '\0';
+					}
 					try {
 						(*parse)( this );
 
 					} catch (...) {
 						DEBUG_CRASH(("Error parsing block '%s' in INI file '%s'", token, m_filename.str()) );
+						if (s_checking)
+						{
+							// A block of the top level always has a body up to its End.
+							const AsciiString what = describeCurrentException();
+							reportCheck(m_lineNum, "ERROR", "the block stops at line %u: %s", m_lineNum, what.str());
+							if (m_lineNum == blockLineNum || !(m_checkLineIsEnd && m_checkIndent <= blockIndent))
+								checkSkipBlock(blockIndent);
+							m_checkBlock.clear();
+							continue;
+						}
 						// TheSuperHackers @feature tedovichka 04/11/2026 The error says where the file came from: a loose
 						// file of the game folder, or the archive that holds it, as the archive of a mod left there.
-						AsciiString from;
-						if (TheLocalFileSystem != nullptr && !FileSystem::isHiddenLoose(m_filename.str()) && !FileSystem::isForeignLoose(m_filename.str())
-							&& TheLocalFileSystem->doesFileExist(m_filename.str()))
-							from = "the game folder, as a loose file";
-						else if (TheArchiveFileSystem != nullptr)
-							from = TheArchiveFileSystem->getArchiveNameForFile(m_filename);
+						const AsciiString from = fileOrigin(m_filename);
 						char buff[1024];
 						snprintf(buff, ARRAY_SIZE(buff), "Error parsing INI file '%s'%s%s (Line: '%s')\n",
 							m_filename.str(), from.isEmpty() ? "" : " of ", from.str(), currentLine.str());
@@ -430,11 +711,29 @@ UnsignedInt INI::load( AsciiString filename, INILoadType loadType, Xfer *pXfer )
 					#ifdef DEBUG_CRASHING
 						strcpy(m_curBlockStart, "NO_BLOCK");
 					#endif
+					if (s_checking)
+					{
+						// A block that its parser left unread, as a weapon defined twice: past its body.
+						if (m_lineNum == blockLineNum && checkNextLineIsDeeper(blockIndent))
+						{
+							reportCheck(blockLineNum, "DUPLICATE", "the block is not read (defined before?), skipped");
+							checkSkipBlock(blockIndent);
+						}
+						m_checkBlock.clear();
+					}
 				}
 				else
 				{
 					DEBUG_CRASH( ("[LINE: %d - FILE: '%s'] Unknown block '%s'",
 														 getLineNum(), getFilename().str(), token ) );
+					if (s_checking)
+					{
+						m_checkBlock = checkTrimmed(currentLine.str());
+						reportCheck(blockLineNum, "UNKNOWN-BLOCK", "'%s' is no block of this game", token);
+						checkRecover(blockLineNum, blockIndent);
+						m_checkBlock.clear();
+						continue;
+					}
 					throw INI_UNKNOWN_TOKEN;
 				}
 
@@ -543,6 +842,17 @@ void INI::readLine()
 		{
 			DEBUG_CRASH( ("Buffer too small (%d) and was truncated, increase INI_MAX_CHARS_PER_LINE", INI_MAX_CHARS_PER_LINE) );
 		}
+	}
+
+	if (s_checking)
+	{
+		// The line as it was, its indent and whether it ends a block, for the check's report and its way past an error.
+		strcpy(m_checkLine, m_buffer);
+		const char* c = m_buffer;
+		while (*c == ' ')
+			++c;
+		m_checkIndent = (UnsignedInt)(c - m_buffer);
+		m_checkLineIsEnd = strnicmp(c, getEndToken(), 3) == 0 && (c[3] == '\0' || c[3] == ' ' || c[3] == '=');
 	}
 
 	if (s_xfer)
@@ -1268,6 +1578,8 @@ void INI::parseThingTemplate( INI* ini, void * /*instance*/, void *store, const 
 	{
 		const ThingTemplate *tt = TheThingFactory->findTemplate(token);	// could be null!
 		DEBUG_ASSERTCRASH(tt, ("ThingTemplate %s not found!",token));
+		if (tt == nullptr)
+			ini->reportMissingReference("Object", token);
 		// assign it, even if null!
 		*theThingTemplate = tt;
 	}
@@ -1292,6 +1604,8 @@ void INI::parseArmorTemplate( INI* ini, void * /*instance*/, void *store, const 
 	{
 		const ArmorTemplate *tt = TheArmorStore->findArmorTemplate(token);	// could be null!
 		DEBUG_ASSERTCRASH(tt, ("ArmorTemplate %s not found!",token));
+		if (tt == nullptr)
+			ini->reportMissingReference("Armor", token);
 		// assign it, even if null!
 		*theArmorTemplate = tt;
 	}
@@ -1310,6 +1624,8 @@ void INI::parseWeaponTemplate( INI* ini, void * /*instance*/, void *store, const
 
 	const WeaponTemplate *tt = TheWeaponStore->findWeaponTemplate(token);	// could be null!
 	DEBUG_ASSERTCRASH(tt || stricmp(token, "None") == 0, ("WeaponTemplate %s not found!",token));
+	if (tt == nullptr)
+		ini->reportMissingReference("Weapon", token);
 	// assign it, even if null!
 	*theWeaponTemplate = tt;
 
@@ -1327,6 +1643,8 @@ void INI::parseFXList( INI* ini, void * /*instance*/, void *store, const void* /
 
 	const FXList *fxl = TheFXListStore->findFXList(token);	// could be null!
 	DEBUG_ASSERTCRASH(fxl != nullptr || stricmp(token, "None") == 0, ("FXList %s not found!",token));
+	if (fxl == nullptr)
+		ini->reportMissingReference("FXList", token);
 	// assign it, even if null!
 	*theFXList = fxl;
 
@@ -1341,6 +1659,8 @@ void INI::parseParticleSystemTemplate( INI *ini, void * /*instance*/, void *stor
 
 	const ParticleSystemTemplate *pSystemT = TheParticleSystemManager->findTemplate( AsciiString( token ) );
 	DEBUG_ASSERTCRASH( pSystemT || stricmp( token, "None" ) == 0, ("ParticleSystem %s not found!",token) );
+	if (pSystemT == nullptr)
+		ini->reportMissingReference("ParticleSystem", token);
 
 	typedef const ParticleSystemTemplate* ConstParticleSystemTemplatePtr;
 	ConstParticleSystemTemplatePtr* theParticleSystemTemplate = (ConstParticleSystemTemplatePtr*)store;
@@ -1367,6 +1687,8 @@ void INI::parseDamageFX( INI* ini, void * /*instance*/, void *store, const void*
 	{
 		const DamageFX *fxl = TheDamageFXStore->findDamageFX(token);	// could be null!
 		DEBUG_ASSERTCRASH(fxl, ("DamageFX %s not found!",token));
+		if (fxl == nullptr)
+			ini->reportMissingReference("DamageFX", token);
 		// assign it, even if null!
 		*theDamageFX = fxl;
 	}
@@ -1385,6 +1707,8 @@ void INI::parseObjectCreationList( INI* ini, void * /*instance*/, void *store, c
 
 	const ObjectCreationList *ocl = TheObjectCreationListStore->findObjectCreationList(token);	// could be null!
 	DEBUG_ASSERTCRASH(ocl || stricmp(token, "None") == 0, ("ObjectCreationList %s not found!",token));
+	if (ocl == nullptr)
+		ini->reportMissingReference("ObjectCreationList", token);
 	// assign it, even if null!
 	*theObjectCreationList = ocl;
 
@@ -1405,6 +1729,8 @@ void INI::parseUpgradeTemplate( INI* ini, void * /*instance*/, void *store, cons
 
 	const UpgradeTemplate *uu = TheUpgradeCenter->findUpgrade( token );
 	DEBUG_ASSERTCRASH( uu || stricmp( token, "None" ) == 0, ("Upgrade %s not found!",token) );
+	if (uu == nullptr)
+		ini->reportMissingReference("Upgrade", token);
 
 	typedef const UpgradeTemplate* ConstUpgradeTemplatePtr;
 	ConstUpgradeTemplatePtr* theUpgradeTemplate = (ConstUpgradeTemplatePtr *)store;
@@ -1428,6 +1754,7 @@ void INI::parseSpecialPowerTemplate( INI* ini, void * /*instance*/, void *store,
 	if( !sPowerT && stricmp( token, "None" ) != 0 )
 	{
 		DEBUG_CRASH( ("[LINE: %d in '%s'] Specialpower %s not found!", ini->getLineNum(), ini->getFilename().str(), token) );
+		ini->reportMissingReference("SpecialPower", token);
 	}
 
 	typedef const SpecialPowerTemplate* ConstSpecialPowerTemplatePtr;
@@ -1551,6 +1878,9 @@ void INI::initFromINIMulti( void *what, const MultiIniFieldParse& parseTableList
 
 		// read next line
 		readLine();
+		const UnsignedInt fieldLineNum = m_lineNum;
+		const UnsignedInt fieldIndent = m_checkIndent;
+		const AsciiString fieldLine = s_checking ? checkTrimmed(m_checkLine) : AsciiString::TheEmptyString;
 
 		// check for end token
 		const char* field = strtok( m_buffer, INI::getSeps() );
@@ -1572,6 +1902,8 @@ void INI::initFromINIMulti( void *what, const MultiIniFieldParse& parseTableList
 					if (parse)
 					{
 						// parse this block and check for parse errors
+						if (s_checking)
+							s_checkReason[0] = '\0';
 						try {
 
 						(*parse)( this, what, (char *)what + offset + parseTableList.getNthExtraOffset(ptIdx), userData );
@@ -1579,6 +1911,15 @@ void INI::initFromINIMulti( void *what, const MultiIniFieldParse& parseTableList
 						} catch (...) {
 							DEBUG_CRASH( ("[LINE: %d - FILE: '%s'] Error reading field '%s' of block '%s'",
 																 INI::getLineNum(), INI::getFilename().str(), field, m_curBlockStart) );
+
+							if (s_checking)
+							{
+								const AsciiString what = describeCurrentException();
+								reportCheck(fieldLineNum, "ERROR", "'%s' does not read: %s", fieldLine.str(), what.str());
+								checkRecover(fieldLineNum, fieldIndent);
+								found = true;
+								break;
+							}
 
 
 							char buff[1024];
@@ -1597,6 +1938,18 @@ void INI::initFromINIMulti( void *what, const MultiIniFieldParse& parseTableList
 				{
 					DEBUG_CRASH( ("[LINE: %d - FILE: '%s'] Unknown field '%s' in block '%s'",
 														 INI::getLineNum(), INI::getFilename().str(), field, m_curBlockStart) );
+					if (s_checking)
+					{
+						if (checkNextLineIsDeeper(fieldIndent))
+						{
+							// Its lines would be unknown fields too, and its End would end the block above.
+							reportCheck(fieldLineNum, "ERROR", "unknown field '%s' opens a block, which ends the block above early: '%s'",
+								field, fieldLine.str());
+							checkSkipBlock(fieldIndent);
+						}
+						else
+							reportCheck(fieldLineNum, "UNKNOWN-FIELD", "'%s' is no field here, the game skips it: '%s'", field, fieldLine.str());
+					}
 				}
 
 			}
@@ -1610,6 +1963,11 @@ void INI::initFromINIMulti( void *what, const MultiIniFieldParse& parseTableList
 			done = TRUE;
 			DEBUG_CRASH( ("Error parsing block '%s', in INI file '%s'.  Missing '%s' token",
 												 m_curBlockStart, getFilename().str(), getEndToken()) );
+			if (s_checking)
+			{
+				reportCheck(m_lineNum, "ERROR", "the file ends before the End of the block");
+				break;
+			}
 			throw INI_MISSING_END_TOKEN;
 
 		}
@@ -1623,7 +1981,10 @@ void INI::initFromINIMulti( void *what, const MultiIniFieldParse& parseTableList
 {
 	const char *token = ::strtok(nullptr, seps);
 	if (!token)
+	{
+		noteCheckReason("a value is missing");
 		throw INI_INVALID_DATA;
+	}
 	return token;
 }
 
@@ -1637,7 +1998,15 @@ void INI::initFromINIMulti( void *what, const MultiIniFieldParse& parseTableList
 //-------------------------------------------------------------------------------------------------
 /*static*/ ScienceType INI::scanScience(const char* token)
 {
-	return TheScienceStore->friend_lookupScience( token );
+	try
+	{
+		return TheScienceStore->friend_lookupScience( token );
+	}
+	catch (...)
+	{
+		noteCheckReason("no INI defines the science '%s'", token);
+		throw;
+	}
 }
 
 #if USE_STD_FROM_CHARS_PARSING
@@ -1780,6 +2149,7 @@ Type scanType(const char* tokenString)
 	}
 
 	DEBUG_CRASH(("token %s is not a valid member of the index list",token));
+	noteCheckReason("'%s' is no name of this list", token);
 	throw INI_INVALID_DATA;
 	return 0;	// never executed, but keeps compiler happy
 
@@ -1803,6 +2173,7 @@ Type scanType(const char* tokenString)
 	}
 
 	DEBUG_CRASH(("token %s is not a valid member of the lookup list",token));
+	noteCheckReason("'%s' is no name of this list", token);
 	throw INI_INVALID_DATA;
 	return 0;	// never executed, but keeps compiler happy
 

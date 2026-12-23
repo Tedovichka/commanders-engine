@@ -29,6 +29,7 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/GameRules.h"
 #include "Common/BitFlagsIO.h"
 #include "Common/CRCDebug.h"
 #include "Common/DamageFX.h"
@@ -311,7 +312,8 @@ Real ActiveBody::estimateDamage( DamageInfoInput& damageInfo ) const
 			return 0.0f;
 	}
 
-	if( damageInfo.m_damageType == DAMAGE_SNIPER )
+	// TheSuperHackers @feature tedovichka 22/12/2026 Retail Generals has no such case: its armor decides (GameRules.h).
+	if( damageInfo.m_damageType == DAMAGE_SNIPER && !GameRules::generals() )
 	{
 		if( getObject()->isKindOf( KINDOF_STRUCTURE ) && getObject()->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) )
 		{
