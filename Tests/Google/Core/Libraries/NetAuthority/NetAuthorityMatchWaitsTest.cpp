@@ -408,11 +408,132 @@ TEST(NetAuthorityMatchWaits, TheSoloPauseLastsUntilThePlayerGoesOn)
 	EXPECT_TRUE(match.host.destroyed.empty());
 }
 
-// The pause of a solo match that runs its soloPauseSeconds out ends the match, as if he had left: his base blows up, he
-// is out of the game, and the server learns that it ends the match.
+// The player of a solo match who does not come back in time keeps his game: the match ends as saved, his base stands.
+TEST(NetAuthorityMatchWaits, ASoloMatchWhosePlayerDoesNotComeBackEndsAsSaved)
+{
+	SoloMatch match;
+	match.timedOut(0);
+	match.seconds(20);
+	EXPECT_EQ(match.waits.getSaveExitAgreedBy(), -1);
+	EXPECT_TRUE(match.inGame[0]);
+	match.frames(1);
+	EXPECT_EQ(match.waits.getSaveExitAgreedBy(), 0);
+	EXPECT_TRUE(match.host.said("the solo match of slot 0, who is away, ends as saved"));
+	match.frames(5);
+	EXPECT_EQ(match.waits.getSaveExitAgreedBy(), 0);
+	EXPECT_TRUE(match.inGame[0]);
+	EXPECT_TRUE(match.host.destroyed.empty());
+
+	// So it is for one who loses the connection with no waiting time left.
+	SoloMatch spent;
+	spent.silent(0);
+	spent.seconds(21);
+	EXPECT_EQ(spent.waits.getSaveExitAgreedBy(), -1);
+	spent.timedOut(0);
+	EXPECT_EQ(spent.waits.getSaveExitAgreedBy(), 0);
+	EXPECT_TRUE(spent.host.destroyed.empty());
+}
+
+// The save fails, or does not come: he left the match, once, as before.
+TEST(NetAuthorityMatchWaits, ASoloMatchWithoutItsSaveEndsAsOneHeLeft)
+{
+	SoloMatch failed;
+	failed.timedOut(0);
+	failed.seconds(21);
+	ASSERT_EQ(failed.waits.getSaveExitAgreedBy(), 0);
+	failed.waits.saveExitFailed();
+	failed.frames(1);
+	EXPECT_EQ(failed.waits.getSaveExitAgreedBy(), -1);
+	EXPECT_EQ(failed.host.destroyed, std::vector<int>({ 0 }));
+	EXPECT_FALSE(failed.inGame[0]);
+
+	SoloMatch never;
+	never.timedOut(0);
+	never.seconds(20 + 9);
+	EXPECT_EQ(never.waits.getSaveExitAgreedBy(), 0);
+	never.seconds(2);
+	EXPECT_TRUE(never.host.said("the save that ends the solo match did not come"));
+	EXPECT_EQ(never.waits.getSaveExitAgreedBy(), -1);
+	EXPECT_EQ(never.host.destroyed, std::vector<int>({ 0 }));
+
+	// A match that only began is not worth one.
+	SoloMatch young;
+	young.waits.setSoloSaveWorth(false);
+	young.timedOut(0);
+	young.seconds(21);
+	EXPECT_EQ(young.waits.getSaveExitAgreedBy(), -1);
+	EXPECT_EQ(young.host.destroyed, std::vector<int>({ 0 }));
+}
+
+// Leaving on purpose and giving up stay a surrender, a defeated player leaves nothing to go on with, and a match of two
+// people ends for the one who is away as before.
+TEST(NetAuthorityMatchWaits, OnlyTheOneAwayFromASoloMatchHasItSaved)
+{
+	SoloMatch left;
+	left.waits.onDisconnected(0, true, false, left.inGame);
+	EXPECT_EQ(left.waits.getSaveExitAgreedBy(), -1);
+	EXPECT_EQ(left.host.destroyed, std::vector<int>({ 0 }));
+
+	SoloMatch gaveUp;
+	gaveUp.timedOut(0);
+	gaveUp.waits.onGaveUp(0, gaveUp.inGame);
+	gaveUp.frames(1);
+	EXPECT_EQ(gaveUp.waits.getSaveExitAgreedBy(), -1);
+	EXPECT_EQ(gaveUp.host.destroyed, std::vector<int>({ 0 }));
+
+	SoloMatch beaten;
+	beaten.timedOut(0);
+	beaten.facts[0].defeated = true;
+	beaten.frames(1);
+	EXPECT_EQ(beaten.waits.getSaveExitAgreedBy(), -1);
+	EXPECT_EQ(beaten.host.destroyed, std::vector<int>({ 0 }));
+
+	Match two(2);
+	two.timedOut(1);
+	two.seconds(21);
+	EXPECT_EQ(two.waits.getSaveExitAgreedBy(), -1);
+	EXPECT_EQ(two.host.destroyed, std::vector<int>({ 1 }));
+	two.waits.onLeftForAnother(0, false, two.inGame);
+	EXPECT_EQ(two.host.destroyed, std::vector<int>({ 1, 0 }));
+}
+
+// The player of a solo pause starts another match while he is away: this one ends as saved at once, its day not waited for.
+TEST(NetAuthorityMatchWaits, ANewMatchOfThePlayerEndsHisSoloMatchAsSaved)
+{
+	SoloMatch match;
+	match.pause();
+	match.timedOut(0);
+	match.seconds(60);
+	EXPECT_EQ(match.waits.getSaveExitAgreedBy(), -1);
+	match.waits.onLeftForAnother(0, false, match.inGame);
+	match.frames(1);
+	EXPECT_EQ(match.waits.getSaveExitAgreedBy(), 0);
+	EXPECT_EQ(match.waits.getAgreedPauseFramesLeft(), 0u);
+	EXPECT_TRUE(match.host.destroyed.empty());
+	match.waits.saveExitFailed();
+	match.frames(1);
+	EXPECT_EQ(match.host.destroyed, std::vector<int>({ 0 }));
+}
+
+// The pause of a solo match that runs its soloPauseSeconds out ends the match as saved.
+TEST(NetAuthorityMatchWaits, ASoloPauseThatRunsItsTimeOutEndsTheMatchAsSaved)
+{
+	SoloMatch match;
+	match.pause();
+	match.frames(3600 * FPS - 1);
+	EXPECT_EQ(match.waits.getAgreedPauseFramesLeft(), 0u);
+	EXPECT_EQ(match.waits.getSaveExitAgreedBy(), 0);
+	EXPECT_FALSE(match.waits.hasSoloPauseRunOut());
+	EXPECT_TRUE(match.host.destroyed.empty());
+	EXPECT_TRUE(match.inGame[0]);
+}
+
+// One that is not worth a save ends as if he had left: his base blows up, he is out of the game, and the server learns
+// that it ends the match.
 TEST(NetAuthorityMatchWaits, ASoloPauseThatRunsItsTimeOutEndsTheMatch)
 {
 	SoloMatch match;
+	match.waits.setSoloSaveWorth(false);
 	match.pause();
 	match.frames(3600 * FPS - 2);
 	EXPECT_EQ(match.waits.getAgreedPauseFramesLeft(), 1u);
@@ -461,6 +582,7 @@ TEST(NetAuthorityMatchWaits, ThePlayerOfASoloPauseMayGoAwayWhileItLasts)
 
 	// Away again in a new pause, with his rejoin window spent: it waits for him; he does not come back in time.
 	SoloMatch spent;
+	spent.waits.setSoloSaveWorth(false);
 	spent.silent(0);
 	spent.seconds(21);
 	EXPECT_EQ(spent.waits.getPauseLeft(0), 0u);

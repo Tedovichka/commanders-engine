@@ -252,17 +252,31 @@ UnsignedInt s_totalPrivateEventsQueued = 0;
 Player* playerOfSlot(Int slot);
 
 // The slots of the players who gave the match up in the lobby while their game was closed: the lobby, or
-// the game node, writes them into <config>.leave, a line each, which this takes and removes.
-std::vector<Int> takeLeavingSlots(const std::string& configPath)
+// the game node, writes them into <config>.leave, a line each, which this takes and removes. "<slot> save" is the player of a
+// match against computer players who starts another one: his match ends as saved.
+struct LeavingSlot
 {
-	std::vector<Int> slots;
+	Int slot;
+	Bool save;
+};
+
+std::vector<LeavingSlot> takeLeavingSlots(const std::string& configPath)
+{
+	std::vector<LeavingSlot> slots;
 	const std::string path = configPath + ".leave";
 	FILE* file = std::fopen(path.c_str(), "r");
 	if (file == nullptr)
 		return slots;
-	int slot;
-	while (std::fscanf(file, "%d", &slot) == 1)
-		slots.push_back(slot);
+	char line[64];
+	while (std::fgets(line, sizeof(line), file) != nullptr)
+	{
+		LeavingSlot leaving;
+		char word[16] = "";
+		if (std::sscanf(line, "%d %15s", &leaving.slot, word) < 1)
+			continue;
+		leaving.save = std::strcmp(word, "save") == 0;
+		slots.push_back(leaving);
+	}
 	std::fclose(file);
 	std::remove(path.c_str());
 	return slots;
@@ -5898,6 +5912,7 @@ Int AuthoritativeServer::run()
 	Bool savedExit = FALSE;
 	uint32_t lastSaveAskFrame = 0;
 	const uint32_t SAVE_ASK_SECONDS = 5;
+	const UnsignedInt SOLO_SAVE_WORTH_SECONDS = 60;
 	const std::string logicSettings = logicSettingsOf(settings);
 	std::vector<MatchWaits::SlotFacts> slotFacts(MAX_SLOTS);
 	ReplicatedPause sentPause;
@@ -5947,6 +5962,9 @@ Int AuthoritativeServer::run()
 
 		logRejects(server);
 
+		// A match against computer players of less than a minute is not worth a save: its player starts it anew.
+		waits.setSoloSaveWorth(TheGameLogic->isInGame() && TheGameLogic->getFrame() >= SOLO_SAVE_WORTH_SECONDS * LOGICFRAMES_PER_SECOND);
+
 		const std::vector<Disconnection> departures = server.takeDisconnections();
 		for (size_t i = 0; i < departures.size(); ++i)
 		{
@@ -5962,9 +5980,14 @@ Int AuthoritativeServer::run()
 		// Players who gave the match up in the lobby leave it as if on purpose: a surrender.
 		if (serverFrame % FRAMES_PER_SECOND == 0)
 		{
-			const std::vector<Int> leaving = takeLeavingSlots(s_configPath);
+			const std::vector<LeavingSlot> leaving = takeLeavingSlots(s_configPath);
 			for (size_t i = 0; i < leaving.size(); ++i)
-				waits.onGaveUp(leaving[i], inGame);
+			{
+				if (leaving[i].save)
+					waits.onLeftForAnother(leaving[i].slot, isDefeated(leaving[i].slot), inGame);
+				else
+					waits.onGaveUp(leaving[i].slot, inGame);
+			}
 		}
 
 		// The votes about the players that the game waits for come with the commands, and go no further.
@@ -6444,7 +6467,7 @@ Int AuthoritativeServer::run()
 					{
 						savedExit = TRUE;
 						status.setSavedExit(name);
-						AuthorityLog("every player agreed to save and exit: the match ends as saved in %s", name);
+						AuthorityLog("the match ends as saved in %s", name);
 						gameRunning = FALSE;
 					}
 					else

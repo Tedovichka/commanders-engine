@@ -43,6 +43,7 @@ struct WaitTimes
 	uint32_t pauseSeconds = 60;          ///< The pause the players agreed to
 	uint32_t soloPauseSeconds = 86400;   ///< The longest pause of a match of one human against computer players
 	uint32_t pauseRequestSeconds = 30;   ///< The time to agree to a pause that a player asked for
+	uint32_t soloSaveSeconds = 10;       ///< The time to write the save of a solo match whose player went away
 };
 
 /// What the waits do to the game: the lines for the log, and the slots whose bases blow up as they leave.
@@ -83,12 +84,17 @@ public:
 	/// soloPauseSeconds, and does not end by itself after pauseSeconds. Set before the first update().
 	void setSolo(bool solo) { m_solo = solo; }
 	bool isSolo() const { return m_solo; }
+	/// Whether a solo match has gone on long enough to be worth a save when its player goes away.
+	void setSoloSaveWorth(bool worth) { m_soloSaveWorth = worth; }
 
 	/// A connection of a player in the game ended. Leaving on purpose is surrender, so is a connection lost with no
 	/// waiting time left or by a defeated player; otherwise the game waits for him to connect again.
 	void onDisconnected(int slot, bool requested, bool defeated, std::vector<bool>& inGame);
 	/// A player gave the match up in the lobby: a surrender.
 	void onGaveUp(int slot, std::vector<bool>& inGame);
+	/// The player of a solo match, who is away, starts another one: this one ends as saved. A match of more people, which is
+	/// not his to end, takes it for giving up.
+	void onLeftForAnother(int slot, bool defeated, std::vector<bool>& inGame);
 
 	enum Vote
 	{
@@ -129,7 +135,8 @@ public:
 	uint32_t getSaveExitRequestFramesLeft() const { return m_saveExitRequestLeft; }
 	const std::set<int>& getSaveExitApprovals() const { return m_saveExitApprovals; }
 	/// Every player agreed: the slot who asked, -1 while not. The server saves the game and ends the match as saved; no other
-	/// is asked for meanwhile.
+	/// is asked for meanwhile. So ends a solo match too whose player does not come back in time, for him to go on with it
+	/// from his saves; a save that fails or does not come in soloSaveSeconds ends it as one that he left.
 	int getSaveExitAgreedBy() const { return m_saveExitAgreedBy; }
 	/// The save of the agreed save and exit could not be made: the match goes on, and another may be asked for.
 	void saveExitFailed() { m_saveExitAgreedBy = -1; }
@@ -139,6 +146,8 @@ public:
 
 private:
 	void logf(const char* format, ...);
+	/// Asks for the save that ends the solo match of the slot; false when the match is not solo or had its one try.
+	bool saveSolo(int slot);
 
 	WaitTimes m_times;
 	MatchWaitsHost& m_host;
@@ -163,6 +172,9 @@ private:
 	uint32_t m_saveExitRequestLeft = 0;
 	std::set<int> m_saveExitApprovals;
 	int m_saveExitAgreedBy = -1;
+	bool m_soloSaveWorth = true;
+	bool m_soloSaveTried = false;
+	uint32_t m_soloSaveLeft = 0;             ///< The time left for the save that ends a solo match, in frames
 	std::set<int> m_voters;
 	std::vector<Waiting> m_waiting;
 };

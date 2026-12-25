@@ -55,6 +55,11 @@ void MatchWaits::onDisconnected(int slot, bool requested, bool defeated, std::ve
 		return;
 	// The player of a solo match may go away while his pause lasts, with or without waiting time left.
 	const bool soloPause = m_solo && m_agreedPauseLeft > 0;
+	if (!requested && !defeated && !soloPause && m_pauseLeft[index] == 0 && saveSolo(slot))
+	{
+		m_awaitingRejoin[index] = true;
+		return;
+	}
 	if (requested || (m_pauseLeft[index] == 0 && !soloPause) || defeated)
 	{
 		// Leaving on purpose is surrender. So is running out of waiting time.
@@ -85,6 +90,37 @@ void MatchWaits::onGaveUp(int slot, std::vector<bool>& inGame)
 	m_host.selfDestruct(slot);
 	inGame[index] = false;
 	m_awaitingRejoin[index] = false;
+}
+
+void MatchWaits::onLeftForAnother(int slot, bool defeated, std::vector<bool>& inGame)
+{
+	const size_t index = static_cast<size_t>(slot);
+	if (slot < 0 || index >= inGame.size() || !inGame[index])
+		return;
+	if (defeated || !m_awaitingRejoin[index] || !saveSolo(slot))
+	{
+		onGaveUp(slot, inGame);
+		return;
+	}
+	logf("slot %d starts another match", slot);
+	// The pause of the match ends with it.
+	m_agreedPauseLeft = 0;
+	m_pauseLeft[index] = 0;
+	m_pausedBySlot = -1;
+	m_resumeVotes.clear();
+}
+
+bool MatchWaits::saveSolo(int slot)
+{
+	if (!m_solo || !m_soloSaveWorth || m_soloSaveTried)
+		return false;
+	m_soloSaveTried = true;
+	m_soloSaveLeft = m_times.soloSaveSeconds * m_times.framesPerSecond;
+	m_saveExitAgreedBy = slot;
+	m_saveExitRequestSlot = -1;
+	m_saveExitApprovals.clear();
+	logf("the solo match of slot %d, who is away, ends as saved", slot);
+	return true;
 }
 
 void MatchWaits::onVote(int voter, Vote vote, int target, const std::vector<bool>& inGame)
@@ -147,6 +183,12 @@ void MatchWaits::update(const std::vector<SlotFacts>& facts, int playerSlots, st
 			m_voters.insert(slot);
 	}
 	const uint32_t votesNeeded = m_voters.empty() ? 0 : static_cast<uint32_t>(m_voters.size() / 2 + 1);
+	// The save that ends a solo match comes at once, or not at all, as in a game that is over: then he left the match.
+	if (m_soloSaveLeft > 0 && m_saveExitAgreedBy >= 0 && --m_soloSaveLeft == 0)
+	{
+		logf("the save that ends the solo match did not come");
+		m_saveExitAgreedBy = -1;
+	}
 	// While the pause of a solo match lasts, its player may be away: his waiting time neither runs nor needs to be left.
 	const bool soloPause = m_solo && m_agreedPauseLeft > 0;
 
@@ -173,6 +215,9 @@ void MatchWaits::update(const std::vector<SlotFacts>& facts, int playerSlots, st
 		{
 			m_kickVotes[index].clear();
 			m_waitVotes[index].clear();
+			// The match of one player ends as saved, for him to go on with; it does so within the frame of the save.
+			if (m_awaitingRejoin[index] && !fact.defeated && ((m_solo && m_saveExitAgreedBy >= 0) || saveSolo(slot)))
+				continue;
 			if (m_awaitingRejoin[index])
 			{
 				logf("slot %d did not come back in time", slot);
@@ -295,12 +340,18 @@ void MatchWaits::update(const std::vector<SlotFacts>& facts, int playerSlots, st
 		}
 		else if (--m_agreedPauseLeft == 0 && m_solo)
 		{
-			// The pause of a solo match does not end by itself: its player leaves the match, which ends.
+			// The pause of a solo match does not end by itself: its player leaves the match, which ends as saved.
+			bool saved = false;
 			for (int slot = 0; slot < slots && slot < playerSlots; ++slot)
 			{
 				const size_t index = static_cast<size_t>(slot);
 				if (!inGame[index])
 					continue;
+				if (!facts[index].defeated && saveSolo(slot))
+				{
+					saved = true;
+					continue;
+				}
 				logf("the pause of the solo match ran its %u seconds out: slot %d leaves the match",
 					static_cast<unsigned>(m_times.soloPauseSeconds), slot);
 				m_host.selfDestruct(slot);
@@ -312,7 +363,7 @@ void MatchWaits::update(const std::vector<SlotFacts>& facts, int playerSlots, st
 					[slot](const Waiting& waiting) { return waiting.slot == slot; }), m_waiting.end());
 				m_voters.erase(slot);
 			}
-			m_soloPauseRanOut = true;
+			m_soloPauseRanOut = !saved;
 		}
 		if (m_agreedPauseLeft == 0)
 		{
