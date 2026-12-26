@@ -2127,6 +2127,20 @@ private:
 					}
 					break;
 				}
+				case ENGINE_EVENT_FORMATION:
+				{
+					UnsignedInt id;
+					Bool formed;
+					if (ReadFormationEvent(events[i], id, formed))
+					{
+						if (formed)
+							m_formed.insert(static_cast<ObjectID>(id));
+						else
+							m_formed.erase(static_cast<ObjectID>(id));
+						showFormation(static_cast<ObjectID>(id), formed);
+					}
+					break;
+				}
 				case ENGINE_EVENT_ANIMATION:
 				{
 					// The model conditions of the animation come with a snapshot, maybe a little later (timeAnimations).
@@ -2539,6 +2553,15 @@ private:
 				m_radarDisabledByServer = true;
 			}
 		}
+	}
+
+	// The letter beside the selected units of a formation (Drawable::drawUIText) asks only whether they have a formation.
+	// A unit whose snapshot is still on its way gets it as it is made (m_formed).
+	void showFormation(ObjectID id, Bool formed)
+	{
+		Object* object = TheGameLogic->findObjectByID(id);
+		if (object != nullptr)
+			object->setFormationID(formed ? static_cast<FormationID>(NO_FORMATION_ID + 1) : NO_FORMATION_ID);
 	}
 
 	// Production queues, upgrades and special power timers of the player's own objects,
@@ -3146,6 +3169,7 @@ private:
 				m_applied.erase(static_cast<EntityId>(object->getID()));
 				m_owned.erase(object->getID());
 				m_ownedDirty.erase(object->getID());
+				m_formed.erase(object->getID());
 			}
 		}
 		if (indexed)
@@ -3168,6 +3192,8 @@ private:
 			m_applied.erase(it->first);
 			if (m_owned.count(static_cast<ObjectID>(it->first)) != 0)
 				m_ownedDirty.insert(static_cast<ObjectID>(it->first));
+			if (m_formed.count(static_cast<ObjectID>(it->first)) != 0)
+				showFormation(static_cast<ObjectID>(it->first), TRUE);
 		}
 
 		// Containers can come later in the view than their riders, so this runs once all exist.
@@ -4337,6 +4363,7 @@ private:
 	Int m_radarAdded;
 	std::map<ObjectID, ReplicatedOwnedObject> m_owned;
 	std::set<ObjectID> m_ownedDirty;
+	std::set<ObjectID> m_formed;       ///< The player's units in a formation that he made
 	std::set<ObjectID> m_ownedKnown;   ///< Objects whose private state came at least twice
 	/// The construction percent of the structures under construction and the progress of the productions of the
 	/// player's objects, by object and production id, as they show between the values of the server.

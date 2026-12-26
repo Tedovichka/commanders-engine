@@ -12,6 +12,7 @@ set(COREI_GOOGLETEST_SRC
     GameEngine/GameClient/HotkeySchemesTest.cpp
     GameEngine/GameClient/SpectatorHudTest.cpp
     GameEngine/GameLogic/ModDataGuardsTest.cpp
+    GameEngine/GameNetwork/FormationEventTest.cpp
     GameEngine/GameNetwork/LobbySettingRulesTest.cpp
     GameEngine/GameNetwork/MapBoundaryEventTest.cpp
     GameEngine/GameNetwork/PlayerStatsEventTest.cpp

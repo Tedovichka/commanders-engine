@@ -228,7 +228,8 @@ enum EngineEventKind
 	ENGINE_EVENT_RADIUS_DECAL = 26,  ///< A decal that the logic drew on the ground, like the mark at the target of a general's power
 	ENGINE_EVENT_WORLD_ANIMATION = 27, ///< A 2D animation over a place, like the dollar that rises where a crate of money was picked up
 	ENGINE_EVENT_MAP_BOUNDARY = 28,   ///< The border of the map that the scripts switched to (MAP_SWITCH_BORDER), which the camera keeps to
-	ENGINE_EVENT_PLAYBACK = 29        ///< The broadcast is the playback of a replay: its length, and how it plays (ReplicatedPlayback)
+	ENGINE_EVENT_PLAYBACK = 29,       ///< The broadcast is the playback of a replay: its length, and how it plays (ReplicatedPlayback)
+	ENGINE_EVENT_FORMATION = 30       ///< A unit of the receiving player joined or left a formation that the player made (Ctrl+F)
 };
 
 /// What a script of the map shows on the screen. The scripts run on the server only.
@@ -659,6 +660,11 @@ bool ReadFlashEvent(const std::vector<uint8_t>& event, ReplicatedFlash& out);
 
 void WriteSelectionEvent(UnsignedInt objectID, std::vector<uint8_t>& out);
 bool ReadSelectionEvent(const std::vector<uint8_t>& event, UnsignedInt& objectID);
+
+/// TheSuperHackers @bugfix tedovichka 26/12/2026 Whether a unit is in a formation of its player, for the letter that its
+/// drawable shows beside it while it is selected (Drawable::drawUIText). The logic that keeps formations runs on the server.
+void WriteFormationEvent(UnsignedInt objectID, Bool formed, std::vector<uint8_t>& out);
+bool ReadFormationEvent(const std::vector<uint8_t>& event, UnsignedInt& objectID, Bool& formed);
 
 /// The lock-on of a jet (JetAIUpdate, LockonTime): the frames it lasts from now, or 0 when it ended early.
 void WriteLockonEvent(UnsignedInt objectID, UnsignedInt frames, std::vector<uint8_t>& out);

@@ -1401,6 +1401,7 @@ Bool IsStateEvent(const std::vector<uint8_t>& event)
 		case ENGINE_EVENT_PLAYER_STATS:
 		case ENGINE_EVENT_RADIUS_DECAL:
 		case ENGINE_EVENT_PLAYBACK:
+		case ENGINE_EVENT_FORMATION:
 			return TRUE;
 		default:
 			return FALSE;
@@ -3132,6 +3133,28 @@ bool ReadSelectionEvent(const std::vector<uint8_t>& event, UnsignedInt& objectID
 	if (!reader.readU8(kind) || kind != ENGINE_EVENT_SELECTION || !reader.readVarU32(id) || !reader.isAtEnd())
 		return false;
 	objectID = id;
+	return true;
+}
+
+void WriteFormationEvent(UnsignedInt objectID, Bool formed, std::vector<uint8_t>& out)
+{
+	ByteWriter writer;
+	writer.writeU8(ENGINE_EVENT_FORMATION);
+	writer.writeVarU64(objectID);
+	writer.writeU8(formed ? 1 : 0);
+	out.swap(writer.getBytes());
+}
+
+bool ReadFormationEvent(const std::vector<uint8_t>& event, UnsignedInt& objectID, Bool& formed)
+{
+	ByteReader reader(event.data(), event.size());
+	uint8_t kind;
+	uint32_t id;
+	uint8_t state;
+	if (!reader.readU8(kind) || kind != ENGINE_EVENT_FORMATION || !reader.readVarU32(id) || !reader.readU8(state) || state > 1 || !reader.isAtEnd())
+		return false;
+	objectID = id;
+	formed = state != 0;
 	return true;
 }
 

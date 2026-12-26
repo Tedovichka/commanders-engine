@@ -114,6 +114,10 @@ std::vector<std::string> s_counted;
 /// it wrote last, by object.
 std::vector<std::string> s_passengers;
 std::map<UnsignedInt, UnsignedInt> s_passengerCounts;
+/// The templates of which the trace writes whether each object is in a formation, as the client knows it, when that
+/// changes (formed), and what it wrote last, by object.
+std::vector<std::string> s_formed;
+std::map<UnsignedInt, Bool> s_formedStates;
 /// The templates whose construction and production the trace writes every drawn frame (progress), with the count
 /// of drawn frames and the time since the trace started: how smoothly the clock of a factory and a structure that
 /// rises move on the screen.
@@ -706,6 +710,22 @@ void writeWatched()
 			ClientTrace::line("PASSENGERS id=%u t=%s n=%u", id, s_passengers[i].c_str(), count);
 		}
 	}
+	// Whether each object of the formed templates is in a formation, when that changes (FORMED).
+	for (size_t i = 0; i < s_formed.size(); ++i)
+	{
+		for (Object* object = TheGameLogic->getFirstObject(); object != nullptr; object = object->getNextObject())
+		{
+			if (object->getTemplate()->getName().compare(s_formed[i].c_str()) != 0)
+				continue;
+			const Bool formed = object->getFormationID() != NO_FORMATION_ID;
+			const UnsignedInt id = static_cast<UnsignedInt>(object->getID());
+			const std::map<UnsignedInt, Bool>::const_iterator before = s_formedStates.find(id);
+			if (before != s_formedStates.end() && before->second == formed)
+				continue;
+			s_formedStates[id] = formed;
+			ClientTrace::line("FORMED id=%u t=%s f=%d", id, s_formed[i].c_str(), formed ? 1 : 0);
+		}
+	}
 	if (s_watched.empty() && s_counted.empty())
 		return;
 	struct Extent
@@ -867,7 +887,8 @@ void runActions(UnsignedInt frame)
 	while (s_nextAction < s_actions.size() && s_actions[s_nextAction].frame <= frame)
 	{
 		const TracedAction& action = s_actions[s_nextAction++];
-		const Bool watching = action.verb == "watch" || action.verb == "watchcount" || action.verb == "progress" || action.verb == "passengers";
+		const Bool watching = action.verb == "watch" || action.verb == "watchcount" || action.verb == "progress" || action.verb == "passengers"
+			|| action.verb == "formed";
 		// A replay has the commands of the player from the game; it only watches as the client did.
 		if (!watching && TheRecorder != nullptr && TheRecorder->isPlaybackMode())
 			continue;
@@ -900,7 +921,7 @@ void runActions(UnsignedInt frame)
 		else if (watching && action.args.size() == 1)
 		{
 			(action.verb == "watch" ? s_watched : action.verb == "progress" ? s_progress : action.verb == "passengers" ? s_passengers
-				: s_counted).push_back(action.args[0]);
+				: action.verb == "formed" ? s_formed : s_counted).push_back(action.args[0]);
 			ClientTrace::line("ACTION %s t=%s", action.verb.c_str(), action.args[0].c_str());
 		}
 		else

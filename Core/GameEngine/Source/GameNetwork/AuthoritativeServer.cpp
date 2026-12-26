@@ -2962,6 +2962,7 @@ public:
 		, m_progressSent(static_cast<size_t>(server.getSlotCount()))
 		, m_owned(static_cast<size_t>(server.getSlotCount()))
 		, m_ownedSeen(static_cast<size_t>(server.getSlotCount()))
+		, m_formedSent(static_cast<size_t>(server.getSlotCount()))
 		, m_resultSent(static_cast<size_t>(server.getSlotCount()))
 		, m_superweaponsSent(static_cast<size_t>(server.getSlotCount()) + 1)
 		, m_scriptCommandsSent(static_cast<size_t>(server.getSlotCount()))
@@ -2995,6 +2996,7 @@ public:
 				// A new connection knows nothing yet.
 				m_progressSent[index].clear();
 				m_owned[index].clear();
+				m_formedSent[index].clear();
 				m_resultSent[index].clear();
 				m_superweaponsSent[index].clear();
 				m_scriptCommandsSent[index].clear();
@@ -3715,6 +3717,22 @@ private:
 			std::map<ObjectID, OwnedObjectRecord>& records = m_owned[index];
 			const ObjectID id = object->getID();
 
+			// TheSuperHackers @bugfix tedovichka 26/12/2026 Whether the unit is in a formation of its player (Ctrl+F). No client
+			// learned it: the letter beside the units never showed, so a player could not tell whether the key had worked,
+			// and each new try switched the formation off and on again.
+			const Bool formed = object->getFormationID() != NO_FORMATION_ID;
+			if (formed != (m_formedSent[index].count(id) != 0))
+			{
+				WriteFormationEvent(static_cast<UnsignedInt>(id), formed, event);
+				if (m_server.queueEvent(slot, event))
+				{
+					if (formed)
+						m_formedSent[index].insert(id);
+					else
+						m_formedSent[index].erase(id);
+				}
+			}
+
 			WriteOwnedObjectBody(*object, TRUE, full);
 			std::map<ObjectID, OwnedObjectRecord>::iterator it = records.find(id);
 			if (full.empty() && it == records.end())
@@ -3752,6 +3770,17 @@ private:
 			{
 				if (seen[index].count(it->first) == 0)
 					records.erase(it++);
+				else
+					++it;
+			}
+			// The ids of units that are gone are never used again; one that changed hands is told to its new owner.
+			std::set<ObjectID>& formed = m_formedSent[index];
+			for (std::set<ObjectID>::iterator it = formed.begin(); it != formed.end();)
+			{
+				const Object* object = TheGameLogic->findObjectByID(*it);
+				const Player* owner = object != nullptr ? object->getControllingPlayer() : nullptr;
+				if (owner == nullptr || owner != playerOfSlot(static_cast<Int>(index)))
+					formed.erase(it++);
 				else
 					++it;
 			}
@@ -3807,6 +3836,7 @@ private:
 	std::vector<std::vector<uint8_t> > m_upgradesSent;
 	std::vector<std::map<ObjectID, OwnedObjectRecord> > m_owned;
 	std::vector<std::set<ObjectID> > m_ownedSeen;   ///< Per slot, the objects that sendOwnedObjects saw in this round of three frames
+	std::vector<std::set<ObjectID> > m_formedSent;  ///< Per slot, its units in a formation, as its client knows them
 	std::vector<std::vector<uint8_t> > m_resultSent;
 	SuperweaponMap m_superweapons;                 ///< As the last scan found them
 	std::vector<SuperweaponMap> m_superweaponsSent; ///< Per slot, and last for the spectator feed

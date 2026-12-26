@@ -49,6 +49,8 @@
 //                                                         are and how far they reach (WATCHN)
 //                                passengers <template>    from then on writes the passengers of each of its
 //                                                         objects when their count changes (PASSENGERS)
+//                                formed <template>        from then on writes whether each of its objects is in a
+//                                                         formation, when that changes (FORMED)
 //                                selectadd <template>     adds all the objects of the player of that template
 //                                                         to the selection (selectall selects them alone)
 //                                garrisonat <template>    the click of Garrison Evenly (Tedovichka Patch), whose
