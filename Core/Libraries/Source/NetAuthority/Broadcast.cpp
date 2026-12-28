@@ -157,6 +157,8 @@ BroadcastReceiver::BroadcastReceiver()
 	, m_delaySeconds(0)
 	, m_started(false)
 	, m_buffering(true)
+	, m_restFrames(0)
+	, m_restSinceMs(0)
 	, m_secondsUntilStart(0)
 	, m_ended(false)
 	, m_endArrived(false)
@@ -357,6 +359,16 @@ void BroadcastReceiver::play()
 
 void BroadcastReceiver::play(uint64_t nowMs)
 {
+	const size_t waiting = getQueuedFrames();
+	if (waiting != m_restFrames)
+	{
+		m_restFrames = waiting;
+		m_restSinceMs = nowMs;
+	}
+	else if (waiting > 0 && nowMs - m_restSinceMs >= REST_MS)
+	{
+		m_buffering = false;
+	}
 	playFrames(m_clock.take(nowMs));
 }
 
@@ -693,6 +705,14 @@ void BroadcastUplink::send(const std::vector<uint8_t>& records, bool keyframe)
 			return;
 		m_keyframeSent = true;
 	}
+	queueChunk(records.data(), records.size());
+	flush();
+}
+
+void BroadcastUplink::sendEvents(const std::vector<uint8_t>& records)
+{
+	if (!isStreaming() || records.empty())
+		return;
 	queueChunk(records.data(), records.size());
 	flush();
 }

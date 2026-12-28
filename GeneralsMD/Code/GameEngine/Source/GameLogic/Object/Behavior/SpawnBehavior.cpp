@@ -1087,7 +1087,8 @@ void SpawnBehavior::xfer( Xfer *xfer )
 #if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 2;
 #else
-	XferVersion currentVersion = 3;
+	// TheSuperHackers @bugfix tedovichka 28/12/2026 Version 4: which of its templates it spawns next.
+	XferVersion currentVersion = 4;
 #endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
@@ -1102,6 +1103,14 @@ void SpawnBehavior::xfer( Xfer *xfer )
 
 	if (version >= 3) {
 		xfer->xferUnsignedInt(&m_initialBurstCountdown);
+	}
+
+	if (version >= 4) {
+		const std::vector<AsciiString>& names = getSpawnBehaviorModuleData()->m_spawnTemplateNameData;
+		Int next = static_cast<Int>(m_templateNameIterator - names.begin());
+		xfer->xferInt(&next);
+		if (xfer->getXferMode() == XFER_LOAD)
+			m_templateNameIterator = next >= 0 && next < static_cast<Int>(names.size()) ? names.begin() + next : names.begin();
 	}
 
 	// spawn template

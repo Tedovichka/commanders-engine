@@ -833,6 +833,8 @@ protected:
 	virtual void crc( Xfer *xfer ) override;
 	virtual void xfer( Xfer *xfer ) override;
 	virtual void loadPostProcess() override;
+	/// What a state derived from this one adds to its save.
+	virtual void xferDerived( Xfer *xfer ) { }
 
 private:
 	Int m_index;																		///< current path index

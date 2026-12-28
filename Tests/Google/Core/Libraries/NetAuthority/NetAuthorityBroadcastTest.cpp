@@ -193,6 +193,33 @@ TEST(NetAuthorityBroadcast, FramesPlayAtThePaceOfTheGameWithACushion)
 	EXPECT_EQ(receiver.getSnapshots().getLatestFrame(), 10u + cushion + 1);
 }
 
+TEST(NetAuthorityBroadcast, TheLastFramesPlayWhenNoMoreCome)
+{
+	const Stream stream = makeStream(30, 10);
+	BroadcastReceiver receiver;
+	ASSERT_TRUE(receiver.receive(stream.hello.data(), stream.hello.size()));
+	ASSERT_TRUE(receiver.receive(stream.keyframe.data(), stream.keyframe.size()));
+	for (uint32_t frame = 11; frame <= 20; ++frame)
+		ASSERT_TRUE(receiver.receive(stream.frames[frame - 1].data(), stream.frames[frame - 1].size()));
+	uint64_t now = 1000;
+	for (; now < 1500; now += 10)
+		receiver.play(now);
+	EXPECT_EQ(receiver.getSnapshots().getLatestFrame(), 20u);
+	// The game waits, and one frame comes: it waits for a cushion, then plays as none follows.
+	ASSERT_TRUE(receiver.receive(stream.frames[20].data(), stream.frames[20].size()));
+	const uint64_t came = now;
+	for (; now < came + BroadcastReceiver::REST_MS; now += 10)
+		receiver.play(now);
+	EXPECT_EQ(receiver.getSnapshots().getLatestFrame(), 20u);
+	for (; now < came + BroadcastReceiver::REST_MS + 50; now += 10)
+		receiver.play(now);
+	EXPECT_EQ(receiver.getSnapshots().getLatestFrame(), 21u);
+	// The game goes on with a cushion again.
+	ASSERT_TRUE(receiver.receive(stream.frames[21].data(), stream.frames[21].size()));
+	receiver.play(now + 20);
+	EXPECT_EQ(receiver.getSnapshots().getLatestFrame(), 21u);
+}
+
 TEST(NetAuthorityBroadcast, FarBehindAllButTheCushionPlaysAtOnce)
 {
 	const uint32_t last = 10 + static_cast<uint32_t>(BroadcastReceiver::skipAbove(STREAM_FRAMES_PER_SECOND)) + 50;

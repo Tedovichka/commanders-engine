@@ -145,6 +145,33 @@ public:
 	void convertBonePosToWorldPos(const Coord3D* bonePos, const Matrix3D* boneTransform, Coord3D* worldPos, Matrix3D* worldTransform) const;
 
 	void setTransformMatrix( const Matrix3D *mx );												///< set the world transformation matrix
+
+	// TheSuperHackers @bugfix tedovichka 28/12/2026 What a thing keeps beside its matrix. A load makes it anew from the
+	// matrix, a rounding away from what the game had, so a saved game of the server has it too.
+	struct SavedCache
+	{
+		Real angle;
+		Real altitudeAboveTerrain;
+		Real altitudeAboveTerrainOrWater;
+		Coord3D direction;
+		Int flags;
+	};
+	void friend_getCache( SavedCache& out ) const
+	{
+		out.angle = m_cachedAngle;
+		out.altitudeAboveTerrain = m_cachedAltitudeAboveTerrain;
+		out.altitudeAboveTerrainOrWater = m_cachedAltitudeAboveTerrainOrWater;
+		out.direction = m_cachedDirVector;
+		out.flags = m_cacheFlags;
+	}
+	void friend_setCache( const SavedCache& in )
+	{
+		m_cachedAngle = in.angle;
+		m_cachedAltitudeAboveTerrain = in.altitudeAboveTerrain;
+		m_cachedAltitudeAboveTerrainOrWater = in.altitudeAboveTerrainOrWater;
+		m_cachedDirVector = in.direction;
+		m_cacheFlags = in.flags;
+	}
 	const Matrix3D* getTransformMatrix() const { return &m_transform; }		///< return the world transformation matrix
 
 	void transformPoint( const Coord3D *in, Coord3D *out );								///< transform this point using the m_transform matrix of this thing

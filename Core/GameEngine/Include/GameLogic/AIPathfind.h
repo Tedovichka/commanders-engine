@@ -157,6 +157,7 @@ public:
 
 	Bool queueForPath(ObjectID id);	 ///< The object wants to request a pathfind, so put it on the list to process.
 	void processPathfindQueue(); ///< Process some or all of the queued pathfinds.
+	void updateLogicalExtent(); ///< Take the extent of the map where the units of people may go.
 
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	// TheSuperHackers @bugfix tedovichka 01/11/2026 With thousands of units the queue stays full: the
@@ -228,6 +229,11 @@ public:
 	Bool friend_setMapState(const std::vector<UnsignedInt>& in);
 	/// Puts the units of the cells back; the count of cells that could not take theirs.
 	Int friend_setUnitCells(const std::vector<UnitCell>& cells);
+	// TheSuperHackers @bugfix tedovichka 28/12/2026 Which cells have an info: a search counts those that it had to give one, and
+	// a frame finds paths until the count is full. A cell of an obstacle keeps its info after a search, so the count of a
+	// loaded game was another one. The lengths of the runs of cells without and with an info, in turns.
+	void friend_getInfoCells(std::vector<UnsignedInt>& out);
+	void friend_setInfoCells(const std::vector<UnsignedInt>& in);
 	/// What the queue did in its last update, for the reports of slow frames: the paths found, the
 	/// cells the searches took, and whether it recalculated the zones of the map instead.
 	void getLastQueueWork(Int& paths, Int& cells, Bool& zones) const { paths = m_lastQueuePaths; cells = m_lastQueueCells; zones = m_lastQueueZones; }

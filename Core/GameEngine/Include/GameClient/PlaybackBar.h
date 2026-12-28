@@ -24,6 +24,8 @@
 // TheSuperHackers @feature tedovichka 22/12/2026 A playback that goes back stays in the game at its end, where the bar stands
 // at the end of its line: above it the bar shows the end of the game as it ended, each player who won and each who lost,
 // for as long as the world shown is over.
+// TheSuperHackers @feature tedovichka 28/12/2026 From the click on another moment until the world of that moment shows, a
+// panel in the middle of the screen says that it loads, the moment, and how far the server is with it.
 #pragma once
 
 #include "Lib/BaseType.h"
@@ -53,6 +55,8 @@ private:
 		Bool ended;
 		Bool seeking;
 		Bool canGoBack;
+		UnsignedInt viewFrame;      ///< The frame of the world shown, while frame is where a seek goes
+		UnsignedInt seekAt;         ///< How far the server is with the seek, 0 while it did not say
 	};
 
 	enum { MAX_RESULTS = 16 };
@@ -63,6 +67,9 @@ private:
 	UnsignedInt frameAt(Int x, const Shown &state) const;
 	void setText(DisplayString *&string, const UnicodeString &text, GameFont *font = nullptr);
 	void drawResult(const Shown &state);
+	void beginSeek(UnsignedInt frame);
+	void followSeek(const Shown &state);
+	void drawSeek(const Shown &state);
 
 	Int m_left, m_top, m_width, m_height;
 	Int m_playRight, m_speedRight, m_timeRight;     ///< The right edges of the button, the speed and the time
@@ -83,6 +90,16 @@ private:
 	UnsignedInt m_orderSpeed;
 	UnsignedInt m_orderedMs;
 	Int m_orderSeek;            ///< -1 for none
+	/// The seek whose world did not come yet: from the click, or from the broadcast that says of one.
+	Bool m_loading;
+	Bool m_loadingHeard;        ///< The server said that it seeks
+	UnsignedInt m_loadingTarget;
+	UnsignedInt m_loadingFrom;  ///< The frame where the server began, for the part done
+	UnsignedInt m_loadingAt;
+	UnsignedInt m_loadingMs;    ///< Since when it loads, or since when the server says that it is there
+	DisplayString *m_loadingText;
+	GameFont *m_loadingFont;
+	Int m_loadingFontHeight;
 };
 
 extern PlaybackBar *ThePlaybackBar;

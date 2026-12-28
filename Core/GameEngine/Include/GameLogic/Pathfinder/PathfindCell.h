@@ -204,6 +204,8 @@ public:
 	// changes.
 	void friend_clearUnits();
 	Bool friend_setUnits(UnsignedByte flags, Bool aircraftGoal, ObjectID goalUnit, ObjectID posUnit, ObjectID goalAircraft, const ICoord2D &pos);
+	/// Gives the cell an info or takes it away, unless units are in it.
+	void friend_setHasInfo(Bool has, const ICoord2D &pos);
 	/// For a saved game of the server (Pathfinder::friend_getMapState): what the map, its obstacles and its zones put into the
 	/// cell, as two words, without its units.
 	void friend_getMapState(UnsignedInt &obstacle, UnsignedInt &bits) const;

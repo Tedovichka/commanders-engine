@@ -62,6 +62,7 @@ enum CommandersTextId
 	CT_SAVE_EXIT_ASKED, // %ls asks to save and exit. Esc to agree.
 	CT_PLAYBACK_VICTORY, // Victory
 	CT_PLAYBACK_DEFEAT, // Defeat
+	CT_PLAYBACK_LOADING, // Loading
 	CT_COUNT
 };
 

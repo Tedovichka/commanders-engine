@@ -317,7 +317,19 @@ protected:
 	// snapshot interface	 STUBBED.
 	// The state will check immediately after a load game, but I think that's ok.  jba.
 	virtual void crc( Xfer *xfer ) override {};
-	virtual void xfer( Xfer *xfer ) override {XferVersion cv = 1;	XferVersion v = cv; xfer->xferVersion( &v, cv );}
+	virtual void xfer( Xfer *xfer ) override
+	{
+#if RETAIL_COMPATIBLE_XFER_SAVE
+		XferVersion cv = 1;
+#else
+		// TheSuperHackers @bugfix tedovichka 28/12/2026 Version 2: when it looks for an airfield again.
+		XferVersion cv = 2;
+#endif
+		XferVersion v = cv;
+		xfer->xferVersion( &v, cv );
+		if( v >= 2 )
+			xfer->xferInt( &m_checkAirfield );
+	}
 	virtual void loadPostProcess() override {};
 
 private:
@@ -713,8 +725,18 @@ private:
 	Bool			m_landing;
 	Bool			m_landingSoundPlayed;
 
+protected:
+	// TheSuperHackers @bugfix tedovichka 28/12/2026 The lift and the speed that the jet had as it came to the runway: a
+	// jet that a load found taking off had none of its own, and took off another way than in the game that was saved.
+	virtual void xferDerived( Xfer *xfer ) override
+	{
+		xfer->xferReal( &m_maxLift );
+		xfer->xferReal( &m_maxSpeed );
+		xfer->xferBool( &m_landingSoundPlayed );
+	}
+
 public:
-	JetTakeoffOrLandingState( StateMachine *machine, Bool landing ) : m_landing(landing), AIFollowPathState( machine, "JetTakeoffOrLandingState" ) { }
+	JetTakeoffOrLandingState( StateMachine *machine, Bool landing ) : m_maxLift(BIGNUM), m_maxSpeed(BIGNUM), m_landing(landing), m_landingSoundPlayed(FALSE), AIFollowPathState( machine, "JetTakeoffOrLandingState" ) { }
 
 	virtual StateReturnType onEnter() override
 	{
@@ -1272,7 +1294,8 @@ protected:
 #if RETAIL_COMPATIBLE_CRC || RETAIL_COMPATIBLE_XFER_SAVE
 		XferVersion currentVersion = 1;
 #else
-		XferVersion currentVersion = 2;
+		// TheSuperHackers @bugfix tedovichka 28/12/2026 Version 3: how it turns.
+		XferVersion currentVersion = 3;
 #endif
 		XferVersion version = currentVersion;
 		xfer->xferVersion( &version, currentVersion );
@@ -1298,6 +1321,9 @@ protected:
 #endif
 
 		xfer->xferObjectID(&m_waitedForTaxiID);
+
+		if (version >= 3)
+			AIFaceState::xfer(xfer);
 	}
 
 	virtual void loadPostProcess() override

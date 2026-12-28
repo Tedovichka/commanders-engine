@@ -527,4 +527,18 @@ static const WideChar* const COMMANDERS_TEXTS[CT_COUNT][11] =
 		L"\u5931\u6557", // chinese
 		L"\uD328\uBC30", // korean
 	},
+	// CT_PLAYBACK_LOADING: Loading
+	{
+		L"Loading", // english
+		L"Laden", // german
+		L"Chargement", // french
+		L"Cargando", // spanish
+		L"Caricamento", // italian
+		L"Wczytywanie", // polish
+		L"\u0417\u0430\u0433\u0440\u0443\u0437\u043A\u0430", // russian
+		L"Carregando", // brazilian
+		L"\uFEDE\uFEF4\uFEE4\uFEA4\uFE97", // arabic
+		L"\u8F09\u5165\u4E2D", // chinese
+		L"\uBD88\uB7EC\uC624\uB294 \uC911", // korean
+	},
 };

@@ -617,11 +617,21 @@ void AIGuardRetaliateReturnState::crc( Xfer *xfer )
 void AIGuardRetaliateReturnState::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 1;
+#else
+  // TheSuperHackers @bugfix tedovichka 28/12/2026 Version 2: where it goes back to, and its path.
+  XferVersion currentVersion = 2;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 
 	xfer->xferUnsignedInt(&m_nextReturnScanTime);
+
+	if( version >= 2 )
+	{
+		AIInternalMoveToState::xfer( xfer );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------

@@ -29,6 +29,9 @@
 
 #pragma once
 
+#include <set>
+#include <utility>
+
 #include "GameClient/TerrainVisual.h"
 #include "W3DDevice/GameClient/W3DWater.h"
 
@@ -121,6 +124,9 @@ public:
 	//
 	virtual void setRawMapHeight(const ICoord2D *gridPos, Int height) override;
 	virtual Int getRawMapHeight(const ICoord2D *gridPos) override;
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	virtual void friend_getLoweredHeights(std::vector<Int>& out) const override;
+#endif
 
 	/// Replace the skybox texture
 	virtual void replaceSkyboxTextures(const AsciiString *oldTexName[NumSkyboxTextures], const AsciiString *newTexName[NumSkyboxTextures]) override;
@@ -169,6 +175,9 @@ protected:
 	WaterRenderObjClass	*m_waterRenderObject;	///< W3D render object for water plane
 
   WorldHeightMap *m_logicHeightMap;  ///< height map used for render obj building
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	std::set<std::pair<Int, Int> > m_loweredHeights;	///< The grid positions that setRawMapHeight lowered since the map was loaded
+#endif
 
 #ifdef DO_SEISMIC_SIMULATIONS
   WorldHeightMap *m_clientHeightMap; ///< this is a workspace for animating the terrain elevations

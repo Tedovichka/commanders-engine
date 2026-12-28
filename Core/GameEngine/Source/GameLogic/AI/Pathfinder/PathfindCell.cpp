@@ -348,6 +348,16 @@ Bool PathfindCell::friend_setUnits(UnsignedByte flags, Bool aircraftGoal, Object
 	return true;
 }
 
+void PathfindCell::friend_setHasInfo(Bool has, const ICoord2D &pos)
+{
+	if (has) {
+		allocateInfo(pos);
+	} else if (m_info && m_flags == NO_UNITS && !m_aircraftGoal) {
+		PathfindCellInfo::releaseACellInfo(m_info);
+		m_info = nullptr;
+	}
+}
+
 void PathfindCell::friend_getMapState(UnsignedInt &obstacle, UnsignedInt &bits) const
 {
 	obstacle = static_cast<UnsignedInt>(m_obstacleID);

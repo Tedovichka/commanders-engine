@@ -37,6 +37,13 @@
 // ahead to the moment, while the snapshot waits on. The first process, which the node or the lobby watches, is the snapshot
 // of the start: it ends, and with it every snapshot, when the server that plays ends. A playback that keeps snapshots stands
 // at its end until its spectator goes back or the lobby ends it. Elsewhere it goes ahead only, and ends at its end.
+//
+// TheSuperHackers @feature tedovichka 28/12/2026 Stepping the logic of half an hour takes a minute or more, late in a big match
+// 5 ms a step. So the match keeps each of its autosaves (ServerSaves.h) as a key of its replay, <replay>.keys/<logic frame>-<where
+// the orders go on in the file of the replay>.key, and a playback that has them goes on from the key before the moment, half a
+// minute of the game away at most. A load needs a process without a game: the loader, a fork that waits from before the game
+// of the replay starts, with the data of the game loaded, and forks a server for each key it is told to play on from. Of the
+// place where the playback stands, its snapshots and the keys, a seek takes the one it reaches the moment from first.
 
 #pragma once
 
@@ -68,6 +75,17 @@ public:
 	const std::string& getSettings() const { return m_notes.getSettings(); }
 	/// Starts the game of the replay, as RecorderClass::startLiveGame starts a live one: the next update of the logic loads it.
 	bool start();
+
+	/// The folder of the keys of a replay, and the key of a logic frame in it, whose orders go on at that place of its file.
+	static std::string keyFolderOf(const std::string& replayPath) { return replayPath + ".keys"; }
+	static std::string keyNameOf(unsigned frame, int orderPosition);
+	/// Before start: forks the loader, where there are snapshots. Returns true in a server that the loader forked to play on
+	/// from a key: it loads getKeyPath() after start, and calls startedFromKey once the world is there, keyFailed when it is not.
+	bool forkLoader();
+	const std::string& getKeyPath() const { return m_keyPath; }
+	bool startedFromKey();
+	/// The key is broken: it goes, and the playback goes on from the next best place. Does not return.
+	void keyFailed();
 	/// Once a frame of the server, before the update of the logic: whether the game stands at its start, waiting for a
 	/// spectator. It looks for <configPath>.watched once a second.
 	bool isHeld(const std::string& configPath, unsigned serverFrame, unsigned framesPerSecond);
@@ -91,10 +109,12 @@ public:
 	/// steps once more in this frame, as in any game: false while the playback pauses, stands at its end, or seeks a moment
 	/// ahead. step runs one step of the logic that the broadcast does not show: with keepState the events of the state of
 	/// the game go out with the next frame of the broadcast, without it none. A server that goes back ends here, and its
-	/// snapshot plays on.
+	/// snapshot, or the loader with a key, plays on.
 	bool advance(const std::string& configPath, unsigned serverFrame, const std::function<void(bool keepState)>& step);
 	/// The playback seeks a moment ahead: the broadcast stands, without keyframes.
 	bool isSeeking() const { return m_seeking; }
+	/// The spectator sees this frame, or one of the next seconds: false while a seek is far from where it goes.
+	bool isNearShown() const;
 	/// Once after a seek, and in a server that plays on from a snapshot: a keyframe is due.
 	bool takeKeyframeWanted();
 	/// Once after what the spectator sees of the playback changed: the event of the broadcast that tells it (ReplicatedPlayback).
@@ -109,6 +129,8 @@ private:
 
 	void readControl(const std::string& configPath);
 	void seekTo(unsigned frame);
+	/// How long one more step of the logic takes here, as the steps of the last seeks and faster stretches took.
+	double stepMs() const;
 	bool atEnd() const;
 	bool snapshotsOn() const;
 	void beginSnapshots();
@@ -116,8 +138,12 @@ private:
 	/// The process stops here as a snapshot of the frame and waits. Returns only in a fork that plays on from it.
 	void serveSnapshot(unsigned frame, int filePosition, bool supervisor);
 	void resumeFrom(int filePosition, const std::string& order);
-	/// Hands over to the snapshot nearest before the frame, of those from the frame after on, and ends; false for none.
-	bool handOver(unsigned frame, unsigned after);
+	void takeOrder(const std::string& order);
+	/// The loader waits for the orders of the servers that go to a key. Returns only in a fork that plays on from one.
+	void serveLoader();
+	/// Hands over to the snapshot or the key that reaches the frame first, and ends; false for none, or when this server
+	/// reaches it before them (canStay: it stands before the frame).
+	bool handOver(unsigned frame, bool canStay);
 	void dropSnapshots(bool all);
 	void checkSupervisor();
 
@@ -144,6 +170,12 @@ private:
 	unsigned m_nextSnapshot;
 	bool m_snapshotsBegun;
 	std::string m_snapshotFolder;
+	bool m_loader;               ///< The loader waits, for the keys
+	std::string m_keyPath;       ///< The key that this server plays on from
+	int m_keyPosition;
+	std::string m_keyOrder;
+	double m_stepMs;
+	uint64_t m_progressToldMs;
 	int m_lifeRead;              ///< Ends with the snapshot of the start: then every other process ends too
 	int m_lifeWrite;             ///< Held by the snapshot of the start alone
 	uint64_t m_lifeCheckedMs;

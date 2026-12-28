@@ -159,7 +159,21 @@ public:
 protected:
 	// snapshot interface	STUBBED - no member vars to save. jba.
 	virtual void crc( Xfer *xfer ) override {};
-	virtual void xfer( Xfer *xfer ) override {XferVersion cv = 1;	XferVersion v = cv; xfer->xferVersion( &v, cv );}
+	virtual void xfer( Xfer *xfer ) override
+	{
+#if RETAIL_COMPATIBLE_XFER_SAVE || !defined(INTER_TURRET_DELAY)
+		XferVersion cv = 1;
+#else
+		// TheSuperHackers @bugfix tedovichka 28/12/2026 Version 2: the delay after the other turret.
+		XferVersion cv = 2;
+#endif
+		XferVersion v = cv;
+		xfer->xferVersion( &v, cv );
+#ifdef INTER_TURRET_DELAY
+		if( v >= 2 )
+			xfer->xferUnsignedInt( &m_extraDelay );
+#endif
+	}
 	virtual void loadPostProcess() override {};
 };
 EMPTY_DTOR(TurretAIAimTurretState)

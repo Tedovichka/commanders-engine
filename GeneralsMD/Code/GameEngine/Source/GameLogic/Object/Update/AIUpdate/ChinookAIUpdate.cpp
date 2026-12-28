@@ -706,13 +706,21 @@ protected:
 	virtual void xfer( Xfer *xfer ) override
 	{
 		// version
+#if RETAIL_COMPATIBLE_XFER_SAVE
 		XferVersion currentVersion = 1;
+#else
+		// TheSuperHackers @bugfix tedovichka 28/12/2026 Version 2: where it flies to, and its path.
+		XferVersion currentVersion = 2;
+#endif
 		XferVersion version = currentVersion;
 		xfer->xferVersion( &version, currentVersion );
 
 		xfer->xferReal(&m_oldPreferredHeight);
 		xfer->xferReal(&m_newPreferredHeight);
 		xfer->xferReal(&m_destZ);
+
+		if( version >= 2 )
+			AIMoveToState::xfer( xfer );
 	}
 
 	virtual void loadPostProcess() override

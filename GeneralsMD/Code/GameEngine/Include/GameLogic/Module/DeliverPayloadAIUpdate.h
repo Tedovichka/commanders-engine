@@ -145,7 +145,20 @@ public:
 protected:
 	// snapshot interface	STUBBED - no member vars to save. jba.
 	virtual void crc( Xfer *xfer ) override {};
-	virtual void xfer( Xfer *xfer ) override {XferVersion cv = 1;	XferVersion v = cv; xfer->xferVersion( &v, cv );}
+	virtual void xfer( Xfer *xfer ) override
+	{
+#if RETAIL_COMPATIBLE_XFER_SAVE
+		XferVersion cv = 1;
+#else
+		// TheSuperHackers @bugfix tedovichka 28/12/2026 Version 2: where it headed as it left. Without it a plane that a
+		// load found on its way off the map took itself for one that was turned around, and blew up at its first turn.
+		XferVersion cv = 2;
+#endif
+		XferVersion v = cv;
+		xfer->xferVersion( &v, cv );
+		if( v >= 2 )
+			xfer->xferCoord3D( &facingDirectionUponDelivery );
+	}
 	virtual void loadPostProcess() override {};
 
   Coord3D facingDirectionUponDelivery;

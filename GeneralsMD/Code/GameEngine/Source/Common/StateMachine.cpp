@@ -886,6 +886,10 @@ void StateMachine::xfer( Xfer *xfer )
 
 			xfer->xferSnapshot(state);
 		}
+		// TheSuperHackers @bugfix tedovichka 28/12/2026 A machine that was cleared has no state until the next one is set, and
+		// its unit updates every frame. The state it got for the invalid ID let the unit of a loaded game sleep.
+		if (xfer->getXferMode() == XFER_LOAD && curStateID == INVALID_STATE_ID)
+			m_currentState = nullptr;
 
 	}	else {
 		if( m_currentState == nullptr )

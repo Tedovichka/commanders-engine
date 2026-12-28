@@ -485,6 +485,10 @@ public:
 	inline Object *getContainedBy() { return m_containedBy; }
 	inline const Object *getContainedBy() const { return m_containedBy; }
 	inline UnsignedInt getContainedByFrame() const { return m_containedByFrame; }
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	/// For the saves of the server: a load puts the contained objects into their containers anew, at the frame of the load.
+	void friend_setContainedByFrame( UnsignedInt frame ) { m_containedByFrame = frame; }
+#endif
 	inline Bool isContained() const { return m_containedBy != nullptr; }
 	void onContainedBy( Object *containedBy );
 	void onRemovedFrom( Object *removedFrom );

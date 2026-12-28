@@ -219,6 +219,8 @@ public:
 	~WeaponSet();
 
 	void updateWeaponSet(const Object* obj);
+	/// Only for Object::xfer, after a load: the same set as the template of the object has it.
+	void friend_useTemplateSetOf(const ThingTemplate* tt);
 	void reloadAllAmmo(const Object *obj, Bool now);
 	Bool isOutOfAmmo() const;
 	Bool hasAnyWeapon() const { return m_filledWeaponSlotMask != 0; }

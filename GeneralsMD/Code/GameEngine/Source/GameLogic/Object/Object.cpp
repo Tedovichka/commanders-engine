@@ -4311,7 +4311,12 @@ void Object::xfer( Xfer *xfer )
 	{
 		Matrix3D mtx = *getTransformMatrix();
 		xfer->xferMatrix3D(&mtx);
-		setTransformMatrix(&mtx);
+#if !RETAIL_COMPATIBLE_XFER_SAVE
+		// TheSuperHackers @bugfix tedovichka 28/12/2026 A save must not touch the object: this made its angle anew from
+		// the matrix, a rounding away from the one it had, and whatever it built or fired after the save stood elsewhere.
+		if (xfer->getXferMode() == XFER_LOAD)
+#endif
+			setTransformMatrix(&mtx);
 	}
 	else
 	{
@@ -4494,8 +4499,14 @@ void Object::xfer( Xfer *xfer )
 			DEBUG_CRASH(( "Object::xfer - Unable to load team" ));
 			throw SC_INVALID_DATA;
 		}
+		// TheSuperHackers @bugfix tedovichka 28/12/2026 The new member of the team gets the bonuses of its battle plans, but the
+		// save has the ranges with them. Every load made them longer again.
+		const Real visionRange = m_visionRange;
+		const Real shroudClearingRange = m_shroudClearingRange;
 		const Bool restoring = true;
 		setOrRestoreTeam( team, restoring );
+		m_visionRange = visionRange;
+		m_shroudClearingRange = shroudClearingRange;
 	}
 
 	// special model condition until
@@ -4733,6 +4744,8 @@ void Object::xfer( Xfer *xfer )
 
 		// do the weaponSet itself after all the weapon-related stuff, just in case
 		xfer->xferSnapshot(&m_weaponSet);
+		if( xfer->getXferMode() == XFER_LOAD )
+			m_weaponSet.friend_useTemplateSetOf( getTemplate() );
 
 		m_specialPowerBits.xfer( xfer );
 

@@ -473,6 +473,15 @@ void RecorderClass::updatePlayback() {
 		// This is reached if there are no more commands to be executed.
 		return;
 	}
+
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	// TheSuperHackers @bugfix tedovichka 28/12/2026 The update that gets the order to start the game has the frame 0 as the
+	// first one of the game has: the commands of frame 0 went into the list with that order and ran before the game was
+	// there. The server gives some then, as the surrender of a player who never joined.
+	if (!m_doingAnalysis && !TheGameLogic->isInGame()) {
+		return;
+	}
+#endif
 	UnsignedInt curFrame = TheGameLogic->getFrame();
 	if (m_doingAnalysis)
 		curFrame = m_nextFrame;
@@ -1015,6 +1024,36 @@ Bool RecorderClass::reopenPlaybackFile(Int position)
 	m_file->close();
 	m_file = TheFileSystem->openFile(name.str(), File::READ | File::BINARY, replayBufferBytes);
 	return m_file != nullptr && m_file->seek(position, File::START) == position;
+}
+
+Int RecorderClass::getNextOrderPosition()
+{
+	if (m_liveCommandSource != nullptr)
+		return m_liveReplay != nullptr ? m_liveReplay->position() : -1;
+	if (!isPlaybackMode())
+		return -1;
+	if (m_file == nullptr || m_nextFrame == -1)
+		return 0x7fffffff;
+	// The number of the frame of the next order is read already.
+	return m_file->position() - static_cast<Int>(sizeof(m_nextFrame));
+}
+
+Bool RecorderClass::continuePlaybackAt(Int position, UnsignedInt frame)
+{
+	if (m_file == nullptr || position < 0)
+		return FALSE;
+	if (position >= m_file->size())
+	{
+		m_file->close();
+		m_file = nullptr;
+		m_nextFrame = -1;
+		return TRUE;
+	}
+	if (m_file->seek(position, File::START) != position)
+		return FALSE;
+	m_nextFrame = frame;
+	readNextFrame();
+	return m_file != nullptr;
 }
 
 Bool RecorderClass::simulateReplay(AsciiString filename)

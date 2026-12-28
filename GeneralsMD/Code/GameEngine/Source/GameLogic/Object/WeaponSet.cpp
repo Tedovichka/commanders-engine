@@ -325,6 +325,20 @@ void WeaponSet::loadPostProcess()
 }
 
 //-------------------------------------------------------------------------------------------------
+// TheSuperHackers @bugfix tedovichka 28/12/2026 The save names the set by the template that has it in its INI. An object of a
+// reskin of that template, like most of an angry mob, has a copy of its own: the first updateWeaponSet after the load took
+// the set for another one, and gave the object new weapons, with full clips and no memory of their last shots.
+void WeaponSet::friend_useTemplateSetOf(const ThingTemplate* tt)
+{
+	if (m_curWeaponTemplateSet == nullptr || tt == nullptr)
+		return;
+	const WeaponTemplateSet* own = tt->findWeaponTemplateSet(m_curWeaponTemplateSet->friend_getWeaponSetFlags());
+	if (own != nullptr && own->friend_getThingTemplate() == m_curWeaponTemplateSet->friend_getThingTemplate()
+		&& own->friend_getWeaponSetFlags() == m_curWeaponTemplateSet->friend_getWeaponSetFlags())
+		m_curWeaponTemplateSet = own;
+}
+
+//-------------------------------------------------------------------------------------------------
 void WeaponSet::updateWeaponSet(const Object* obj)
 {
 	const WeaponTemplateSet* set = obj->getTemplate()->findWeaponTemplateSet(obj->getWeaponSetFlags());

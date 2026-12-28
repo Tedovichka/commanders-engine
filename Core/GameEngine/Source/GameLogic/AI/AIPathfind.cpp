@@ -2651,6 +2651,9 @@ Bool Pathfinder::friend_setServerState(const ServerState& in)
 	m_cumulativeCellsAllocated = in.cellsAllocated;
 	m_ignoreObstacleID = in.ignoreObstacle;
 	m_isTunneling = in.tunneling;
+	// TheSuperHackers @bugfix tedovichka 28/12/2026 The first frame of a loaded game had an empty extent, which the queue of
+	// paths takes after the units of that frame: no unit of a person found its goal on the map there.
+	updateLogicalExtent();
 	return true;
 }
 
@@ -2799,6 +2802,68 @@ Int Pathfinder::friend_setUnitCells(const std::vector<UnitCell>& cells)
 			++failed;
 	}
 	return failed;
+}
+
+void Pathfinder::friend_getInfoCells(std::vector<UnsignedInt>& out)
+{
+	out.clear();
+	if (m_map == nullptr)
+		return;
+	Bool with = false;
+	UnsignedInt run = 0;
+	for (Int layer = LAYER_GROUND; layer <= LAYER_LAST; ++layer)
+	{
+		for (Int x = m_extent.lo.x; x <= m_extent.hi.x; ++x)
+		{
+			for (Int y = m_extent.lo.y; y <= m_extent.hi.y; ++y)
+			{
+				const PathfindCell *cell = layer == LAYER_GROUND ? &m_map[x][y] : m_layers[layer].getCell(x, y);
+				if (cell == nullptr)
+					continue;
+				if (cell->hasInfo() != with)
+				{
+					out.push_back(run);
+					run = 0;
+					with = !with;
+				}
+				++run;
+			}
+		}
+	}
+	out.push_back(run);
+}
+
+void Pathfinder::friend_setInfoCells(const std::vector<UnsignedInt>& in)
+{
+	if (m_map == nullptr || in.empty())
+		return;
+	Bool with = false;
+	size_t at = 0;
+	UnsignedInt left = in[0];
+	for (Int layer = LAYER_GROUND; layer <= LAYER_LAST; ++layer)
+	{
+		for (Int x = m_extent.lo.x; x <= m_extent.hi.x; ++x)
+		{
+			for (Int y = m_extent.lo.y; y <= m_extent.hi.y; ++y)
+			{
+				PathfindCell *cell = layer == LAYER_GROUND ? &m_map[x][y] : m_layers[layer].getCell(x, y);
+				if (cell == nullptr)
+					continue;
+				while (left == 0)
+				{
+					if (++at >= in.size())
+						return;
+					left = in[at];
+					with = !with;
+				}
+				--left;
+				ICoord2D pos;
+				pos.x = x;
+				pos.y = y;
+				cell->friend_setHasInfo(with, pos);
+			}
+		}
+	}
 }
 #endif
 
@@ -3032,6 +3097,21 @@ Path *Pathfinder::getAircraftPath( const Object *obj, const Coord3D *to )
 }
 
 
+/// Get the current logical extent.
+void Pathfinder::updateLogicalExtent()
+{
+	Region3D terrainExtent;
+	TheTerrainLogic->getExtent( &terrainExtent );
+	IRegion2D bounds;
+	bounds.lo.x = REAL_TO_INT_FLOOR(terrainExtent.lo.x / PATHFIND_CELL_SIZE_F);
+	bounds.hi.x = REAL_TO_INT_FLOOR(terrainExtent.hi.x / PATHFIND_CELL_SIZE_F);
+	bounds.lo.y = REAL_TO_INT_FLOOR(terrainExtent.lo.y / PATHFIND_CELL_SIZE_F);
+	bounds.hi.y = REAL_TO_INT_FLOOR(terrainExtent.hi.y / PATHFIND_CELL_SIZE_F);
+	bounds.hi.x--;
+	bounds.hi.y--;
+	m_logicalExtent = bounds;
+}
+
 /**
  * Process some path requests in the pathfind queue.
  */
@@ -3072,17 +3152,7 @@ void Pathfinder::processPathfindQueue()
 	}
 #endif
 
-	// Get the current logical extent.
-	Region3D terrainExtent;
-	TheTerrainLogic->getExtent( &terrainExtent );
-	IRegion2D bounds;
-	bounds.lo.x = REAL_TO_INT_FLOOR(terrainExtent.lo.x / PATHFIND_CELL_SIZE_F);
-	bounds.hi.x = REAL_TO_INT_FLOOR(terrainExtent.hi.x / PATHFIND_CELL_SIZE_F);
-	bounds.lo.y = REAL_TO_INT_FLOOR(terrainExtent.lo.y / PATHFIND_CELL_SIZE_F);
-	bounds.hi.y = REAL_TO_INT_FLOOR(terrainExtent.hi.y / PATHFIND_CELL_SIZE_F);
-	bounds.hi.x--;
-	bounds.hi.y--;
-	m_logicalExtent = bounds;
+	updateLogicalExtent();
 
 	m_cumulativeCellsAllocated = 0;	// Number of pathfind cells examined.
 	Int pathsFound = 0;

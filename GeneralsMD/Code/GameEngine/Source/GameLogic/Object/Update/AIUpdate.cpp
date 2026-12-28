@@ -1138,7 +1138,10 @@ UpdateSleepTime AIUpdateInterface::update()
 	}
 
 	// do this objects movement
+	LOGIC_TRACE(("ai sleeps %u before it moves, state %u", static_cast<unsigned>(subMachineSleep), static_cast<unsigned>(getStateMachine()->getCurrentStateID())));
 	UpdateSleepTime tmp = doLocomotor();
+	LOGIC_TRACE(("ai moves, sleeps %u, goal %d final %d blocked %d completed %d", static_cast<unsigned>(tmp), static_cast<int>(m_locomotorGoalType),
+		m_doFinalPosition ? 1 : 0, m_isBlocked ? 1 : 0, m_completedWaypoint != nullptr ? 1 : 0));
 	if (tmp < subMachineSleep)
 		subMachineSleep = tmp;
 

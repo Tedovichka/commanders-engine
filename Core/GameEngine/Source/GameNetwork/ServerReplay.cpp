@@ -85,6 +85,13 @@ uint64_t steadyMs()
 
 /// How long the steps of the logic ahead take of one frame of the server, which goes on with the relay and the control.
 const uint64_t SEEK_MS_PER_FRAME = 40;
+/// How often a seek tells the spectator how far it is.
+const uint64_t SEEK_PROGRESS_MS = 200;
+/// What going on elsewhere takes before its first step of the logic: from a snapshot, and from a key, which it loads.
+const double SNAPSHOT_MS = 30.0;
+const double KEY_MS = 700.0;
+/// The snapshots of a playback that has keys: those nearest to where it plays.
+const unsigned SNAPSHOTS_BESIDE_KEYS = 4;
 
 #if defined(__linux__)
 /// The exit of a server that went on in a snapshot, and of a snapshot whose first process went away: neither ends the game.
@@ -120,6 +127,46 @@ std::vector<SnapshotFifo> listSnapshots(const std::string& folder)
 	closedir(dir);
 	std::sort(out.begin(), out.end(), [](const SnapshotFifo& a, const SnapshotFifo& b) { return a.frame < b.frame; });
 	return out;
+}
+
+struct ReplayKey
+{
+	unsigned frame;
+	int position;
+};
+
+/// The keys of the folder. They may come while the replay plays: the node fetches them after it.
+std::vector<ReplayKey> listKeys(const std::string& folder)
+{
+	std::vector<ReplayKey> out;
+	DIR* dir = opendir(folder.c_str());
+	if (dir == nullptr)
+		return out;
+	while (dirent* entry = readdir(dir))
+	{
+		ReplayKey key;
+		int length = 0;
+		if (std::sscanf(entry->d_name, "%10u-%10d.key%n", &key.frame, &key.position, &length) == 2 && length > 0
+			&& entry->d_name[length] == '\0' && key.position >= 0)
+			out.push_back(key);
+	}
+	closedir(dir);
+	std::sort(out.begin(), out.end(), [](const ReplayKey& a, const ReplayKey& b) { return a.frame < b.frame; });
+	return out;
+}
+
+/// Writes one line into a FIFO that a waiting process reads; false when nobody does.
+bool tellFifo(const std::string& path, const std::string& line)
+{
+	const int fifo = ::open(path.c_str(), O_WRONLY | O_NONBLOCK);
+	if (fifo < 0)
+		return false;
+	// A process that ends meanwhile must not end this server with SIGPIPE, which a game of the host of game servers takes.
+	void (*before)(int) = std::signal(SIGPIPE, SIG_IGN);
+	const bool sent = ::write(fifo, line.data(), line.size()) == static_cast<ssize_t>(line.size());
+	std::signal(SIGPIPE, before);
+	::close(fifo);
+	return sent;
 }
 #endif
 
@@ -185,6 +232,10 @@ ServerReplay::ServerReplay()
 	, m_maxSnapshots(0)
 	, m_nextSnapshot(0)
 	, m_snapshotsBegun(false)
+	, m_loader(false)
+	, m_keyPosition(-1)
+	, m_stepMs(0.0)
+	, m_progressToldMs(0)
 	, m_lifeRead(-1)
 	, m_lifeWrite(-1)
 	, m_lifeCheckedMs(0)
@@ -369,18 +420,16 @@ void ServerReplay::seekTo(unsigned frame)
 	const unsigned now = TheGameLogic->getFrame();
 	AuthorityLog("the spectator goes from logic frame %u to %u", now, frame);
 	m_stateChanged = true;
+	m_progressToldMs = steadyMs();
+	// A server that hands over to a snapshot or a key ends in handOver.
+	handOver(frame, frame >= now);
 	if (frame < now)
 	{
-		// A server that hands over to a snapshot ends in handOver; one that cannot stays where it is.
-		handOver(frame, 0);
 		AuthorityLog("the replay cannot go back: it goes on from logic frame %u", now);
 		m_seeking = false;
 		m_keyframeWanted = true;
 		return;
 	}
-	// Far ahead, a snapshot of an earlier pass may be nearer than the logic from here.
-	if (m_snapshotFrames > 0 && frame > now + m_snapshotFrames)
-		handOver(frame, now + m_snapshotFrames);
 	m_ended = m_ended && frame == now;
 	m_seekTarget = frame;
 	m_seeking = frame > now;
@@ -403,14 +452,26 @@ bool ServerReplay::advance(const std::string& configPath, unsigned serverFrame, 
 	if (m_seeking)
 	{
 		const uint64_t start = steadyMs();
+		unsigned steps = 0;
 		while (m_seeking && TheGameLogic->getFrame() + 1 < m_seekTarget && steadyMs() - start < SEEK_MS_PER_FRAME)
 		{
 			makeSnapshotIfDue();
 			if (!m_seeking)
 				break;
 			step(false);
+			++steps;
 			if (atEnd())
 				m_seekTarget = TheGameLogic->getFrame();
+		}
+		if (steps > 0)
+		{
+			const double each = static_cast<double>(steadyMs() - start) / steps;
+			m_stepMs = m_stepMs > 0.0 ? m_stepMs * 0.9 + each * 0.1 : each;
+		}
+		if (steadyMs() - m_progressToldMs >= SEEK_PROGRESS_MS)
+		{
+			m_progressToldMs = steadyMs();
+			m_stateChanged = true;
 		}
 		makeSnapshotIfDue();
 		if (!m_seeking)
@@ -461,6 +522,7 @@ void ServerReplay::writeStateEvent(std::vector<uint8_t>& out) const
 	playback.seeking = m_seeking;
 	playback.canGoBack = m_snapshotsBegun;
 	playback.seekFrame = m_seeking ? m_seekTarget : 0;
+	playback.seekAt = m_seeking ? TheGameLogic->getFrame() : 0;
 	WritePlaybackEvent(playback, out);
 }
 
@@ -473,7 +535,145 @@ std::string ServerReplay::statusJson() const
 	return text;
 }
 
+std::string ServerReplay::keyNameOf(unsigned frame, int orderPosition)
+{
+	char name[40];
+	std::snprintf(name, sizeof(name), "%010u-%010d.key", frame, orderPosition);
+	return name;
+}
+
+bool ServerReplay::isNearShown() const
+{
+	const unsigned NEAR_FRAMES = 5 * LOGICFRAMES_PER_SECOND;
+	return !m_seeking || TheGameLogic->getFrame() + NEAR_FRAMES >= m_seekTarget;
+}
+
+double ServerReplay::stepMs() const
+{
+	// A replay that was not stepped yet: what the logic of a match takes in its first half.
+	return m_stepMs > 0.0 ? std::max(0.2, m_stepMs) : 2.0;
+}
+
 #if defined(__linux__)
+
+bool ServerReplay::forkLoader()
+{
+	if (!snapshotsOn() || !m_open || m_started)
+		return false;
+	m_snapshotFolder = m_path + ".snapshots";
+	mkdir(m_snapshotFolder.c_str(), 0700);
+	const std::string path = m_snapshotFolder + "/loader";
+	unlink(path.c_str());
+	int life[2];
+	if (mkfifo(path.c_str(), 0600) != 0 || pipe(life) != 0)
+	{
+		AuthorityLog("no loader for the keys of the replay: %s", std::strerror(errno));
+		return false;
+	}
+	std::fflush(nullptr);
+	const pid_t pid = fork();
+	if (pid < 0)
+	{
+		AuthorityLog("no loader for the keys of the replay: cannot fork, %s", std::strerror(errno));
+		::close(life[0]);
+		::close(life[1]);
+		return false;
+	}
+	m_loader = true;
+	m_lifeRead = life[0];
+	if (pid > 0)
+	{
+		m_lifeWrite = life[1];
+		return false;
+	}
+	::close(life[1]);
+	if (m_onSnapshot)
+		m_onSnapshot();
+	serveLoader();
+	return true;
+}
+
+void ServerReplay::serveLoader()
+{
+	const std::string path = m_snapshotFolder + "/loader";
+	const int fifo = ::open(path.c_str(), O_RDWR | O_NONBLOCK);
+	if (fifo < 0)
+		_exit(EXIT_SNAPSHOT);
+	std::string orders;
+	for (;;)
+	{
+		pollfd fds[2];
+		fds[0].fd = fifo;
+		fds[0].events = POLLIN;
+		fds[0].revents = 0;
+		fds[1].fd = m_lifeRead;
+		fds[1].events = POLLIN;
+		fds[1].revents = 0;
+		poll(fds, 2, 1000);
+		if ((fds[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0)
+			_exit(EXIT_SNAPSHOT);
+		int status = 0;
+		while (waitpid(-1, &status, WNOHANG) > 0)
+		{
+		}
+		if ((fds[0].revents & POLLIN) == 0)
+			continue;
+		char buffer[256];
+		const ssize_t read = ::read(fifo, buffer, sizeof(buffer));
+		if (read > 0)
+			orders.append(buffer, static_cast<size_t>(read));
+		size_t end;
+		while ((end = orders.find('\n')) != std::string::npos)
+		{
+			const std::string line = orders.substr(0, end);
+			orders.erase(0, end + 1);
+			unsigned frame = 0;
+			int position = 0;
+			int length = 0;
+			if (std::sscanf(line.c_str(), "key %u %d %n", &frame, &position, &length) != 2 || length <= 0)
+				continue;
+			std::fflush(nullptr);
+			if (fork() != 0)
+				continue;
+			::close(fifo);
+			m_keyPath = keyFolderOf(m_path) + "/" + keyNameOf(frame, position);
+			m_keyPosition = position;
+			m_keyOrder = line.substr(static_cast<size_t>(length));
+			return;
+		}
+	}
+}
+
+bool ServerReplay::startedFromKey()
+{
+	if (!TheRecorder->continuePlaybackAt(m_keyPosition, TheGameLogic->getFrame()))
+		return false;
+	m_watched = true;
+	m_wasInGame = true;
+	m_snapshotsBegun = true;
+	AuthorityLog("playing on from the key of logic frame %u", static_cast<unsigned>(TheGameLogic->getFrame()));
+	takeOrder(m_keyOrder);
+	return true;
+}
+
+void ServerReplay::keyFailed()
+{
+	AuthorityLog("the key \"%s\" is broken: it goes", m_keyPath.c_str());
+	unlink(m_keyPath.c_str());
+	// The order as it was, without a place of this server: the next best key or a snapshot takes it.
+	unsigned sequence = 0;
+	unsigned paused = 0;
+	unsigned speed = 1;
+	std::sscanf(m_keyOrder.c_str(), "go %u %u %u %u %u", &m_seekTarget, &sequence, &m_seekCountDone, &paused, &speed);
+	m_control.paused = paused != 0;
+	m_control.speed = NetAuthority::playbackSpeedOf(speed);
+	m_sequence = [sequence]() { return static_cast<uint32_t>(sequence); };
+	m_snapshotsBegun = true;
+	handOver(m_seekTarget, false);
+	AuthorityLog("the replay cannot go on from anywhere");
+	std::fflush(nullptr);
+	_exit(1);
+}
 
 void ServerReplay::beginSnapshots()
 {
@@ -483,7 +683,11 @@ void ServerReplay::beginSnapshots()
 		unlink(old.path.c_str());
 	mkdir(m_snapshotFolder.c_str(), 0700);
 	int life[2];
-	if (prctl(PR_SET_CHILD_SUBREAPER, 1) != 0 || pipe(life) != 0)
+	// The loader has the end of the pipe that reads already.
+	const bool piped = m_lifeWrite >= 0;
+	life[0] = m_lifeRead;
+	life[1] = m_lifeWrite;
+	if (prctl(PR_SET_CHILD_SUBREAPER, 1) != 0 || (!piped && pipe(life) != 0))
 	{
 		AuthorityLog("no snapshots of the replay: %s", std::strerror(errno));
 		m_snapshotsBegun = false;
@@ -499,6 +703,8 @@ void ServerReplay::beginSnapshots()
 		AuthorityLog("no snapshots of the replay: cannot fork, %s", std::strerror(errno));
 		::close(life[0]);
 		::close(life[1]);
+		m_lifeRead = -1;
+		m_lifeWrite = -1;
 		m_snapshotsBegun = false;
 		m_snapshotFrames = 0;
 		return;
@@ -508,6 +714,7 @@ void ServerReplay::beginSnapshots()
 		// The server that plays. The first process keeps the end of the pipe that writes, and ends it when it ends.
 		::close(life[1]);
 		m_lifeRead = life[0];
+		m_lifeWrite = -1;
 		m_nextSnapshot = frame + m_snapshotFrames;
 		m_stateChanged = true;
 		AuthorityLog("snapshots of the replay every %u logic frames, %u at most, in %s", m_snapshotFrames, m_maxSnapshots, m_snapshotFolder.c_str());
@@ -592,6 +799,7 @@ void ServerReplay::serveSnapshot(unsigned frame, int filePosition, bool supervis
 			if (fifo >= 0)
 				::close(fifo);
 			unlink(path.c_str());
+			unlink((m_snapshotFolder + "/loader").c_str());
 			rmdir(m_snapshotFolder.c_str());
 			_exit(code);
 		}
@@ -626,17 +834,24 @@ void ServerReplay::resumeFrom(int filePosition, const std::string& order)
 		::close(m_lifeWrite);
 		m_lifeWrite = -1;
 	}
+	if (!TheRecorder->reopenPlaybackFile(filePosition))
+	{
+		AuthorityLog("the snapshot of logic frame %u cannot read its replay again", static_cast<unsigned>(TheGameLogic->getFrame()));
+		_exit(1);
+	}
+	AuthorityLog("playing on from the snapshot of logic frame %u", static_cast<unsigned>(TheGameLogic->getFrame()));
+	takeOrder(order);
+}
+
+/// What the server that handed over to this one was asked: the moment to go to, and how the playback plays.
+void ServerReplay::takeOrder(const std::string& order)
+{
 	unsigned target = 0;
 	unsigned sequence = 0;
 	unsigned seekCount = 0;
 	unsigned paused = 0;
 	unsigned speed = 1;
 	std::sscanf(order.c_str(), "go %u %u %u %u %u", &target, &sequence, &seekCount, &paused, &speed);
-	if (!TheRecorder->reopenPlaybackFile(filePosition))
-	{
-		AuthorityLog("the snapshot of logic frame %u cannot read its replay again", static_cast<unsigned>(TheGameLogic->getFrame()));
-		_exit(1);
-	}
 	m_control.paused = paused != 0;
 	m_control.speed = NetAuthority::playbackSpeedOf(speed);
 	m_control.seekFrame = target;
@@ -651,42 +866,60 @@ void ServerReplay::resumeFrom(int filePosition, const std::string& order)
 	m_stateChanged = true;
 	m_lifeCheckedMs = 0;
 	m_nextSnapshot = (frame / m_snapshotFrames + 1) * m_snapshotFrames;
-	AuthorityLog("playing on from the snapshot of logic frame %u, to logic frame %u", frame, target);
+	m_progressToldMs = steadyMs();
 	if (m_onResume)
 		m_onResume(sequence);
 }
 
-bool ServerReplay::handOver(unsigned frame, unsigned after)
+bool ServerReplay::handOver(unsigned frame, bool canStay)
 {
 	if (!m_snapshotsBegun || m_lifeWrite >= 0)
 		return false;
-	std::vector<SnapshotFifo> snapshots = listSnapshots(m_snapshotFolder);
 	char order[96];
 	std::snprintf(order, sizeof(order), "go %u %u %u %u %u\n", frame, m_sequence ? static_cast<unsigned>(m_sequence()) : 0u,
 		static_cast<unsigned>(m_seekCountDone), m_control.paused ? 1u : 0u, static_cast<unsigned>(m_control.speed));
-	for (size_t i = snapshots.size(); i-- > 0;)
+	const unsigned now = TheGameLogic->getFrame();
+	std::vector<SnapshotFifo> snapshots = listSnapshots(m_snapshotFolder);
+	std::vector<ReplayKey> keys;
+	if (m_loader)
+		keys = listKeys(keyFolderOf(m_path));
+	const auto after = [frame](const auto& place) { return place.frame > frame; };
+	snapshots.erase(std::remove_if(snapshots.begin(), snapshots.end(), after), snapshots.end());
+	keys.erase(std::remove_if(keys.begin(), keys.end(), after), keys.end());
+	// The last of each is the nearest before the frame; one that does not answer goes, and the next is tried.
+	while (!snapshots.empty() || !keys.empty())
 	{
-		const SnapshotFifo& snapshot = snapshots[i];
-		if (snapshot.frame > frame)
-			continue;
-		if (snapshot.frame < after)
-			break;
-		const int fifo = ::open(snapshot.path.c_str(), O_WRONLY | O_NONBLOCK);
-		if (fifo < 0)
+		const double never = 1e30;
+		const double bySnapshot = snapshots.empty() ? never : SNAPSHOT_MS + (frame - snapshots.back().frame) * stepMs();
+		const double byKey = keys.empty() ? never : KEY_MS + (frame - keys.back().frame) * stepMs();
+		if (canStay && frame >= now && (frame - now) * stepMs() <= std::min(bySnapshot, byKey))
+			return false;
+		if (bySnapshot <= byKey)
 		{
-			// Nobody reads it: that snapshot is gone.
-			unlink(snapshot.path.c_str());
-			continue;
+			const SnapshotFifo snapshot = snapshots.back();
+			snapshots.pop_back();
+			if (!tellFifo(snapshot.path, order))
+			{
+				unlink(snapshot.path.c_str());
+				continue;
+			}
+			AuthorityLog("going to logic frame %u from the snapshot of logic frame %u", frame, snapshot.frame);
 		}
-		// A snapshot that ends meanwhile must not end this server with SIGPIPE, which a game of the host of game servers takes.
-		const size_t length = std::strlen(order);
-		void (*before)(int) = std::signal(SIGPIPE, SIG_IGN);
-		const bool sent = ::write(fifo, order, length) == static_cast<ssize_t>(length);
-		std::signal(SIGPIPE, before);
-		::close(fifo);
-		if (!sent)
-			continue;
-		AuthorityLog("going to logic frame %u from the snapshot of logic frame %u", frame, snapshot.frame);
+		else
+		{
+			const ReplayKey key = keys.back();
+			keys.pop_back();
+			char line[160];
+			std::snprintf(line, sizeof(line), "key %u %d %s", key.frame, key.position, order);
+			if (!tellFifo(m_snapshotFolder + "/loader", line))
+			{
+				// Without its loader no key plays on.
+				keys.clear();
+				m_loader = false;
+				continue;
+			}
+			AuthorityLog("going to logic frame %u from the key of logic frame %u", frame, key.frame);
+		}
 		std::fflush(nullptr);
 		_exit(EXIT_PLAYS_ON);
 	}
@@ -703,6 +936,21 @@ void ServerReplay::dropSnapshots(bool all)
 			if (snapshot.pid != static_cast<int>(getpid()))
 				kill(snapshot.pid, SIGKILL);
 			unlink(snapshot.path.c_str());
+		}
+		return;
+	}
+	// Beside keys the playback needs those for a short way back only, and each takes memory: the farthest from here go.
+	if (m_loader && !listKeys(keyFolderOf(m_path)).empty())
+	{
+		const unsigned now = TheGameLogic->getFrame();
+		const auto away = [now](const SnapshotFifo& snapshot) { return snapshot.frame > now ? snapshot.frame - now : now - snapshot.frame; };
+		while (snapshots.size() > std::min(m_maxSnapshots, SNAPSHOTS_BESIDE_KEYS) + 1)
+		{
+			// The first is the start, which stays.
+			const size_t drop = away(snapshots[1]) > away(snapshots.back()) ? 1 : snapshots.size() - 1;
+			kill(snapshots[drop].pid, SIGKILL);
+			unlink(snapshots[drop].path.c_str());
+			snapshots.erase(snapshots.begin() + static_cast<std::ptrdiff_t>(drop));
 		}
 		return;
 	}
@@ -757,7 +1005,12 @@ void ServerReplay::beginSnapshots() {}
 void ServerReplay::makeSnapshotIfDue() {}
 void ServerReplay::serveSnapshot(unsigned, int, bool) {}
 void ServerReplay::resumeFrom(int, const std::string&) {}
-bool ServerReplay::handOver(unsigned, unsigned) { return false; }
+bool ServerReplay::handOver(unsigned, bool) { return false; }
+bool ServerReplay::forkLoader() { return false; }
+void ServerReplay::serveLoader() {}
+bool ServerReplay::startedFromKey() { return false; }
+void ServerReplay::keyFailed() {}
+void ServerReplay::takeOrder(const std::string&) {}
 void ServerReplay::dropSnapshots(bool) {}
 void ServerReplay::checkSupervisor() {}
 

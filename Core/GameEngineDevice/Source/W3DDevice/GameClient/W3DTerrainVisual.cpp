@@ -564,6 +564,9 @@ Bool W3DTerrainVisual::load( AsciiString filename )
   // allocate new height map data to read from file
   REF_PTR_RELEASE( m_logicHeightMap );
 	m_logicHeightMap = NEW WorldHeightMap(pStrm);
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	m_loweredHeights.clear();
+#endif
 
 #ifdef DO_SEISMIC_SIMULATIONS
 
@@ -906,6 +909,11 @@ void W3DTerrainVisual::setRawMapHeight(const ICoord2D *gridPos, Int height)
  		if (m_logicHeightMap->getHeight(x,y) > height)
 		{
 			m_logicHeightMap->setRawHeight(x, y, height);
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+			// Beside the border of the map setRawHeight changes nothing.
+			if (m_logicHeightMap->getHeight(x,y) == height)
+				m_loweredHeights.insert(std::make_pair(gridPos->x, gridPos->y));
+#endif
 			m_terrainRenderObject->staticLightingChanged(); // OOH! this could benefit from the new Seismic update code
 
 
@@ -920,6 +928,24 @@ void W3DTerrainVisual::setRawMapHeight(const ICoord2D *gridPos, Int height)
 		}
 	}
 }
+
+// ------------------------------------------------------------------------------------------------
+// ------------------------------------------------------------------------------------------------
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+void W3DTerrainVisual::friend_getLoweredHeights(std::vector<Int>& out) const
+{
+	out.clear();
+	if (m_logicHeightMap == nullptr)
+		return;
+	const Int border = m_logicHeightMap->getBorderSizeInline();
+	for (std::set<std::pair<Int, Int> >::const_iterator it = m_loweredHeights.begin(); it != m_loweredHeights.end(); ++it)
+	{
+		out.push_back(it->first);
+		out.push_back(it->second);
+		out.push_back(m_logicHeightMap->getHeight(it->first + border, it->second + border));
+	}
+}
+#endif
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------

@@ -594,11 +594,12 @@ struct ReplicatedPlayback
 	bool seeking = false;     ///< The server runs the logic to seekFrame, and the broadcast stands meanwhile
 	bool canGoBack = false;   ///< It goes to a moment before the one it plays, not only after it
 	uint32_t seekFrame = 0;
+	uint32_t seekAt = 0;      ///< How far the seek is, the logic frame it steps; 0 from a server of before 28/12/2026
 
 	bool operator==(const ReplicatedPlayback& other) const
 	{
 		return length == other.length && speed == other.speed && paused == other.paused && ended == other.ended
-			&& seeking == other.seeking && canGoBack == other.canGoBack && seekFrame == other.seekFrame;
+			&& seeking == other.seeking && canGoBack == other.canGoBack && seekFrame == other.seekFrame && seekAt == other.seekAt;
 	}
 	bool operator!=(const ReplicatedPlayback& other) const { return !(*this == other); }
 };

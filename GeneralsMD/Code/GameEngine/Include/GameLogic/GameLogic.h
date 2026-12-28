@@ -148,6 +148,8 @@ public:
 	// (ServerSaves.cpp), so that it updates them as the game would have. False if the modules are not those of the order.
 	void friend_getSleepyOrder(std::vector<std::pair<ObjectID, Int> >& out) const;
 	Bool friend_setSleepyOrder(const std::vector<std::pair<ObjectID, Int> >& order);
+	/// For the trace of the logic: when each of them is due, the frame times four and the phase.
+	void friend_getSleepyPriorities(std::vector<UnsignedInt>& out) const;
 	/// For the trace of the logic: the object whose module updates now, INVALID_ID between the updates of modules.
 	ObjectID friend_getCurUpdateObjectID() const;
 #endif

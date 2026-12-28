@@ -696,6 +696,7 @@ public:
 	void setAttackedBy( Int playerNdx );
 	Bool getAttackedBy( Int playerNdx ) const;
 	UnsignedInt getAttackedFrame() {return m_attackedFrame;}  // Return last frame attacked.
+	void friend_setAttackedFrame( UnsignedInt frame ) { m_attackedFrame = frame; }	///< For a loaded game, whose save of the player leaves it out
 
 	Real getCashBounty() const { return m_cashBountyPercent; }
 	void setCashBounty(Real percentage) { m_cashBountyPercent = percentage; }

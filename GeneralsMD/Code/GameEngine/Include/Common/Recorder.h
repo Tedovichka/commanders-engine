@@ -155,6 +155,11 @@ public:
 	// file with the process it came from (ServerReplay.h): where the playback reads on, and its file opened again there.
 	Int getPlaybackFilePosition();
 	Bool reopenPlaybackFile(Int position);
+	// TheSuperHackers @feature tedovichka 28/12/2026 The keys of a replay (ServerReplay.h), saved games of its match: where in the
+	// file the orders of the frames from the present one on start, and the playback that goes on from there in the world of a
+	// key. A position past the end is that of a game without more orders.
+	Int getNextOrderPosition();
+	Bool continuePlaybackAt(Int position, UnsignedInt frame);
 #if defined(RTS_DEBUG)
 	Bool analyzeReplay( AsciiString filename );
 #endif

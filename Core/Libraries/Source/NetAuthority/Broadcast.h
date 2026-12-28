@@ -133,6 +133,9 @@ public:
 	// of the stream says how many.
 	/// Frames held back before playing starts, and again after the queue ran dry: 100 ms.
 	static constexpr size_t playCushion(uint32_t framesPerSecond) { return framesPerSecond >= 20 ? framesPerSecond / 10 : 2; }
+	/// TheSuperHackers @bugfix tedovichka 28/12/2026 Fewer frames than the cushion play too once none came for so long: a
+	/// playback that seeks while it is paused, or to its end, sends the one frame it stands at.
+	static const uint64_t REST_MS = 250;
 	/// With more frames waiting, half a second, two play per call until the queue is short again.
 	static constexpr size_t catchUpAbove(uint32_t framesPerSecond) { return framesPerSecond / 2; }
 	/// With more frames waiting, three seconds, as after the start of a broadcast, all but the cushion play at once.
@@ -209,6 +212,8 @@ private:
 	uint32_t m_delaySeconds;
 	bool m_started;
 	bool m_buffering;
+	size_t m_restFrames;          ///< The frames that waited at the last call of play() by the clock
+	uint64_t m_restSinceMs;       ///< Since when that many wait
 	uint32_t m_secondsUntilStart;
 	bool m_ended;
 	bool m_endArrived;
@@ -283,6 +288,9 @@ public:
 	bool needsKeyframe() const { return isStreaming() && !m_keyframeSent; }
 	/// Queues records for the relay, as one chunk.
 	void send(const std::vector<uint8_t>& records, bool keyframe);
+	/// TheSuperHackers @feature tedovichka 28/12/2026 The same for records of events alone, which build on no view: they go
+	/// before the keyframe of the connection too. A server that seeks says how far it is.
+	void sendEvents(const std::vector<uint8_t>& records);
 	/// Sends an END record and the end of the request, and waits up to the timeout for them to leave.
 	void finish(uint32_t reason, uint32_t timeoutMs);
 	/// Lets the connection go without a word, and connects again at the next update. A fork of the game server whose

@@ -386,9 +386,24 @@ void EMPUpdate::xfer( Xfer *xfer )
 {
 
 	// version
+#if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
+#else
+	// TheSuperHackers @bugfix tedovichka 28/12/2026 Version 2: when it ends and how it grows. A load began it anew.
+	XferVersion currentVersion = 2;
+#endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
+
+	if( version >= 2 )
+	{
+		UpdateModule::xfer( xfer );
+		xfer->xferUnsignedInt( &m_dieFrame );
+		xfer->xferUnsignedInt( &m_tintEnvFadeFrames );
+		xfer->xferUnsignedInt( &m_tintEnvPlayFrame );
+		xfer->xferReal( &m_targetScale );
+		xfer->xferReal( &m_currentScale );
+	}
 
 }
 
@@ -551,9 +566,20 @@ void LeafletDropBehavior::xfer( Xfer *xfer )
 {
 
 	// version
+#if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
+#else
+	// TheSuperHackers @bugfix tedovichka 28/12/2026 Version 2: when it is updated next, and whether its effect ran.
+	XferVersion currentVersion = 2;
+#endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
+
+	if( version >= 2 )
+	{
+		UpdateModule::xfer( xfer );
+		xfer->xferBool( &m_fxFired );
+	}
 
   xfer->xferUnsignedInt( &m_startFrame );
 

@@ -29,6 +29,7 @@
 
 // USER INCLUDES //////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/GameState.h"
 #include "Common/Player.h"
 #include "Common/ThingTemplate.h"
 #include "Common/ThingFactory.h"
@@ -307,6 +308,11 @@ void MobNexusContain::onRemoving( Object *rider )
 // ------------------------------------------------------------------------------------------------
 void MobNexusContain::onObjectCreated()
 {
+	// TheSuperHackers @bugfix tedovichka 28/12/2026 An object of a saved game has its passengers in the save. Those that it was
+	// made with came once more with each load, and stayed in the world beside it.
+	if( TheGameState != nullptr && TheGameState->isInLoadGame() )
+		return;
+
 	MobNexusContainModuleData* self = (MobNexusContainModuleData*)getMobNexusContainModuleData();
 
 	Int count = self->m_initialPayload.count;

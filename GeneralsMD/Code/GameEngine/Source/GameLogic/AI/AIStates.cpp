@@ -3280,7 +3280,8 @@ void AIFollowPathState::xfer( Xfer *xfer )
   XferVersion currentVersion = 1;
 #else
   // TheSuperHackers @feature tedovichka 21/12/2026 Version 2: its retries.
-  XferVersion currentVersion = 2;
+  // TheSuperHackers @bugfix tedovichka 28/12/2026 Version 3: what the derived states keep.
+  XferVersion currentVersion = 3;
 #endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
@@ -3294,6 +3295,10 @@ void AIFollowPathState::xfer( Xfer *xfer )
 	if( version >= 2 )
 	{
 		xfer->xferInt( &m_retryCount );
+	}
+	if( version >= 3 )
+	{
+		xferDerived( xfer );
 	}
 }
 

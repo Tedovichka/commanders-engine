@@ -270,6 +270,11 @@ public:
 	//
 	virtual void setRawMapHeight(const ICoord2D *gridPos, Int height)=0;
 	virtual Int getRawMapHeight(const ICoord2D *gridPos)=0;
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	/// TheSuperHackers @feature tedovichka 28/12/2026 For the saves of the server: the heights that buildings and craters
+	/// lowered since the map was loaded, each as the x and y of its grid position and its height (setRawMapHeight).
+	virtual void friend_getLoweredHeights(std::vector<Int>& out) const { out.clear(); }
+#endif
 
 
   ////////////////////////////////////////////////////

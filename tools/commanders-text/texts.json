@@ -517,6 +517,20 @@
    "arabic": "هزيمة",
    "chinese": "失敗",
    "korean": "패배"
+  },
+  {
+   "id": "CT_PLAYBACK_LOADING",
+   "english": "Loading",
+   "german": "Laden",
+   "french": "Chargement",
+   "spanish": "Cargando",
+   "italian": "Caricamento",
+   "polish": "Wczytywanie",
+   "russian": "Загрузка",
+   "brazilian": "Carregando",
+   "arabic": "تحميل",
+   "chinese": "載入中",
+   "korean": "불러오는 중"
   }
  ]
 }

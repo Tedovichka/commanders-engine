@@ -33,6 +33,7 @@
 #include "Common/Radar.h"
 #include "Common/RandomValue.h"
 #include "Common/Team.h"
+#include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "Common/Snapshot.h"
 #include "Common/StateMachine.h"
@@ -42,6 +43,7 @@
 #include "Compression.h"
 #include "GameClient/CampaignManager.h"
 #include "GameClient/GameClient.h"
+#include "GameClient/TerrainVisual.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/GameLogic.h"
@@ -111,6 +113,16 @@ void xferUnsignedInts( Xfer *xfer, std::vector<UnsignedInt>& values )
 		xfer->xferUnsignedInt( &values[ i ] );
 }
 
+void xferInts( Xfer *xfer, std::vector<Int>& values )
+{
+	UnsignedInt count = static_cast<UnsignedInt>( values.size() );
+	xfer->xferUnsignedInt( &count );
+	if( xfer->getXferMode() == XFER_LOAD )
+		values.assign( count, 0 );
+	for( UnsignedInt i = 0; i < count; ++i )
+		xfer->xferInt( &values[ i ] );
+}
+
 //-------------------------------------------------------------------------------------------------
 /** The header of the save: what it is a save of. Read first, so that a load knows it before the world. */
 //-------------------------------------------------------------------------------------------------
@@ -146,7 +158,8 @@ protected:
 	virtual void loadPostProcess() override { }
 	virtual void xfer( Xfer *xfer ) override
 	{
-		XferVersion currentVersion = 1;
+		// Version 2: the heights that the buildings lowered under them.
+		XferVersion currentVersion = 2;
 		XferVersion version = currentVersion;
 		xfer->xferVersion( &version, currentVersion );
 
@@ -160,6 +173,13 @@ protected:
 		xfer->xferObjectID( &highObjectID );
 		DrawableID highDrawableID = TheGameClient != nullptr ? TheGameClient->getDrawableIDCounter() : INVALID_DRAWABLE_ID;
 		xfer->xferDrawableID( &highDrawableID );
+		// TheSuperHackers @bugfix tedovichka 28/12/2026 The ground of the logic, which a save game has with the visual terrain
+		// of its client: without it the units of a loaded game walk where the ground was before the buildings flattened it.
+		std::vector<Int> heights;
+		if( xfer->getXferMode() == XFER_SAVE )
+			TheTerrainVisual->friend_getLoweredHeights( heights );
+		if( version >= 2 )
+			xferInts( xfer, heights );
 
 		if( xfer->getXferMode() != XFER_LOAD )
 			return;
@@ -184,6 +204,13 @@ protected:
 			throw;
 		}
 		TheGameLogic->setLoadingSave( FALSE );
+		for( size_t i = 0; i + 2 < heights.size(); i += 3 )
+		{
+			ICoord2D gridPos;
+			gridPos.x = heights[ i ];
+			gridPos.y = heights[ i + 1 ];
+			TheTerrainVisual->setRawMapHeight( &gridPos, heights[ i + 2 ] );
+		}
 	}
 };
 
@@ -204,16 +231,6 @@ void xferSightings( Xfer *xfer, std::vector<PartitionManager::SavedSighting>& si
 		xfer->xferUser( &sightings[ i ].forWhom, sizeof( PlayerMaskType ) );
 		xfer->xferUnsignedInt( &sightings[ i ].data );
 	}
-}
-
-void xferInts( Xfer *xfer, std::vector<Int>& values )
-{
-	UnsignedInt count = static_cast<UnsignedInt>( values.size() );
-	xfer->xferUnsignedInt( &count );
-	if( xfer->getXferMode() == XFER_LOAD )
-		values.assign( count, 0 );
-	for( UnsignedInt i = 0; i < count; ++i )
-		xfer->xferInt( &values[ i ] );
 }
 
 /// The sightings of an object: Object::friend_getPartitionSighting 0 to 4.
@@ -257,6 +274,14 @@ public:
 	std::vector<UnsignedInt> m_victory;
 	/// The cells, bridges and zones of the pathfinder (Pathfinder::friend_getMapState)
 	std::vector<UnsignedInt> m_pathMap;
+	/// The objects that a container holds, each with the frame since when, from which it counts their healing
+	std::vector<std::pair<ObjectID, UnsignedInt> > m_containedSince;
+	/// The cells of the pathfinder that have an info (Pathfinder::friend_getInfoCells)
+	std::vector<UnsignedInt> m_infoCells;
+	/// For each player: whether the units strike back, and the frame of the last attack
+	std::vector<UnsignedInt> m_playerState;
+	/// The objects, each with what it keeps beside its matrix
+	std::vector<std::pair<ObjectID, Thing::SavedCache> > m_caches;
 
 	/// Puts back what was read; what did not fit into notes.
 	void apply( std::string& notes );
@@ -295,6 +320,27 @@ void OrderBlock::gather()
 			m_sightings.push_back( saved );
 		}
 	}
+	m_containedSince.clear();
+	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+	{
+		if( obj->getContainedByFrame() != 0 )
+			m_containedSince.push_back( std::make_pair( obj->getID(), obj->getContainedByFrame() ) );
+	}
+	m_caches.clear();
+	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+	{
+		Thing::SavedCache cache;
+		obj->friend_getCache( cache );
+		m_caches.push_back( std::make_pair( obj->getID(), cache ) );
+	}
+	m_playerState.clear();
+	for( Int i = 0; i < ThePlayerList->getPlayerCount(); ++i )
+	{
+		Player *player = ThePlayerList->getNthPlayer( i );
+		m_playerState.push_back( player->isLogicalRetaliationModeEnabled() ? 1 : 0 );
+		m_playerState.push_back( player->getAttackedFrame() );
+	}
+	TheAI->pathfinder()->friend_getInfoCells( m_infoCells );
 	Object::friend_getSightGrid( m_sightCells, m_sightPlaces );
 	TheAI->pathfinder()->friend_getServerState( m_pathState );
 	TheVictoryConditions->friend_getState( m_victory );
@@ -320,8 +366,10 @@ void OrderBlock::gather()
 
 void OrderBlock::xfer( Xfer *xfer )
 {
-	// Version 3: the victory conditions. Version 4: the map of the pathfinder.
-	XferVersion currentVersion = 4;
+	// Version 3: the victory conditions. Version 4: the map of the pathfinder. Version 5: since when containers hold their objects.
+	// Version 6: the cells with an info; of the players whether their units strike back and when they were last attacked; the
+	// angles and heights that the objects keep beside their matrices.
+	XferVersion currentVersion = 6;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -447,11 +495,68 @@ void OrderBlock::xfer( Xfer *xfer )
 	}
 	else
 		m_pathMap.clear();
+
+	UnsignedInt containedCount = static_cast<UnsignedInt>( m_containedSince.size() );
+	if( version >= 5 )
+		xfer->xferUnsignedInt( &containedCount );
+	else
+		containedCount = 0;
+	if( xfer->getXferMode() == XFER_LOAD )
+		m_containedSince.assign( containedCount, std::make_pair( INVALID_ID, 0u ) );
+	for( UnsignedInt i = 0; i < containedCount; ++i )
+	{
+		xfer->xferObjectID( &m_containedSince[ i ].first );
+		xfer->xferUnsignedInt( &m_containedSince[ i ].second );
+	}
+
+	if( version >= 6 )
+	{
+		xferUnsignedInts( xfer, m_infoCells );
+		xferUnsignedInts( xfer, m_playerState );
+		UnsignedInt cacheCount = static_cast<UnsignedInt>( m_caches.size() );
+		xfer->xferUnsignedInt( &cacheCount );
+		if( xfer->getXferMode() == XFER_LOAD )
+			m_caches.assign( cacheCount, std::make_pair( INVALID_ID, Thing::SavedCache() ) );
+		for( UnsignedInt i = 0; i < cacheCount; ++i )
+		{
+			Thing::SavedCache& cache = m_caches[ i ].second;
+			xfer->xferObjectID( &m_caches[ i ].first );
+			xfer->xferReal( &cache.angle );
+			xfer->xferReal( &cache.altitudeAboveTerrain );
+			xfer->xferReal( &cache.altitudeAboveTerrainOrWater );
+			xfer->xferCoord3D( &cache.direction );
+			xfer->xferInt( &cache.flags );
+		}
+	}
+	else
+	{
+		m_infoCells.clear();
+		m_playerState.clear();
+		m_caches.clear();
+	}
 }
 
 void OrderBlock::apply( std::string& notes )
 {
 	char line[ 160 ];
+
+	for( size_t i = 0; i < m_containedSince.size(); ++i )
+	{
+		if( Object *obj = TheGameLogic->findObjectByID( m_containedSince[ i ].first ) )
+			obj->friend_setContainedByFrame( m_containedSince[ i ].second );
+	}
+
+	for( size_t i = 0; i < m_caches.size(); ++i )
+	{
+		if( Object *obj = TheGameLogic->findObjectByID( m_caches[ i ].first ) )
+			obj->friend_setCache( m_caches[ i ].second );
+	}
+	for( Int i = 0; i < ThePlayerList->getPlayerCount() && static_cast<size_t>( 2 * i + 1 ) < m_playerState.size(); ++i )
+	{
+		Player *player = ThePlayerList->getNthPlayer( i );
+		player->setLogicalRetaliationModeEnabled( m_playerState[ 2 * i ] != 0 );
+		player->friend_setAttackedFrame( m_playerState[ 2 * i + 1 ] );
+	}
 
 	if( !m_victory.empty() && !TheVictoryConditions->friend_setState( m_victory ) )
 		notes += "the victory conditions of another build not put back; ";
@@ -511,6 +616,7 @@ void OrderBlock::apply( std::string& notes )
 		std::snprintf( line, sizeof( line ), "%d cells of the pathfinder without their units; ", failedCells );
 		notes += line;
 	}
+	TheAI->pathfinder()->friend_setInfoCells( m_infoCells );
 	Int missingUnits = 0;
 	for( size_t i = 0; i < m_aiCells.size(); ++i )
 	{

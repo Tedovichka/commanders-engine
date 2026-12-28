@@ -182,12 +182,21 @@ void InactiveBody::xfer( Xfer *xfer )
 {
 
 	// version
+#if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
+#else
+	// TheSuperHackers @bugfix tedovichka 28/12/2026 Version 2: whether it died already. A hulk whose death ran
+	// died once more after a load.
+	XferVersion currentVersion = 2;
+#endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
 	// base class
 	BodyModule::xfer( xfer );
+
+	if( version >= 2 )
+		xfer->xferBool( &m_dieCalled );
 
 }
 

@@ -1279,6 +1279,8 @@ struct ServerSettings
 	std::string playReplay;                ///< A match without players that plays this replay for spectators (ServerReplay.h)
 	uint32_t playbackSnapshotSeconds = 30; ///< A playback keeps a snapshot every so many seconds of the game to go back to, 0 for none
 	uint32_t playbackSnapshots = 24;       ///< The snapshots of a playback at once, beside the one of its start
+	bool replayKeys = true;                ///< A match that writes its replay keeps its autosaves as the keys of the replay (ServerReplay.h)
+	bool playbackKeys = false;             ///< A playback writes the keys of its replay, one every autosaveSeconds: for a replay without them
 	bool overlapStats = false;             ///< For tests of moves: the ground vehicles that stand in each other, in the 10-second lines
 	// TheSuperHackers @feature tedovichka 13/11/2026 For tests of moves: every unit that walks or drives into this file every
 	// moveTraceEvery logic frames, with what its AI does, to see who stands still and why.
@@ -1674,6 +1676,10 @@ bool loadSettings(const std::string& path, ServerSettings& out)
 			out.playbackSnapshotSeconds = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
 		else if (key == "playbackSnapshots")
 			out.playbackSnapshots = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
+		else if (key == "replayKeys")
+			out.replayKeys = value != "0";
+		else if (key == "playbackKeys")
+			out.playbackKeys = value == "1";
 		else if (key == "testSpeed")
 		{
 			out.testSpeed = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
@@ -2807,8 +2813,10 @@ public:
 			m_encoder.writeEvents(TheGameLogic->getFrame(), m_events, m_records);
 		}
 		m_events.clear();
-		if (m_uplink)
+		if (m_uplink && entities != nullptr)
 			m_uplink->send(m_records, false);
+		else if (m_uplink)
+			m_uplink->sendEvents(m_records);
 		if (m_recordStarted)
 		{
 			writeRecording(m_records);
@@ -4143,6 +4151,31 @@ void traceLogic(const char* format, ...)
 	std::fputc('\n', s_logicTrace);
 }
 
+/// The order of the update modules, which decides who goes first in a frame: its hash, and each into <config>.sleepy<frame>.txt.
+uint32_t traceSleepyOrder(const std::string& configPath, UnsignedInt frame)
+{
+	std::vector<std::pair<ObjectID, Int> > order;
+	TheGameLogic->friend_getSleepyOrder(order);
+	std::vector<UnsignedInt> priorities;
+	TheGameLogic->friend_getSleepyPriorities(priorities);
+	char name[32];
+	snprintf(name, sizeof(name), ".sleepy%u.txt", static_cast<unsigned>(frame));
+	FILE* file = std::fopen((configPath + name).c_str(), "w");
+	uint32_t hash = 2166136261u;
+	for (size_t i = 0; i < order.size(); ++i)
+	{
+		const uint32_t priority = i < priorities.size() ? priorities[i] : 0;
+		hash = (hash ^ static_cast<uint32_t>(order[i].first)) * 16777619u;
+		hash = (hash ^ static_cast<uint32_t>(order[i].second)) * 16777619u;
+		hash = (hash ^ priority) * 16777619u;
+		if (file != nullptr)
+			std::fprintf(file, "%u %d %u.%u\n", static_cast<unsigned>(order[i].first), static_cast<int>(order[i].second), priority >> 2, priority & 3);
+	}
+	if (file != nullptr)
+		std::fclose(file);
+	return hash;
+}
+
 /// After an update of the trace: the CRCs of the parts of the world into the log, and of each object into <config>.trace<frame>.txt.
 void traceFrameCRCs(const std::string& configPath)
 {
@@ -4169,10 +4202,10 @@ void traceFrameCRCs(const std::string& configPath)
 	objects.close();
 	if (file != nullptr)
 		std::fclose(file);
-	AuthorityLog("crc of the parts of logic frame %u: objects %08x, random %08x, partition %08x, players %08x, ai %08x, pathfinder %08x, pathmap %08x, units %08x",
+	AuthorityLog("crc of the parts of logic frame %u: objects %08x, random %08x, partition %08x, players %08x, ai %08x, pathfinder %08x, pathmap %08x, units %08x, sleepy %08x",
 		static_cast<unsigned>(frame), static_cast<unsigned>(objects.getCRC()), static_cast<unsigned>(GetGameLogicRandomSeedCRC()),
 		crcOf(ThePartitionManager), crcOf(ThePlayerList), crcOf(TheAI), crcOf(TheAI->pathfinder()), static_cast<unsigned>(hashOfPathMap()),
-		static_cast<unsigned>(hashOfUnitCells()));
+		static_cast<unsigned>(hashOfUnitCells()), static_cast<unsigned>(traceSleepyOrder(configPath, frame)));
 	std::vector<UnsignedInt> sums;
 	ThePartitionManager->friend_getShroudSums(sums);
 	std::string players;
@@ -4789,8 +4822,10 @@ public:
 	/// Whether the last save that ended was written.
 	bool lastSucceeded() const { return m_lastSucceeded; }
 
-	/// Starts a save; false if one runs or it could not start.
-	bool start(const std::string& name, const std::string& kind, Int slot, const std::vector<Int>& defeated, const ServerSaves::Header& header)
+	/// Starts a save; false if one runs or it could not start. keyPath: the save stays there too once the next one replaces it,
+	/// as a key of the replay of the match (ServerReplay.h, Linux); empty for none.
+	bool start(const std::string& name, const std::string& kind, Int slot, const std::vector<Int>& defeated, const ServerSaves::Header& header,
+		const std::string& keyPath = std::string())
 	{
 		if (busy())
 			return false;
@@ -4818,6 +4853,9 @@ public:
 			const bool ok = ServerSaves::write(path, header, error, bytes);
 			if (!ok)
 				std::fprintf(stderr, "the save %s failed: %s\n", path.c_str(), error.c_str());
+			// The next save comes as a file of its own under the same name, so the key keeps this one.
+			else if (!keyPath.empty() && link(path.c_str(), keyPath.c_str()) != 0)
+				std::fprintf(stderr, "the key %s failed: %s\n", keyPath.c_str(), std::strerror(errno));
 			_exit(ok ? 0 : 1);
 		}
 		if (pid > 0)
@@ -5526,7 +5564,7 @@ Int AuthoritativeServer::run()
 		const size_t slash = s_configPath.find_last_of("/\\");
 		saveFolder = (slash == std::string::npos ? std::string(".") : s_configPath.substr(0, slash)) + "/saves";
 	}
-	const bool loading = !settings.loadGame.empty();
+	bool loading = !settings.loadGame.empty();
 	// TheSuperHackers @feature tedovichka 03/11/2026 The rate of the logic was set when the game loaded: by
 	// this config, or by the host that loaded the game for its forks (-logicFramesPerSecond, COMMANDERS_LOGIC_FPS).
 	// The times of the data are frames of that rate, so a config that asks for another cannot run here.
@@ -5809,6 +5847,18 @@ Int AuthoritativeServer::run()
 		AuthorityLog("scripts are found by name %s", settings.scriptIndex == "off" ? "through the lists" : "by index, checked against the lists");
 #endif
 	const AsciiString gameOptions(settings.gameOptions.c_str());
+	// TheSuperHackers @feature tedovichka 28/12/2026 A server that the loader of the playback forked goes on from a key of the
+	// replay, a saved game of its match, with the frames of the server counted on from it.
+	if (playback.isOpen() && playback.forkLoader())
+	{
+		loading = true;
+		settings.loadGame = playback.getKeyPath();
+		uint32_t savedLogicFrame = 0;
+		uint32_t savedServerFrames = 0;
+		if (!ServerSaves::readFrames(settings.loadGame, savedLogicFrame, savedServerFrames))
+			playback.keyFailed();
+		serverFrame = std::max(serverFrame, savedServerFrames);
+	}
 	if (playback.isOpen() ? !playback.start() : !TheRecorder->startLiveGame(gameOptions, &commandSource))
 	{
 		AuthorityLog(playback.isOpen() ? "the replay does not start" : "the game options are not valid");
@@ -5832,6 +5882,8 @@ Int AuthoritativeServer::run()
 		if (!ServerSaves::load(settings.loadGame, header, error, notes))
 		{
 			AuthorityLog("cannot go on from the saved game: %s", error.c_str());
+			if (playback.isOpen())
+				playback.keyFailed();
 			status.write("abandoned", server, settings.joinTokens, inGame, std::vector<bool>(MAX_SLOTS, false), 0);
 			server.disconnectAll(DISCONNECT_GAME_OVER);
 			return 1;
@@ -5847,7 +5899,7 @@ Int AuthoritativeServer::run()
 			AuthorityLog("the saved game ran with other settings of the logic: %s", header.settings.c_str());
 		if (!readKnownStructures(header.server, loadedKnowledge))
 			AuthorityLog("the saved game has broken views, the players know only what they see");
-		if (settings.deterministic)
+		if (settings.deterministic || settings.crcLog)
 		{
 			AuthorityLog("crc of the loaded game at logic frame %u: %08x", static_cast<unsigned>(loadedFrame),
 				static_cast<unsigned>(TheGameLogic->getCRC(CRC_RECALC)));
@@ -5859,7 +5911,10 @@ Int AuthoritativeServer::run()
 		const uint32_t elapsed = std::min(header.elapsedServerFrames, serverFrame + 1);
 		gameStartServerFrame = serverFrame + 1 - elapsed;
 		SetGameStartServerFrame(gameStartServerFrame);
-		status.setLoadedFrame(loadedFrame);
+		if (!playback.isOpen())
+			status.setLoadedFrame(loadedFrame);
+		else if (!playback.startedFromKey())
+			playback.keyFailed();
 		// The players of the save who are not here yet, and not out of the game: the game waits for them.
 		for (Int slot = 0; slot < MAX_SLOTS; ++slot)
 		{
@@ -5935,6 +5990,16 @@ Int AuthoritativeServer::run()
 	SaveWriter saves(saveFolder, settings.maxSaves);
 	const UnsignedInt autosaveFrames = settings.autosaveSeconds * LOGICFRAMES_PER_SECOND;
 	UnsignedInt nextAutosaveFrame = loadedFrame + autosaveFrames;
+	// TheSuperHackers @feature tedovichka 28/12/2026 The autosaves that are the keys of a replay come sooner the more work the
+	// logic has: from a key, a seek steps to any frame before the next one in KEY_STEP_MS or so.
+	const double KEY_STEP_MS = 2500.0;
+	const UnsignedInt MIN_KEY_SECONDS = 10;
+	uint64_t keyLogicMicroseconds = 0;
+	const auto keyIsDue = [&](UnsignedInt frame)
+	{
+		return static_cast<double>(keyLogicMicroseconds) >= KEY_STEP_MS * 1000.0
+			&& frame + autosaveFrames >= nextAutosaveFrame + std::min(autosaveFrames, MIN_KEY_SECONDS * LOGICFRAMES_PER_SECOND);
+	};
 	Bool testSaveDone = settings.saveAtFrame == 0;
 	Int saveAskedBy = -1;
 	Bool saveAsked = FALSE;
@@ -5944,6 +6009,19 @@ Int AuthoritativeServer::run()
 	const uint32_t SAVE_ASK_SECONDS = 5;
 	const UnsignedInt SOLO_SAVE_WORTH_SECONDS = 60;
 	const std::string logicSettings = logicSettingsOf(settings);
+	// TheSuperHackers @feature tedovichka 28/12/2026 The keys of the replay that the game writes, or that it plays (ServerReplay.h).
+	std::string keyFolder;
+#if defined(__linux__)
+	if (playback.isOpen() ? settings.playbackKeys : settings.replayKeys && settings.replay && !loading && autosaveFrames != 0)
+		keyFolder = ServerReplay::keyFolderOf(playback.isOpen() ? settings.playReplay : s_configPath + ".rep");
+	if (!keyFolder.empty())
+		CreateDirectory(keyFolder.c_str(), nullptr);
+#endif
+	const auto keyPathNow = [&keyFolder]()
+	{
+		const Int position = keyFolder.empty() ? -1 : TheRecorder->getNextOrderPosition();
+		return position < 0 ? std::string() : keyFolder + "/" + ServerReplay::keyNameOf(TheGameLogic->getFrame(), position);
+	};
 	std::vector<MatchWaits::SlotFacts> slotFacts(MAX_SLOTS);
 	ReplicatedPause sentPause;
 	UnsignedInt commandsDuringPause = 0;
@@ -6175,11 +6253,74 @@ Int AuthoritativeServer::run()
 			parts.stop(FramePartTimes::VIEWS);
 		};
 
+		// One update of the logic, traced on the frames of crcTraceFrom.
+		const auto updateLogic = [&settings, &keyLogicMicroseconds]()
+		{
+			const Bool traced = settings.crcTraceFrames > 0 && TheGameLogic->isInGame() && TheGameLogic->getFrame() >= settings.crcTraceFrom
+				&& TheGameLogic->getFrame() < settings.crcTraceFrom + settings.crcTraceFrames;
+			if (traced)
+			{
+				if (s_logicTrace == nullptr)
+				{
+					s_logicTrace = std::fopen((s_configPath + ".events.txt").c_str(), "w");
+					traceSleepyOrder(s_configPath, TheGameLogic->getFrame());
+				}
+				TheLogicTrace = traceLogic;
+			}
+			const uint64_t updateStart = steadyMicroseconds();
+			TheGameLogic->UPDATE();
+			keyLogicMicroseconds += steadyMicroseconds() - updateStart;
+			if (traced)
+			{
+				TheLogicTrace = nullptr;
+				if (s_logicTrace != nullptr)
+					std::fflush(s_logicTrace);
+				traceFrameCRCs(s_configPath);
+			}
+		};
+
+		// The game waits for the key, as nobody plays it. A fork writes it, as the autosave of a match: the world does not go
+		// on as it would have in the process that wrote it.
+		const auto writePlaybackKeyIfDue = [&]()
+		{
+			const UnsignedInt frame = TheGameLogic->getFrame();
+			std::string why;
+			if (keyFolder.empty() || !playback.isOpen() || !TheGameLogic->isInGame() || autosaveFrames == 0 || (frame < nextAutosaveFrame && !keyIsDue(frame))
+				|| TheVictoryConditions->getEndFrame() != 0 || !ServerSaves::canSave(why))
+				return;
+			nextAutosaveFrame = frame + autosaveFrames;
+			keyLogicMicroseconds = 0;
+			const std::string path = keyPathNow();
+			if (path.empty())
+				return;
+			ServerSaves::Header header;
+			header.logicFrame = frame;
+			header.elapsedServerFrames = frame;
+			header.gameOptions = settings.gameOptions;
+			header.settings = logicSettings;
+#if defined(__linux__)
+			std::fflush(nullptr);
+			const pid_t pid = fork();
+			if (pid == 0)
+			{
+				std::string error;
+				uint64_t bytes = 0;
+				const bool ok = ServerSaves::write(path, header, error, bytes);
+				if (!ok)
+					std::fprintf(stderr, "no key of logic frame %u: %s\n", static_cast<unsigned>(frame), error.c_str());
+				_exit(ok ? 0 : 1);
+			}
+			int status = 0;
+			if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+				AuthorityLog("no key of logic frame %u", static_cast<unsigned>(frame));
+#endif
+		};
+
 		// A replay stands at its start until a spectator watches it, and while he pauses it or it seeks a moment ahead; it
 		// steps the logic more than once in a frame when he plays it faster (ServerReplay.h).
 		const auto playbackStep = [&](bool keepState)
 		{
-			TheGameLogic->UPDATE();
+			updateLogic();
 			if ((settings.deterministic || settings.crcLog) && TheGameLogic->isInGame() && TheGameLogic->getFrame() % settings.crcEvery == 0)
 				AuthorityLog("crc of logic frame %u: %08x", static_cast<unsigned>(TheGameLogic->getFrame()), static_cast<unsigned>(TheGameLogic->getCRC(CRC_RECALC)));
 			// TheSuperHackers @feature tedovichka 22/12/2026 The CRC of every object on crcObjectsFrame, as the match logs it: where
@@ -6196,15 +6337,25 @@ Int AuthoritativeServer::run()
 			// ring of the last ones, where an object strayed, the rates of its old track. They see every step, as they saw
 			// every frame of the match; otherwise the view of the broadcast after a faster stretch or a seek is not the
 			// match's, though the world is, until every object took a new track.
+			// TheSuperHackers @performance tedovichka 28/12/2026 A seek has them see only the last seconds before the frame it
+			// goes to: they took a fifth of its time, and one that starts at a key has none of before it either.
 			if (settings.motionTracks)
 			{
-				CollectReplicatedEntities(entities, &workers);
-				motion.trackAll(TheGameLogic->getFrame(), entities, &workers);
+				if (playback.isNearShown())
+				{
+					CollectReplicatedEntities(entities, &workers);
+					motion.trackAll(TheGameLogic->getFrame(), entities, &workers);
+				}
+				else
+				{
+					motion.forgetOthers(TheGameLogic->getFrame());
+				}
 			}
 			oracle.prepareFrame();
 			eventSender.sendFrameEvents(oracle);
 			if (broadcast != nullptr)
 				broadcast->dropEvents(keepState);
+			writePlaybackKeyIfDue();
 		};
 		const Bool waitingForSpectator = playback.isHeld(s_configPath, serverFrame, FRAMES_PER_SECOND);
 		const Bool held = waitingForSpectator || (playback.isOpen() && !playback.advance(s_configPath, serverFrame, playbackStep));
@@ -6235,22 +6386,7 @@ Int AuthoritativeServer::run()
 			// The recorder hands the commands to the logic during this update.
 			parts.start();
 			const uint64_t logicStart = steadyMicroseconds();
-			const Bool traced = settings.crcTraceFrames > 0 && TheGameLogic->isInGame() && TheGameLogic->getFrame() >= settings.crcTraceFrom
-				&& TheGameLogic->getFrame() < settings.crcTraceFrom + settings.crcTraceFrames;
-			if (traced)
-			{
-				if (s_logicTrace == nullptr)
-					s_logicTrace = std::fopen((s_configPath + ".events.txt").c_str(), "w");
-				TheLogicTrace = traceLogic;
-			}
-			TheGameLogic->UPDATE();
-			if (traced)
-			{
-				TheLogicTrace = nullptr;
-				if (s_logicTrace != nullptr)
-					std::fflush(s_logicTrace);
-				traceFrameCRCs(s_configPath);
-			}
+			updateLogic();
 			parts.stop(FramePartTimes::LOGIC);
 			const double logicMs = static_cast<double>(steadyMicroseconds() - logicStart) / 1000.0;
 			frameLogicMs = logicMs;
@@ -6465,7 +6601,7 @@ Int AuthoritativeServer::run()
 		{
 			const UnsignedInt frame = TheGameLogic->getFrame();
 			const Bool testSave = !testSaveDone && frame >= settings.saveAtFrame;
-			const Bool autosave = autosaveFrames != 0 && frame >= nextAutosaveFrame;
+			const Bool autosave = autosaveFrames != 0 && (frame >= nextAutosaveFrame || (!keyFolder.empty() && keyIsDue(frame)));
 			std::string why;
 			if ((saveAsked || testSave || autosave || saveExit) && ServerSaves::canSave(why))
 			{
@@ -6487,7 +6623,8 @@ Int AuthoritativeServer::run()
 					std::snprintf(name, sizeof(name), "save-%u", static_cast<unsigned>(frame));
 				else
 					std::snprintf(name, sizeof(name), "autosave");
-				saves.start(name, manual ? "manual" : "auto", saveExit ? waits.getSaveExitAgreedBy() : manual ? saveAskedBy : -1, defeated, header);
+				saves.start(name, manual ? "manual" : "auto", saveExit ? waits.getSaveExitAgreedBy() : manual ? saveAskedBy : -1, defeated, header,
+					manual ? std::string() : keyPathNow());
 				if (saveExit)
 				{
 					// The match ends as saved once the save is written: nobody wins or loses. A save that fails ends nothing.
@@ -6514,7 +6651,10 @@ Int AuthoritativeServer::run()
 				else if (testSave)
 					testSaveDone = TRUE;
 				else
+				{
 					nextAutosaveFrame = frame + autosaveFrames;
+					keyLogicMicroseconds = 0;
+				}
 				if (saves.poll(false))
 					status.setSaves(saves.toJson());
 			}

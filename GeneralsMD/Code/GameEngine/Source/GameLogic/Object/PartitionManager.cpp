@@ -5379,6 +5379,22 @@ Bool PartitionManager::friend_setOrder( const std::vector<ObjectID>& modules, co
 	if( lastCells.size() != modules.size() )
 		return FALSE;
 
+	// TheSuperHackers @bugfix tedovichka 28/12/2026 The objects that the game took out of the partition, as a plane that
+	// flew off the map and turns outside of it: the load put them in.
+	const std::set<ObjectID> saved( modules.begin(), modules.end() );
+	std::vector<ObjectID> outside;
+	for( PartitionData *mod = m_moduleList; mod; mod = mod->getNext() )
+	{
+		const ObjectID id = objectIDOfModule( mod );
+		if( id != INVALID_ID && saved.count( id ) == 0 )
+			outside.push_back( id );
+	}
+	for( size_t i = 0; i < outside.size(); ++i )
+	{
+		if( Object *obj = TheGameLogic->findObjectByID( outside[ i ] ) )
+			unRegisterObject( obj );
+	}
+
 	// the modules of objects by their objects; those without one keep their order after the others
 	std::map<ObjectID, PartitionData *> byObject;
 	std::vector<PartitionData *> others;
@@ -5424,6 +5440,29 @@ Bool PartitionManager::friend_setOrder( const std::vector<ObjectID>& modules, co
 	{
 		if( dirty[ k + 1 ] != 0 )
 			stale.insert( static_cast<ObjectID>( dirty[ k ] ) );
+	}
+	// So do those whose cells are others than in the save though the game did not mean to update them, as a piece of debris
+	// that it moved without telling the partition.
+	{
+		std::map<ObjectID, std::vector<UnsignedInt> > savedCells, loadedCells;
+		for( size_t at = 0; at + 1 < cells.size(); )
+		{
+			const UnsignedInt index = cells[ at ];
+			const UnsignedInt count = cells[ at + 1 ];
+			at += 2;
+			for( UnsignedInt k = 0; k < count && at < cells.size(); ++k, ++at )
+				savedCells[ static_cast<ObjectID>( cells[ at ] ) ].push_back( index );
+		}
+		for( Int i = 0; i < m_totalCellCount; ++i )
+		{
+			for( CellAndObjectIntersection *coi = m_cells[ i ].getFirstCoiInCell(); coi; coi = coi->getNextCoi() )
+				loadedCells[ objectIDOfModule( coi->getModule() ) ].push_back( static_cast<UnsignedInt>( i ) );
+		}
+		for( std::map<ObjectID, PartitionData *>::const_iterator it = moduleOf.begin(); it != moduleOf.end(); ++it )
+		{
+			if( savedCells[ it->first ] != loadedCells[ it->first ] )
+				stale.insert( it->first );
+		}
 	}
 	for( std::set<ObjectID>::const_iterator it = stale.begin(); it != stale.end(); ++it )
 	{

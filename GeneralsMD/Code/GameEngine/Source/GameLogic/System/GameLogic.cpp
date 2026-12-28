@@ -31,6 +31,7 @@
 
 #include <algorithm>
 
+#include "Common/LogicTrace.h"
 #include "Common/ClientTrace.h"
 #include "Common/AudioAffect.h"
 #include "Common/AudioHandleSpecialValues.h"
@@ -3283,12 +3284,21 @@ void GameLogic::popSleepyUpdate()
 
 // ------------------------------------------------------------------------------------------------
 // this should be called only by UpdateModule, thanks.
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+static Int placeOfUpdateModule( const Object *obj, const UpdateModule *module );
+#endif
+
 // ------------------------------------------------------------------------------------------------
 //DECLARE_PERF_TIMER(friend_awakenUpdateModule)
 void GameLogic::friend_awakenUpdateModule(Object* obj, UpdateModulePtr u, UnsignedInt whenToWakeUp)
 {
 	//USE_PERF_TIMER(friend_awakenUpdateModule)
 	UnsignedInt now = getFrame();
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	if (TheLogicTrace != nullptr)
+		LOGIC_TRACE(("wake %u %s place %d: %u.%u>%u", static_cast<unsigned>(obj->getID()), obj->getTemplate()->getName().str(), placeOfUpdateModule(obj, u),
+			static_cast<unsigned>(u->friend_getPriority() >> 2), static_cast<unsigned>(u->friend_getPriority() & 3), static_cast<unsigned>(whenToWakeUp)));
+#endif
 	DEBUG_ASSERTCRASH(whenToWakeUp >= now, ("setWakeFrame frame is in the past... are you sure this is what you want?"));
 
 	if (u == m_curUpdateModule)
@@ -4158,6 +4168,10 @@ void GameLogic::update()
 				if (sleepLen < 1)
 					sleepLen = UPDATE_SLEEP_NONE;
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+				if (TheLogicTrace != nullptr)
+					LOGIC_TRACE(("slept %s place %d: %u", obj->getTemplate()->getName().str(), placeOfUpdateModule(obj, u), static_cast<unsigned>(sleepLen)));
+#endif
 				m_curUpdateModule = nullptr;
 
 			}
@@ -5830,6 +5844,15 @@ void GameLogic::friend_getSleepyOrder( std::vector<std::pair<ObjectID, Int> >& o
 		const Object *obj = u->friend_getObject();
 		out.push_back( std::make_pair( obj->getID(), placeOfUpdateModule( obj, u ) ) );
 	}
+}
+
+// ------------------------------------------------------------------------------------------------
+void GameLogic::friend_getSleepyPriorities( std::vector<UnsignedInt>& out ) const
+{
+	out.clear();
+	out.reserve( m_sleepyUpdates.size() );
+	for( size_t i = 0; i < m_sleepyUpdates.size(); ++i )
+		out.push_back( m_sleepyUpdates[i]->friend_getPriority() );
 }
 
 // ------------------------------------------------------------------------------------------------

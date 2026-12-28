@@ -2870,6 +2870,7 @@ void WritePlaybackEvent(const ReplicatedPlayback& playback, std::vector<uint8_t>
 	writer.writeVarU64(playback.speed);
 	writer.writeVarU64((playback.paused ? 1u : 0u) | (playback.ended ? 2u : 0u) | (playback.seeking ? 4u : 0u) | (playback.canGoBack ? 8u : 0u));
 	writer.writeVarU64(playback.seekFrame);
+	writer.writeVarU64(playback.seekAt);
 	out.swap(writer.getBytes());
 }
 
@@ -2887,6 +2888,8 @@ bool ReadPlaybackEvent(const std::vector<uint8_t>& event, ReplicatedPlayback& pl
 	read.ended = (flags & 2u) != 0;
 	read.seeking = (flags & 4u) != 0;
 	read.canGoBack = (flags & 8u) != 0;
+	if (!reader.readVarU32(read.seekAt))
+		read.seekAt = 0;
 	playback = read;
 	return true;
 }

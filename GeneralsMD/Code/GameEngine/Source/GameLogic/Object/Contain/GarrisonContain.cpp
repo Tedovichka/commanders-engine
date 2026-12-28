@@ -1762,6 +1762,11 @@ void GarrisonContain::onBodyDamageStateChange( const DamageInfo* , BodyDamageTyp
 // ------------------------------------------------------------------------------------------------
 void GarrisonContain::onObjectCreated()
 {
+	// TheSuperHackers @bugfix tedovichka 28/12/2026 An object of a saved game has its passengers in the save. Those that it was
+	// made with came once more with each load, and stayed in the world beside it.
+	if( TheGameState != nullptr && TheGameState->isInLoadGame() )
+		return;
+
 	GarrisonContainModuleData* self = (GarrisonContainModuleData*)getGarrisonContainModuleData();
 
 	Int count = self->m_initialRoster.count;

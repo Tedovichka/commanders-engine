@@ -57,10 +57,18 @@ namespace
 	const Color PLAYED = GameMakeColor(196, 160, 72, 255);
 	const Color TARGET = GameMakeColor(150, 190, 230, 255);
 	const Color TEXT = GameMakeColor(235, 230, 215, 255);
+	const Color LIGHT = GameMakeColor(255, 240, 200, 90);
 	const Color LOST = GameMakeColor(200, 96, 84, 255);
 	const Color DROP = GameMakeColor(0, 0, 0, 255);
 	/// An order shows at once, and the broadcast's state again once it says the same, or after this.
 	const UnsignedInt ORDER_SHOWN_MS = 3000;
+	/// A seek that the server says nothing of is over after this, and one that it ended after this without its frame.
+	const UnsignedInt SEEK_UNHEARD_MS = 15000;
+	const UnsignedInt SEEK_FRAME_LATE_MS = 5000;
+	/// The view is at the moment of a seek from a little before it (the end of the replay is a frame short) until it played
+	/// on for a while at the fastest.
+	const UnsignedInt SEEK_BEFORE_FRAMES = 2;
+	const UnsignedInt SEEK_AFTER_FRAMES = 10 * 8 * LOGICFRAMES_PER_SECOND;
 
 	/// m:ss, or h:mm:ss
 	UnicodeString timeOf(UnsignedInt frame)
@@ -91,6 +99,8 @@ PlaybackBar::PlaybackBar()
 	, m_mouseX(-1), m_mouseY(-1)
 	, m_dragging(FALSE)
 	, m_orderPaused(FALSE), m_orderSpeed(1), m_orderedMs(0), m_orderSeek(-1)
+	, m_loading(FALSE), m_loadingHeard(FALSE), m_loadingTarget(0), m_loadingFrom(0), m_loadingAt(0), m_loadingMs(0)
+	, m_loadingText(nullptr), m_loadingFont(nullptr), m_loadingFontHeight(0)
 {
 	for (Int i = 0; i < MAX_RESULTS; ++i)
 	{
@@ -109,6 +119,8 @@ PlaybackBar::~PlaybackBar()
 			TheDisplayStringManager->freeDisplayString(m_timeText);
 		if (m_hoverText)
 			TheDisplayStringManager->freeDisplayString(m_hoverText);
+		if (m_loadingText)
+			TheDisplayStringManager->freeDisplayString(m_loadingText);
 		for (Int i = 0; i < MAX_RESULTS; ++i)
 		{
 			if (m_resultNames[i])
@@ -140,10 +152,12 @@ Bool PlaybackBar::shown(Shown &out) const
 		out.paused = m_orderPaused;
 		out.speed = m_orderSpeed;
 	}
+	out.viewFrame = out.frame;
+	out.seekAt = playback.seeking ? playback.seekAt : 0;
 	if (playback.seeking)
 		out.frame = playback.seekFrame;
-	else if (m_orderSeek >= 0 && m_orderedMs != 0 && timeGetTime() - m_orderedMs < ORDER_SHOWN_MS)
-		out.frame = static_cast<UnsignedInt>(m_orderSeek);
+	else if (m_loading)
+		out.frame = m_loadingTarget;
 	return TRUE;
 #else
 	(void)out;
@@ -224,8 +238,10 @@ void PlaybackBar::draw()
 	{
 		m_width = 0;
 		m_dragging = FALSE;
+		m_loading = FALSE;
 		return;
 	}
+	followSeek(state);
 	layout();
 	if (m_font == nullptr)
 		return;
@@ -305,7 +321,105 @@ void PlaybackBar::draw()
 			m_hoverText->draw(tx, m_top - h - 3, TEXT, DROP);
 		}
 	}
-	drawResult(state);
+	if (m_loading)
+		drawSeek(state);
+	else
+		drawResult(state);
+}
+
+/// Whether the world of the last seek is still to come, and how far the server is with it.
+void PlaybackBar::followSeek(const Shown &state)
+{
+	const UnsignedInt now = timeGetTime();
+	if (state.seeking)
+	{
+		// A seek of this click, of one before it whose order went out first, or of a spectator who came during it.
+		if (!m_loading || !m_loadingHeard || m_loadingTarget != state.frame)
+		{
+			const UnsignedInt since = m_loading ? m_loadingMs : now;
+			m_loading = TRUE;
+			m_loadingHeard = TRUE;
+			m_loadingTarget = state.frame;
+			m_loadingFrom = state.seekAt;
+			m_loadingAt = state.seekAt;
+			m_loadingMs = since;
+		}
+		// A server that hands over to one with a nearer save goes on from there.
+		if (state.seekAt < m_loadingAt)
+			m_loadingFrom = state.seekAt;
+		m_loadingAt = state.seekAt;
+		m_loadingMs = now;
+		return;
+	}
+	if (!m_loading)
+		return;
+	const Bool there = state.viewFrame + SEEK_BEFORE_FRAMES >= m_loadingTarget && state.viewFrame <= m_loadingTarget + SEEK_AFTER_FRAMES;
+	if (there || now - m_loadingMs >= (m_loadingHeard ? SEEK_FRAME_LATE_MS : SEEK_UNHEARD_MS))
+	{
+		m_loading = FALSE;
+		m_orderSeek = -1;
+	}
+}
+
+void PlaybackBar::drawSeek(const Shown &state)
+{
+	const Int rowHeight = m_height * 5 / 4;
+	if (m_loadingFont == nullptr || m_loadingFontHeight != rowHeight)
+	{
+		m_loadingFont = FindFontForHeight(BAR_FONT, TRUE, std::max(8, rowHeight - 6));
+		m_loadingFontHeight = rowHeight;
+		if (m_loadingText)
+			m_loadingText->setFont(m_loadingFont);
+	}
+	if (m_loadingFont == nullptr)
+		return;
+	UnicodeString text(commandersText(CT_PLAYBACK_LOADING));
+	text.concat(L"  ");
+	text.concat(timeOf(m_loadingTarget));
+	setText(m_loadingText, text, m_loadingFont);
+	Int textW = 0, textH = 0;
+	if (m_loadingText)
+		m_loadingText->getSize(&textW, &textH);
+	const Int pad = rowHeight / 2;
+	const Int barH = std::max(6, rowHeight / 3);
+	const Int width = std::max(textW, 12 * rowHeight) + 2 * pad;
+	const Int height = pad + rowHeight + barH + pad;
+	const Int left = (TheDisplay->getWidth() - width) / 2;
+	const Int top = std::max(0, (m_top - height) / 2);
+	TheDisplay->drawFillRect(left, top, width, height, PANEL);
+	TheDisplay->drawOpenRect(left, top, width, height, 1.0f, PANEL_EDGE);
+	if (m_loadingText)
+		m_loadingText->draw(left + (width - textW) / 2, top + pad / 2 + (rowHeight - textH) / 2, TEXT, DROP);
+	const Int barX = left + pad;
+	const Int barY = top + pad / 2 + rowHeight + pad / 4;
+	const Int span = width - 2 * pad;
+	TheDisplay->drawFillRect(barX, barY, span, barH, TRACK);
+	// How far it is, once the server said it; with every frame a light runs along the bar, which shows that it goes on.
+	if (m_loadingHeard && m_loadingTarget > m_loadingFrom)
+	{
+		const double part = static_cast<double>(std::min(m_loadingAt, m_loadingTarget) - m_loadingFrom) / (m_loadingTarget - m_loadingFrom);
+		TheDisplay->drawFillRect(barX, barY, std::max(1, static_cast<Int>(span * part)), barH, PLAYED);
+	}
+	const Int light = std::max(4, span / 8);
+	const UnsignedInt ROUND_MS = 1200;
+	const Int at = static_cast<Int>(static_cast<double>(span + light) * (timeGetTime() % ROUND_MS) / ROUND_MS) - light;
+	const Int from = std::max(0, at);
+	const Int until = std::min(span, at + light);
+	if (until > from)
+		TheDisplay->drawFillRect(barX + from, barY, until - from, barH, LIGHT);
+	TheDisplay->drawOpenRect(barX, barY, span, barH, 1.0f, PANEL_EDGE);
+	(void)state;
+}
+
+/// The click on a moment: the panel shows at once.
+void PlaybackBar::beginSeek(UnsignedInt frame)
+{
+	m_loading = TRUE;
+	m_loadingHeard = FALSE;
+	m_loadingTarget = frame;
+	m_loadingFrom = 0;
+	m_loadingAt = 0;
+	m_loadingMs = timeGetTime();
 }
 
 void PlaybackBar::drawResult(const Shown &state)
@@ -402,6 +516,7 @@ Bool PlaybackBar::translate(const GameMessage *msg)
 			m_orderPaused = state.paused;
 			m_orderSpeed = state.speed;
 			m_orderedMs = timeGetTime();
+			beginSeek(at);
 			AuthoritativeClient::orderPlayback(state.paused, state.speed, static_cast<Int>(at));
 		}
 		return TRUE;
@@ -422,6 +537,7 @@ Bool PlaybackBar::translate(const GameMessage *msg)
 		if (state.ended && !paused && state.canGoBack)
 		{
 			m_orderSeek = 0;
+			beginSeek(0);
 			AuthoritativeClient::orderPlayback(FALSE, state.speed, 0);
 		}
 		else
