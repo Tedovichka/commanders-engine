@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="app_name">Commanders Online</string>
+	<!-- The player's zip of the game, read in place (ShellActivity, GameZip). -->
+	<string name="import_title">The game from your zip</string>
+	<string name="import_reading">Reading the zip…</string>
+	<string name="import_done">The game is in the app. The zip stays where it is: do not move or delete it.</string>
+	<string name="import_ok">OK</string>
+	<string name="import_no_picker">This device has no picker of files.</string>
+	<string name="import_not_zip">This file is no zip.</string>
+	<string name="import_no_zero_hour">This zip has no Zero Hour: INIZH.big and WindowZH.big are not in it.</string>
+	<string name="import_no_generals">This zip has no Generals: its INI.big is not in it. Zip the folder of Zero Hour with its ZH_Generals, or with the folder of Generals beside it.</string>
+	<string name="zip_compressed">This zip is compressed. The game reads its zip as it is, without unpacking it, so the zip must be made without compression: on the computer, with 7-Zip, Add to archive…, archive format zip, compression level Store.</string>
+	<string name="zip_damaged">This zip is damaged.</string>
+	<string name="zip_unreadable">This zip could not be read.</string>
+	<string name="zip_gone">The zip of the game is not where it was, or cannot be read any more. Choose it again.</string>
+</resources>

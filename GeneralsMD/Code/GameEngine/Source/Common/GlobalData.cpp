@@ -32,6 +32,11 @@
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#if RTS_ANDROID || RTS_MACOS
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #include "WW3D2/ww3d.h"
 #include "WW3D2/texturefilter.h"
 
@@ -1355,6 +1360,18 @@ UnsignedInt GlobalData::generateExeCRC()
 // A folder that this process can write to, made when it is not there.
 static Bool isWritableFolder(const AsciiString& folder)
 {
+#if RTS_ANDROID || RTS_MACOS
+	// TheSuperHackers @build tedovichka 15/11/2026 The Android app: a folder of the app's storage, made with its parents.
+	AsciiString path;
+	for (const char* c = folder.str(); *c != '\0'; ++c)
+	{
+		path.concat(*c);
+		if (*c == '/')
+			mkdir(path.str(), 0700);
+	}
+	mkdir(path.str(), 0700);
+	return access(folder.str(), W_OK) == 0;
+#else
 	CreateDirectory(folder.str(), nullptr);
 	AsciiString probe = folder;
 	probe.concat("write.test");
@@ -1363,6 +1380,7 @@ static Bool isWritableFolder(const AsciiString& folder)
 		return FALSE;
 	CloseHandle(file);
 	return TRUE;
+#endif
 }
 
 // The user data of Commanders Online: CommandersOnlineData in the folder of the game, where the client
@@ -1377,13 +1395,22 @@ AsciiString GlobalData::buildOwnUserDataPath()
 		if (stricmp(__argv[i], "-userDataDir") != 0)
 			continue;
 		AsciiString folder = __argv[i + 1];
+#if RTS_ANDROID || RTS_MACOS
+		if (!folder.isEmpty() && !folder.endsWith("/"))
+			folder.concat("/");
+#else
 		if (!folder.isEmpty() && !folder.endsWith("\\") && !folder.endsWith("/"))
 			folder.concat("\\");
 		::SHCreateDirectoryExA(nullptr, folder.str(), nullptr);
+#endif
 		if (isWritableFolder(folder))
 			return folder;
 		break;
 	}
+#if RTS_ANDROID || RTS_MACOS
+	// The app's shell always names the folder of the user data, in the app's storage.
+	return AsciiString::TheEmptyString;
+#else
 	char path[_MAX_PATH + 1];
 	DWORD length = GetModuleFileNameA(nullptr, path, ARRAY_SIZE(path));
 	if (length > 0 && length < ARRAY_SIZE(path))
@@ -1409,6 +1436,7 @@ AsciiString GlobalData::buildOwnUserDataPath()
 			return folder;
 	}
 	return AsciiString::TheEmptyString;
+#endif
 }
 #endif
 
@@ -1436,6 +1464,10 @@ AsciiString GlobalData::BuildUserDataPathFromRegistry()
 	// TheSuperHackers @build tedovichka 02/11/2026 The browser port keeps what the game writes, like its
 	// preferences, in the memory of its page: the folder /user of its file system, apart from the game.
 	return AsciiString("/user/");
+#elif RTS_ANDROID || RTS_MACOS
+	// TheSuperHackers @build tedovichka 15/11/2026 The Android app without -userDataDir: beside the game in the app's
+	// storage, where the game is the current folder, as CommandersOnlineData of the desktop.
+	return AsciiString("CommandersOnlineData/");
 #else
 #if defined(_MSC_VER) && (_MSC_VER < 1300)
 	// VC6 lacks FOLDERID_Documents and KF_FLAG_DEFAULT

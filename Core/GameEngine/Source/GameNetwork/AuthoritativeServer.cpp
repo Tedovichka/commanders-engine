@@ -80,6 +80,7 @@
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ScriptEngine.h"
+#include "GameLogic/Squad.h"
 #include "GameLogic/VictoryConditions.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/Module/LaserUpdate.h"
@@ -345,11 +346,13 @@ Player* playerOfSlot(Int slot)
 // TheSuperHackers @feature tedovichka 09/11/2026 "popup <seconds> <label>" runs the script action of a popup message
 // (INGAME_POPUP_MESSAGE) with that label of the game's text, asking it to pause the game, as a map's script may; the
 // log tells whether the game paused.
+// TheSuperHackers @feature tedovichka 29/12/2026 "shroud <seconds>" shrouds the whole map for the player, as the script action
+// MAP_SHROUD_ALL does: then he explores it anew, for the tests of what a client that joins again knows of it.
 struct ScenarioAttack
 {
 	// TheSuperHackers @feature tedovichka 13/11/2026 EVACUATE: the transports of a template let their passengers out, as the
 	// button of the command bar does; WATCH: no order, the units of a template counted at that moment, as a move reports.
-	enum Kind { ATTACK_MOVE, ENTER, CAPTURE, MOVE, POWER, POPUP, EVACUATE, WATCH };
+	enum Kind { ATTACK_MOVE, ENTER, CAPTURE, MOVE, POWER, POPUP, EVACUATE, WATCH, SHROUD };
 	Int slot;
 	UnsignedInt frame;   ///< The logic frame of the next order
 	UnsignedInt every;   ///< Frames from one order to the next, 0 for one order
@@ -488,6 +491,21 @@ static void applyScenarioPart(const std::string& path, const std::vector<std::st
 				attack.every = static_cast<UnsignedInt>(every * LOGICFRAMES_PER_SECOND);
 				attacks.push_back(attack);
 			}
+		}
+		else if (kind == "shroud")
+		{
+			float seconds = 0.0f;
+			if (std::sscanf(line, "%*s %f", &seconds) == 1)
+			{
+				ScenarioAttack shroud;
+				shroud.slot = slot;
+				shroud.every = 0;
+				shroud.kind = ScenarioAttack::SHROUD;
+				shroud.frame = TheGameLogic->getFrame() + static_cast<UnsignedInt>(seconds * LOGICFRAMES_PER_SECOND);
+				attacks.push_back(shroud);
+			}
+			else
+				++unknown;
 		}
 		else if (kind == "popup")
 		{
@@ -2976,6 +2994,9 @@ public:
 		, m_scriptCommandsSent(static_cast<size_t>(server.getSlotCount()))
 		, m_boundarySent(static_cast<size_t>(server.getSlotCount()), -1)
 		, m_boundaryRecorded(0)
+		, m_exploredDue(static_cast<size_t>(server.getSlotCount()), false)
+		, m_shownGeneration(static_cast<size_t>(server.getSlotCount()), 0)
+		, m_shown(static_cast<size_t>(server.getSlotCount()))
 		, m_superweaponsScanned(FALSE)
 		, m_loggedDefeated(0)
 		, m_loggedGameOver(FALSE)
@@ -3009,6 +3030,8 @@ public:
 				m_superweaponsSent[index].clear();
 				m_scriptCommandsSent[index].clear();
 				m_boundarySent[index] = -1;
+				if (slot < m_server.getPlayerSlotCount())
+					sendGroups(slot, *player);
 				// The finished upgrades of every player, for what they show on its objects.
 				for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
 				{
@@ -3064,6 +3087,7 @@ public:
 		if (privateTurn == 0)
 			sendPlayerUpgrades();
 		sendMapBoundary();
+		sendExplored();
 
 		for (size_t i = 0; i < s_recordedAudio.size(); ++i)
 		{
@@ -3655,13 +3679,126 @@ private:
 				continue;
 			WriteMapBoundaryEvent(boundary, event);
 			if (m_server.queueEvent(slot, event))
+			{
 				m_boundarySent[index] = boundary;
+				// The cells of another border, or a client that knows none yet.
+				const Player* player = playerOfSlot(slot);
+				if (player != nullptr)
+					ThePartitionManager->noteAllExplored(player->getPlayerIndex());
+				m_exploredDue[index] = true;
+			}
 		}
 		if (boundary != m_boundaryRecorded)
 		{
 			WriteMapBoundaryEvent(boundary, event);
 			recordForSpectators(event);
 			m_boundaryRecorded = boundary;
+		}
+	}
+
+	// TheSuperHackers @bugfix tedovichka 29/12/2026 What each player explored of the map (ENGINE_EVENT_EXPLORED), and what is
+	// shown to him for good: all of it to a client that connects and after a switch of the border, then once a second
+	// the rows of cells where something changed (PartitionManager::noteExplored). His client lifts the shroud around the units
+	// itself, but it knew nothing of what they saw before it joined, nor of what the scripts of the map and the crates reveal:
+	// after a load or a reconnect the explored map was black.
+	void sendExplored()
+	{
+		const UnsignedInt frame = TheGameLogic->getFrame();
+		const Int width = ThePartitionManager->getCellCountX();
+		const Int height = ThePartitionManager->getCellCountY();
+		if (width <= 0 || static_cast<size_t>(width) > MAX_EXPLORED_CELLS)
+			return;
+		const Int rowsOfEvent = static_cast<Int>(MAX_EXPLORED_CELLS) / width;
+		std::vector<uint8_t> event;
+		std::vector<UnsignedByte> shown;
+		for (Int slot = 0; slot < m_server.getPlayerSlotCount(); ++slot)
+		{
+			const size_t index = static_cast<size_t>(slot);
+			const Player* player = playerOfSlot(slot);
+			if (!m_server.isConnected(slot) || player == nullptr || m_boundarySent[index] != TheTerrainLogic->getActiveBoundary())
+				continue;
+			// Each slot has a frame of the second.
+			if (!m_exploredDue[index] && (frame + static_cast<UnsignedInt>(slot)) % LOGICFRAMES_PER_SECOND != 0)
+				continue;
+			m_exploredDue[index] = false;
+			const Int playerIndex = player->getPlayerIndex();
+			if (m_shownGeneration[index] != ThePartitionManager->getShownGeneration())
+			{
+				m_shownGeneration[index] = ThePartitionManager->getShownGeneration();
+				ThePartitionManager->getShownForGood(playerIndex, shown);
+				if (shown.size() != m_shown[index].size())
+					ThePartitionManager->noteAllExplored(playerIndex);
+				else
+				{
+					for (Int row = 0; row < height; ++row)
+					{
+						const std::ptrdiff_t from = static_cast<std::ptrdiff_t>(row) * width;
+						if (!std::equal(shown.begin() + from, shown.begin() + from + width, m_shown[index].begin() + from))
+							ThePartitionManager->noteExplored(row, playerIndex);
+					}
+				}
+				m_shown[index].swap(shown);
+			}
+			for (Int row = 0; row < height;)
+			{
+				if (!ThePartitionManager->isExploredNoted(row, playerIndex))
+				{
+					++row;
+					continue;
+				}
+				ExploredRows rows;
+				rows.boundary = static_cast<uint32_t>(m_boundarySent[index]);
+				rows.width = static_cast<uint32_t>(width);
+				rows.firstRow = static_cast<uint32_t>(row);
+				Int end = row;
+				for (; end < height && end - row < rowsOfEvent && ThePartitionManager->isExploredNoted(end, playerIndex); ++end)
+				{
+					for (Int x = 0; x < width; ++x)
+					{
+						const Bool shroud = ThePartitionManager->getCellAt(x, end)->getShroudStatusForPlayer(playerIndex) == CELLSHROUD_SHROUDED;
+						const Bool forGood = m_shown[index][static_cast<size_t>(end) * static_cast<size_t>(width) + static_cast<size_t>(x)] != 0;
+						rows.cells.push_back(forGood ? EXPLORED_CELL_SHOWN : shroud ? EXPLORED_CELL_NOT : EXPLORED_CELL_SEEN);
+					}
+				}
+				WriteExploredEvent(rows, event);
+				// A client that takes no more events now gets the rows in the next second.
+				if (!m_server.queueEvent(slot, event))
+					break;
+				for (; row < end; ++row)
+					ThePartitionManager->clearExploredNote(row, playerIndex);
+				++s_totalPrivateEventsQueued;
+			}
+		}
+	}
+
+	/// The groups of Ctrl and a number of the player to his client, which has none as it joins. The empty ones too: a client that
+	/// only connected again may have one that the server did not get.
+	void sendGroups(Int slot, const Player& player)
+	{
+		std::vector<uint8_t> event;
+		for (Int number = 0; number < NUM_HOTKEY_SQUADS; ++number)
+		{
+			const Squad* squad = const_cast<Player&>(player).getHotkeySquad(number);
+			if (squad == nullptr)
+				continue;
+			ReplicatedGroup group;
+			group.group = number;
+			const VecObjectID& ids = squad->friend_getObjectIDs();
+			for (size_t i = 0; i < ids.size(); ++i)
+			{
+				if (TheGameLogic->findObjectByID(ids[i]) == nullptr)
+					continue;
+				if (group.objects.size() == MAX_GROUP_EVENT_UNITS)
+				{
+					WriteGroupEvent(group, event);
+					m_server.queueEvent(slot, event);
+					group.first = FALSE;
+					group.objects.clear();
+				}
+				group.objects.push_back(static_cast<UnsignedInt>(ids[i]));
+			}
+			WriteGroupEvent(group, event);
+			m_server.queueEvent(slot, event);
 		}
 	}
 
@@ -3851,6 +3988,9 @@ private:
 	std::vector<std::vector<uint8_t> > m_scriptCommandsSent; ///< Per slot, the last event of what the scripts allow to build
 	std::vector<Int> m_boundarySent;                ///< Per slot, the border of the map it got last, -1 for none yet
 	Int m_boundaryRecorded;                         ///< The border of the map that the spectators were given last
+	std::vector<bool> m_exploredDue;                ///< Per slot, whether what its player explored goes now, not in its frame of the second
+	std::vector<UnsignedInt> m_shownGeneration;     ///< Per slot, the generation of m_shown (PartitionManager::getShownGeneration)
+	std::vector<std::vector<UnsignedByte> > m_shown; ///< Per slot, the cells that are shown to its player for good
 	Bool m_superweaponsScanned;
 	UnsignedInt64 m_loggedDefeated;
 	Bool m_loggedGameOver;
@@ -5907,6 +6047,17 @@ Int AuthoritativeServer::run()
 			if (settings.crcObjectsFrame == loadedFrame)
 				LogObjectCRCs(s_configPath, settings.crcDumpObject);
 		}
+		// TheSuperHackers @bugfix tedovichka 29/12/2026 A game whose room shows the whole map, saved before the switch of the
+		// border by a script kept it shown (ScriptActions::doBorderSwitch): it is shown again.
+		if (TheGameInfo != nullptr && TheGameInfo->getVision() == GameInfo::VISION_ALL && TheTerrainLogic->getActiveBoundary() != 0)
+		{
+			for (Int slot = 0; slot < MAX_SLOTS; ++slot)
+			{
+				const Player* player = playerOfSlot(slot);
+				if (player != nullptr && !ThePartitionManager->isWholeMapShown(player->getPlayerIndex()))
+					ThePartitionManager->revealMapForPlayerPermanently(player->getPlayerIndex());
+			}
+		}
 		// The clock of the match goes on from the time of the save.
 		const uint32_t elapsed = std::min(header.elapsedServerFrames, serverFrame + 1);
 		gameStartServerFrame = serverFrame + 1 - elapsed;
@@ -6450,6 +6601,15 @@ Int AuthoritativeServer::run()
 					if (attack.kind == ScenarioAttack::POPUP)
 					{
 						runScenarioPopup(attack);
+						scenarioAttacks.erase(scenarioAttacks.begin() + static_cast<std::ptrdiff_t>(i));
+						continue;
+					}
+					if (attack.kind == ScenarioAttack::SHROUD)
+					{
+						const Player* player = playerOfSlot(attack.slot);
+						if (player != nullptr)
+							ThePartitionManager->shroudMapForPlayer(player->getPlayerIndex());
+						AuthorityLog("the scenario shrouds the map for slot %d", attack.slot);
 						scenarioAttacks.erase(scenarioAttacks.begin() + static_cast<std::ptrdiff_t>(i));
 						continue;
 					}

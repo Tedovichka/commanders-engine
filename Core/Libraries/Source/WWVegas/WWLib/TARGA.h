@@ -131,10 +131,12 @@ typedef struct _TGAHeader
  * RsvdChar  - Reserved character, must be ASCII "." (period)
  * BZST      - Binary Zero String Terminator.
  */
+// TheSuperHackers @bugfix tedovichka 15/11/2026 The fields of the file have four bytes: int, which long is on Windows; long
+// has eight on 64-bit Linux and Android, which misread the footer and the extension area of every TGA 2.0.
 typedef struct _TGA2Footer
 	{
-	long Extension;
-	long Developer;
+	int Extension;
+	int Developer;
 	char Signature[16];
 	char RsvdChar;
 	char BZST;
@@ -224,12 +226,12 @@ typedef struct _TGA2Extension
 	TGA2TimeStamp JobTime;
 	char          SoftID[41];
 	TGA2SoftVer   SoftVer;
-	long          KeyColor;
+	int           KeyColor;
 	TGA2Ratio     Aspect;
 	TGA2Ratio     Gamma;
-	long          ColorCor;
-	long          PostStamp;
-	long          ScanLine;
+	int           ColorCor;
+	int           PostStamp;
+	int           ScanLine;
 	char          Attributes;
 	} TGA2Extension;
 

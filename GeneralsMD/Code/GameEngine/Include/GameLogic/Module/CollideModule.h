@@ -52,6 +52,10 @@ public:
 	virtual Bool isRailroad() const = 0;
 	virtual Bool isSalvageCrateCollide() const = 0;
 
+	// TheSuperHackers @performance tedovichka 28/12/2026 Whether onCollide does nothing when its own object and the other
+	// one are both off the ground. See Object::ignoresCollisionInFlight, which checks what this leaves out.
+	virtual Bool ignoresCollisionInFlight( Object *other ) const { return FALSE; }
+
 };
 
 //-------------------------------------------------------------------------------------------------

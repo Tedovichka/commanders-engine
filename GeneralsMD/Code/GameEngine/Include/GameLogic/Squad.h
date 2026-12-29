@@ -83,6 +83,10 @@ public:
 	const VecObjectPtr& getLiveObjects();					// get all objects that pass "isEffectivelyDead" test
 	Int getSizeOfGroup() const;										// get the current number of objects, including dead objects
 	Bool isOnSquad(const Object *objToTest) const;		// returns true if the object is on this squad, otherwise false
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	// The ids as they are, with those of objects that are gone: getAllObjects() drops these, which changes the logic.
+	const VecObjectID& friend_getObjectIDs() const { return m_objectIDs; }
+#endif
 
 	// convenience function to fill this squad with members of a team
 	// There SHOULD NOT be a TeamFromSquad Function. See comments in Squad.cpp for details

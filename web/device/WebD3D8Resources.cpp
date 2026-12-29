@@ -1,6 +1,9 @@
 // The resources of the Direct3D 8 on WebGL2 or WebGPU: textures, surfaces, vertex and index buffers, see
 // WebD3D8.h. Their objects of WebGPU are made and written in WebGpuDevice.cpp.
 #include "WebD3D8.h"
+#if RTS_ANDROID
+#include "AndroidStreamRing.h"
+#endif
 
 #include <GLES2/gl2ext.h>
 
@@ -267,8 +270,67 @@ WebTexture::WebTexture(UINT width, UINT height, UINT levels, DWORD usage, D3DFOR
 	}
 }
 
+#if RTS_ANDROID
+namespace
+{
+// TheSuperHackers @performance tedovichka 15/11/2026 The Android app: the GL memory of the textures by their format of
+// Direct3D, for the engine's report every 10 s (AndroidMain.cpp): what a smaller format on the GPU would save.
+enum TextureKind { KIND_DXT1, KIND_DXT35, KIND_32, KIND_16, KIND_8, KIND_TARGET, TEXTURE_KINDS };
+const char* const TEXTURE_KIND_NAMES[TEXTURE_KINDS] = { "DXT1", "DXT3/5", "32-bit", "16-bit", "8-bit", "targets" };
+int64_t theTextureBytes[TEXTURE_KINDS];
+
+TextureKind kindOf(D3DFORMAT format, bool target)
+{
+	if (target)
+		return KIND_TARGET;
+	switch (format)
+	{
+	case D3DFMT_DXT1: return KIND_DXT1;
+	case D3DFMT_DXT2: case D3DFMT_DXT3: case D3DFMT_DXT4: case D3DFMT_DXT5: return KIND_DXT35;
+	case D3DFMT_R5G6B5: case D3DFMT_A1R5G5B5: case D3DFMT_X1R5G5B5: case D3DFMT_A4R4G4B4: case D3DFMT_X4R4G4B4:
+	case D3DFMT_A8L8: return KIND_16;
+	case D3DFMT_A8: case D3DFMT_L8: return KIND_8;
+	default: return KIND_32;
+	}
+}
+} // namespace
+
+/// The GL bytes of a level that uploadLevel gives GL: those of its format there, DXT as RGBA where the GPU has no S3TC.
+void WebTexture::account(UINT index, GLsizei width, GLsizei height)
+{
+	const TextureKind kind = kindOf(m_format, isRenderTarget());
+	const uint32_t pixels = (uint32_t)width * (uint32_t)height;
+	uint32_t bytes = pixels * 4;
+	if (kind == KIND_16)
+		bytes = pixels * 2;
+	else if (kind == KIND_8)
+		bytes = pixels;
+	else if ((kind == KIND_DXT1 || kind == KIND_DXT35) && theWebDevice->hasS3TC())
+		bytes = (uint32_t)m_levels[index].data.size();
+	theTextureBytes[kind] += (int64_t)bytes - m_levels[index].glBytes;
+	m_levels[index].glBytes = bytes;
+}
+
+void WebTextures_report()
+{
+	int64_t all = 0;
+	for (int64_t bytes : theTextureBytes)
+		all += bytes;
+	char line[256];
+	int at = snprintf(line, sizeof(line), "Textures: %.0f MB in GL:", all / 1048576.0);
+	for (int i = 0; i < TEXTURE_KINDS && at > 0 && at < (int)sizeof(line); ++i)
+		at += snprintf(line + at, sizeof(line) - at, " %s %.0f MB%s", TEXTURE_KIND_NAMES[i], theTextureBytes[i] / 1048576.0,
+			i + 1 < TEXTURE_KINDS ? "," : "");
+	printf("%s\n", line);
+}
+#endif
+
 WebTexture::~WebTexture()
 {
+#if RTS_ANDROID
+	for (Level& level : m_levels)
+		theTextureBytes[kindOf(m_format, isRenderTarget())] -= level.glBytes;
+#endif
 	for (Level& level : m_levels)
 		delete level.surface;
 	if (m_gl != 0)
@@ -453,6 +515,9 @@ void WebTexture::uploadLevel(UINT index)
 	const GLsizei height = level.height;
 	const uint8_t* data = level.data.data();
 	const size_t pixels = (size_t)width * height;
+#if RTS_ANDROID
+	account(index, width, height);
+#endif
 
 	if (isRenderTarget())
 	{
@@ -652,13 +717,40 @@ HRESULT WebBuffer::lock(UINT offset, UINT size, BYTE** data, DWORD flags)
 
 bool WebBuffer::glSegment(size_t start, size_t end)
 {
-	if (m_segmentEnd > m_segmentStart && start >= m_segmentStart && end <= m_segmentEnd)
+#if RTS_ANDROID
+	AndroidStreamRing& ring = m_target == GL_ELEMENT_ARRAY_BUFFER ? AndroidIndexRing() : AndroidVertexRing();
+	const bool current = m_segmentBuffer == 0 || m_segmentEpoch == ring.epoch();
+#else
+	const bool current = true;
+#endif
+	if (current && m_segmentEnd > m_segmentStart && start >= m_segmentStart && end <= m_segmentEnd)
 		return true;
 	if (start < m_lockStart || end > m_lockEnd)
 		return false;
 	m_streamed += end - start;
 	if (++m_drawsSinceLock < 5 && m_streamed < m_lockEnd - m_lockStart)
 		return false;
+#if RTS_ANDROID
+	// TheSuperHackers @performance tedovichka 15/11/2026 The Android app: the bytes of the lock into the stream ring, for
+	// the draws of its epoch: memory of its own for each upload took the Mali an allocation and a memset each time.
+	{
+		size_t at = 0;
+		if (uint8_t* to = ring.allocate(m_lockEnd - m_lockStart, 16, at))
+		{
+			memcpy(to, m_data.data() + m_lockStart, m_lockEnd - m_lockStart);
+			ring.written(at, m_lockEnd - m_lockStart);
+			theDeviceStats.uploadBytes += (double)(m_lockEnd - m_lockStart);
+			m_segmentBuffer = ring.buffer();
+			m_ringBase = at;
+			m_segmentEpoch = ring.epoch();
+			m_segmentStart = m_lockStart;
+			m_segmentEnd = m_lockEnd;
+			return true;
+		}
+		m_segmentBuffer = 0;
+		m_ringBase = 0;
+	}
+#endif
 	if (m_gl == 0)
 		glGenBuffers(1, &m_gl);
 	WebBindBuffer(m_target, m_gl);

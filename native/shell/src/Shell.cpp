@@ -32,10 +32,28 @@ const char* const SITE_ORIGIN = "https://play.commanders-online.net";
 /// The version of window.commandersNative: a page that needs more says so to the player. 2: useGame, keptGames,
 /// removeGame and the game in the view. 3: shellVersion, and update in the view with its event (SelfUpdate.h).
 const int BRIDGE_VERSION = 3;
+/// The macOS app, whose engine has no registry that names the folder of Generals: a folder of Zero Hour alone is no game.
+const char* const NO_GENERALS = "This folder has Zero Hour, and Generals was not found: its archives (INI.big) belong in "
+	"ZH_Generals of this folder, as Steam has them, or in a folder Command and Conquer Generals beside it.";
 #ifdef _WIN32
 const char* const PLATFORM = "windows";
+#elif defined(__ANDROID__)
+// TheSuperHackers @feature tedovichka 15/11/2026 The app for Android (android/shell, docs/android/PLAN.md).
+const char* const PLATFORM = "android";
+#elif defined(__APPLE__)
+// TheSuperHackers @feature tedovichka 17/11/2026 The test build for macOS (macos/shell, docs/macos/PLAN.md).
+const char* const PLATFORM = "macos";
 #else
 const char* const PLATFORM = "linux";
+#endif
+/// What draws the game, as the page shows it with a benchmark: Direct3D 8 (through DXVK under Proton), or on macOS the
+/// engine's own device on Metal.
+#if defined(__APPLE__)
+const char* const RENDERER = "metal";
+const char* const SYSTEM_NAME = "macOS";
+#else
+const char* const RENDERER = "d3d8";
+const char* const SYSTEM_NAME = nullptr;
 #endif
 std::string originOf(const std::string& url)
 {
@@ -226,7 +244,10 @@ std::string benchmarkText(const json& result)
 		+ text("renderer") + " on " + text("gpu") + "; " + text("browser") + "; engine " + text("engine");
 }
 
-/// The script that the page gets before its own: window.commandersNative, for the origins of the lobby only.
+/// The script that the page gets before its own: window.commandersNative, for the origins of the lobby only. Its
+/// shellVersion is the commit of the site's engine that the app is for, on every system: the lobby compares it with the
+/// version of the site's /download/index.json and tells an app of before to download the site's (nativeUpdate.ts). The app
+/// for Android names it since 28/12/2026; one that names none is of before.
 std::string bridgeScript(const std::vector<std::string>& origins)
 {
 	return R"JS((() => {
@@ -310,7 +331,7 @@ std::string bridgeScript(const std::vector<std::string>& origins)
     // The build of the app, and the update it could not make or that waits for its next start: { status: 'failed' |
     // 'later', version, current, url, message }, the line for the player in message; null when there is none.
     shellVersion: )JS" + json(std::string(shell::shellVersion())).dump() + R"JS(, update: null,
-    state: 'none', dataChecksum: '', protocolVersion: 0, logicHz: 0, match: null, build: null, canSpectate: true, renderer: 'd3d8', game: null, gameError: null,
+    state: 'none', dataChecksum: '', protocolVersion: 0, logicHz: 0, match: null, build: null, canSpectate: true, renderer: ')JS" + RENDERER + R"JS(', game: null, gameError: null,
     fullscreen: false, oneWindow: false, benchmarkMatch: true,
     FRONTEND: { TO_LOBBY: { HELLO: 1, MATCH_ENDED: 7, RESIZE: 8, SHOW_PAGE: 9, SETTINGS: 10, LOADING: 11, WAITING: 12 },
       TO_GAME: { QUIT: 3, LEAVE_MATCH: 4, OVERLAY: 5, SETTINGS: 6, SURRENDER: 7, CHAT: 8, VOTE: 9 } },
@@ -337,6 +358,9 @@ std::string bridgeScript(const std::vector<std::string>& origins)
     selfCheck: () => call('selfCheck'),
     setLobby: () => {},
     setReportAuth: (token) => { reportToken = token ? String(token) : null; },
+    // The words of the help of the keys of the fingers in the lobby's language, as the engine page's setTouchHelp: the app
+    // for Android draws those keys over a match.
+    setTouchHelp: (texts) => { call('setTouchHelp', texts && typeof texts === 'object' ? texts : {}); },
     // The shell's window over the whole screen or in a window: the state it reached; the event fullscreen { on } says it.
     setFullscreen: (on) => call('setFullscreen', !!on),
     // A report of a problem with the logs, as the engine page's: { reason, id, status }, or null when it did not go, or one
@@ -755,7 +779,7 @@ private:
 				json problems = json::array();
 				if (!ok)
 					problems.push_back("the engine is " + state["state"].get<std::string>());
-				reply(id, json{ { "ok", ok }, { "problems", problems }, { "protocol", state["protocolVersion"] }, { "renderer", "d3d8" },
+				reply(id, json{ { "ok", ok }, { "problems", problems }, { "protocol", state["protocolVersion"] }, { "renderer", RENDERER },
 					{ "dataChecksum", state["dataChecksum"] } });
 			}
 			else if (method == "focus")
@@ -765,6 +789,11 @@ private:
 			}
 			else if (method == "setReportAuth")
 				reply(id, nullptr);
+			else if (method == "setTouchHelp")
+			{
+				m_window.setTouchHelp(arg(0).is_object() ? arg(0).dump() : std::string("{}"));
+				reply(id, nullptr);
+			}
 			else if (method == "setFullscreen")
 			{
 				// The player's choice, kept for the next start; a match leaves it as it is.
@@ -937,8 +966,9 @@ private:
 			result[none] = nullptr;
 		if (!result.contains("gpu") || !result["gpu"].is_string() || result["gpu"].get<std::string>().empty())
 			result["gpu"] = "?";
-		result["renderer"] = "d3d8";
-		result["browser"] = std::string("the app on ") + (std::string(PLATFORM) == "linux" ? "Linux" : "Windows");
+		result["renderer"] = RENDERER;
+		result["browser"] = std::string("the app on ") + (SYSTEM_NAME != nullptr ? SYSTEM_NAME
+			: std::string(PLATFORM) == "linux" ? "Linux" : std::string(PLATFORM) == "android" ? "Android" : "Windows");
 		result["detail"] = detail >= 0 && detail <= 3 ? DETAIL_NAMES[detail] : "of the player";
 		result["page"] = std::string("native-") + PLATFORM;
 		// The commit of the engine, as it says it, or as the shell got it.
@@ -1098,15 +1128,29 @@ private:
 				emit("gamefailed", json{ { "id", choice.id }, { "message", message } });
 			};
 			shell::GameFolder game = shell::findGame(gameOverride.empty() ? m_settings.gameFolder : gameOverride);
+			// The macOS app's engine has no registry that names the folder of Generals: the shell must have found it, in
+			// ZH_Generals of the game folder (as Steam has it) or beside it (as the EA app has it).
+			const bool noGenerals = std::string(PLATFORM) == "macos" && !game.zeroHour.empty() && game.generals.empty();
 			{
 				std::lock_guard<std::mutex> lock(m_lock);
 				m_game = game;
 				if (game.zeroHour.empty())
-					m_folderError = "Command & Conquer Generals Zero Hour was not found. Choose its folder.";
+					m_folderError = std::string(PLATFORM) == "android"
+						? "Command & Conquer Generals Zero Hour is not in the app yet. Choose your zip of its folder (with ZH_Generals), "
+						  "or open the zip with the app."
+						: std::string(PLATFORM) == "macos"
+						? "Command & Conquer Generals Zero Hour was not found. Choose its folder (with ZH_Generals), or a zip of that "
+						  "folder made without compression, as for a phone: zip -0 -r ZeroHour.zip <the folder>."
+						: "Command & Conquer Generals Zero Hour was not found. Choose its folder.";
+				else if (noGenerals)
+					m_folderError = NO_GENERALS;
 			}
-			if (game.zeroHour.empty())
+			if (game.zeroHour.empty() || noGenerals)
 			{
-				shell::logLine("no Zero Hour found");
+				if (noGenerals)
+					shell::logLine("Zero Hour in %s, and no Generals found", shell::narrow(game.zeroHour).c_str());
+				else
+					shell::logLine("no Zero Hour found");
 				m_preparing = false;
 				emit("state", json::object());
 				answer(nullptr, "no game folder");
@@ -1221,6 +1265,13 @@ private:
 			launch.logicHz = m_host->launch().logicHz;
 			launch.build = commit;
 			launch.extraArgs = engineArgs;
+			// The macOS app's engine takes Generals from ZH_Generals of the game folder by itself, and from another folder
+			// by its name.
+			if (std::string(PLATFORM) == "macos" && !game.generals.empty() && game.generals != shell::join(game.zeroHour, L"ZH_Generals"))
+			{
+				launch.extraArgs.push_back(L"--generals");
+				launch.extraArgs.push_back(game.generals);
+			}
 			launch.parentWindow = separateWindow ? std::string() : m_window.engineParent();
 			json result;
 			{
@@ -1272,6 +1323,13 @@ private:
 		const std::wstring chosen = m_window.chooseFolder(L"The folder of Command & Conquer Generals Zero Hour");
 		if (chosen.empty())
 		{
+			// No choice, or one that the window itself found to be no game (the macOS app: a zip that is none).
+			const std::string problem = m_window.chooseProblem();
+			if (!problem.empty())
+			{
+				std::lock_guard<std::mutex> lock(m_lock);
+				m_folderError = problem;
+			}
 			reply(id, gameFolder());
 			return;
 		}
@@ -1280,6 +1338,16 @@ private:
 			{
 				std::lock_guard<std::mutex> lock(m_lock);
 				m_folderError = "This folder holds no Zero Hour: INIZH.big and WindowZH.big are not there.";
+			}
+			reply(id, gameFolder());
+			return;
+		}
+		// The macOS app: a folder of Zero Hour whose Generals the shell does not find is no game yet (prepare).
+		if (std::string(PLATFORM) == "macos" && shell::findGame(chosen).generals.empty())
+		{
+			{
+				std::lock_guard<std::mutex> lock(m_lock);
+				m_folderError = NO_GENERALS;
 			}
 			reply(id, gameFolder());
 			return;
@@ -1323,9 +1391,74 @@ private:
 	}
 
 	void raise(shell::EngineHost::Window what) { m_window.place(what); }
+
+#ifdef __ANDROID__
+public:
+	/// TheSuperHackers @feature tedovichka 15/11/2026 The Android app: the player's zip of the game is the game folder now,
+	/// read in place (android/common/GameZip.h; chooseGameFolder starts the system's picker of one file for it): the engine
+	/// starts again on it, as on a folder chosen on the desktop.
+	void gameImported()
+	{
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			m_folderError.clear();
+		}
+		shell::logLine("the player's zip of the game is the game folder %s now, read in place", shell::narrow(gameOverride).c_str());
+		prepare(std::string());
+	}
+#endif
 };
 
 } // namespace
+
+#ifdef __ANDROID__
+namespace
+{
+std::unique_ptr<LobbyShell> theAndroidApp;
+} // namespace
+
+/// The player's zip of the game is in the app's storage (android/shell/AndroidShell.cpp), on the shell's thread.
+void androidGameImported()
+{
+	if (theAndroidApp)
+		theAndroidApp->gameImported();
+}
+
+// TheSuperHackers @feature tedovichka 15/11/2026 The app for Android (android/shell/AndroidShell.cpp): the shell set up once
+// for the app's Activity, as runShell sets it up, whose looper then runs it; it lives as long as the app's process. Its
+// engine is the one in the APK, its game the copy in the app's storage, its user data beside it. The app updates by its
+// APK, through the system's installer, never by itself.
+void startAndroidShell(webview::webview& view, const std::string& url, const std::wstring& game, const std::wstring& userData,
+	int width, int height, bool debug)
+{
+	static std::unique_ptr<NativeWindow> window;
+	static std::unique_ptr<SelfUpdate> update;
+	std::unique_ptr<LobbyShell>& app = theAndroidApp;
+	if (app)
+	{
+		// The Activity made again in the same process: its new WebView gets the lobby, the engine goes on.
+		app->setUpWebView();
+		view.navigate(url);
+		return;
+	}
+	shell::logOpen(shell::join(shell::dataFolder(), L"shell.log"));
+	shell::logLine("Commanders Online, the app for Android %s; the lobby at %s", *shell::shellVersion() != 0 ? shell::shellVersion() : "of no commit",
+		url.c_str());
+	window = makeNativeWindow(view);
+	app.reset(new LobbyShell(view, *window, url, debug));
+	app->localEngine = "libcommanders.so";
+	app->gameOverride = game;
+	app->userDataOverride = userData;
+	app->width = width;
+	app->height = height;
+	app->bind();
+	view.init(bridgeScript(app->allowedOrigins()));
+	app->setUpWebView();
+	update.reset(new SelfUpdate(view, originOf(url), url, {}, [](const json& state) { app->setUpdate(state); }));
+	app->checkUpdate = update->laterCheck();
+	update->start(true, std::string());
+}
+#endif
 
 int runShell(const std::vector<std::wstring>& args)
 {

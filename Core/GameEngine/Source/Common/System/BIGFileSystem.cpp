@@ -359,6 +359,11 @@ Bool BIGFileSystem::loadArchiveFilesFromDirectory(AsciiString dir, AsciiString f
 	FilenameList filenameList;
 	TheLocalFileSystem->getFileListInDirectory(dir, "", fileMask, filenameList, TRUE);
 	const std::string generals = s_gameFolders ? generalsFolderIn(filenameList) : std::string();
+	// TheSuperHackers @info tedovichka 15/11/2026 COMMANDERS_INI_TRACE (INI.cpp): what each search found, and each archive
+	// below in the order loaded, on the output, for a build whose data checksum parts from another's.
+	static const bool traceArchives = getenv("COMMANDERS_INI_TRACE") != nullptr;
+	if (traceArchives)
+		printf("ARCHIVES of '%s' (%s): %d found, Generals in '%s'\n", dir.str(), fileMask.str(), (int)filenameList.size(), generals.c_str());
 
 	// TheSuperHackers @feature tedovichka 22/12/2026 The folder of Generals as the search gave it, for the loose files a mod
 	// reads from there (FileSystem::aliasLoose): the first one found.
@@ -382,6 +387,8 @@ Bool BIGFileSystem::loadArchiveFilesFromDirectory(AsciiString dir, AsciiString f
 	while (it != filenameList.end()) {
 		if (s_gameFolders && !isGameArchive(*it, dir, generals)) {
 			GameLog::write("Archive %s left out: not an archive of the game", it->str());
+			if (traceArchives)
+				printf("ARCHIVE %s left out: not an archive of the game (folder %s, Generals %s)\n", it->str(), dir.str(), generals.c_str());
 			it++;
 			continue;
 		}
@@ -391,6 +398,8 @@ Bool BIGFileSystem::loadArchiveFilesFromDirectory(AsciiString dir, AsciiString f
 		// the game's own archives, which GenLauncher does with an empty archive of the same name.
 		if (dir.isEmpty() && FileSystem::isHiddenLoose(withoutDotSlash(*it))) {
 			GameLog::write("Archive %s left out: the mod hides it", it->str());
+			if (traceArchives)
+				printf("ARCHIVE %s left out: the mod hides it\n", it->str());
 			it++;
 			continue;
 		}
@@ -416,6 +425,9 @@ Bool BIGFileSystem::loadArchiveFilesFromDirectory(AsciiString dir, AsciiString f
 			GameLog::write("Archive %s, %lld bytes%s%s", it->str(), known ? (long long)info.size() : -1ll,
 				overwrite ? ", over the others" : "", archiveFile == nullptr ? ", could not be read" : "");
 		}
+
+		if (traceArchives)
+			printf("ARCHIVE %s%s%s\n", it->str(), overwrite ? ", over the others" : "", archiveFile == nullptr ? ", could not be read" : "");
 
 		if (archiveFile != nullptr) {
 			DEBUG_LOG(("BIGFileSystem::loadArchiveFilesFromDirectory - loading %s into the directory tree.", (*it).str()));

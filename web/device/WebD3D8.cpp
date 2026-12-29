@@ -5,6 +5,9 @@
 #include <emscripten.h>
 #include <emscripten/html5.h>
 #include <GLES2/gl2ext.h>
+#if RTS_ANDROID
+#include "AndroidStreamRing.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -28,6 +31,11 @@ void web_gamma_ramp(const uint16_t* ramp);
 int web_gpu_available();
 // The picture of a frame, rows of RGBA from the top, for commanders.snapshot() of the page.
 void web_snapshot_ready(const uint8_t* rgba, int width, int height);
+#if RTS_ANDROID
+// TheSuperHackers @build tedovichka 15/11/2026 The Android app (android/device/AndroidEgl.cpp): the frame goes to the screen
+// with eglSwapBuffers; the canvas of a page shows its frame by itself.
+void web_gl_present();
+#endif
 }
 
 // WebGpuDevice.cpp: the device of WebGPU that the page gave, and the canvas configured for it; whether
@@ -262,6 +270,9 @@ WebDevice::WebDevice(IDirect3D8* d3d, const D3DPRESENT_PARAMETERS& parameters)
 		glGenBuffers(1, &m_userVertices);
 		glGenBuffers(1, &m_userIndices);
 		glGenBuffers(1, &m_instanceBuffer);
+#if RTS_ANDROID
+		AndroidStreamRings_create();
+#endif
 	}
 	createBackBuffer(parameters.BackBufferWidth, parameters.BackBufferHeight);
 	resetStates();
@@ -601,9 +612,29 @@ HRESULT WebDevice::Present(CONST RECT*, CONST RECT*, HWND, CONST RGNDATA*)
 	}
 	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
 	glDisable(GL_SCISSOR_TEST);
+#if RTS_ANDROID
+	// TheSuperHackers @performance tedovichka 15/11/2026 A GPU of tiles (the Mali of Android) loads a tile of a target from
+	// memory before it draws into it, and stores it after, unless told the contents do not matter: the window's picture,
+	// which the blit covers whole, before it; the back buffer's color, depth and stencil, which Direct3D's swap discards,
+	// after it.
+	{
+		const GLenum color = GL_COLOR;
+		glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &color);
+	}
+#endif
 	glBlitFramebuffer(0, 0, width, height, 0, height, width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+#if RTS_ANDROID
+	{
+		const GLenum attachments[] = { GL_COLOR_ATTACHMENT0, GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT };
+		glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 3, attachments);
+	}
+#endif
 	m_targetsDirty = true;
 	measureGpu();
+#if RTS_ANDROID
+	AndroidStreamRings_endFrame();
+	web_gl_present();
+#endif
 	theDeviceStats.presentMs += emscripten_get_now() - started;
 	return D3D_OK;
 }
@@ -967,6 +998,11 @@ HRESULT WebDevice::SetTransform(D3DTRANSFORMSTATETYPE state, CONST D3DMATRIX* ma
 		m_view = *matrix;
 		m_worldViewDirty = true;
 		++m_generation[WebFF::GROUP_LIGHTS];
+#if RTS_ANDROID
+		// The lights are in the camera's space: all of them change.
+		for (uint32_t& generation : m_lightGeneration)
+			++generation;
+#endif
 		break;
 	case D3DTS_PROJECTION:
 		if (memcmp(&m_projection, matrix, sizeof(D3DMATRIX)) == 0)
@@ -1021,9 +1057,16 @@ HRESULT WebDevice::MultiplyTransform(D3DTRANSFORMSTATETYPE state, CONST D3DMATRI
 
 HRESULT WebDevice::SetViewport(CONST D3DVIEWPORT8* viewport)
 {
+	// TheSuperHackers @performance tedovichka 15/11/2026 The viewport it has changes nothing, as the states do; a new depth
+	// range alone (MinZ, MaxZ) changes no uniform, which hold the rectangle only.
+	if (memcmp(&m_viewport, viewport, sizeof(D3DVIEWPORT8)) == 0)
+		return D3D_OK;
+	const bool rectangle = viewport->X != m_viewport.X || viewport->Y != m_viewport.Y || viewport->Width != m_viewport.Width
+		|| viewport->Height != m_viewport.Height;
 	m_viewport = *viewport;
 	m_viewportDirty = true;
-	++m_generation[WebFF::GROUP_VIEWPORT];
+	if (rectangle)
+		++m_generation[WebFF::GROUP_VIEWPORT];
 	return D3D_OK;
 }
 
@@ -1044,6 +1087,9 @@ HRESULT WebDevice::SetLight(DWORD index, CONST D3DLIGHT8* light)
 		return D3D_OK;
 	m_lights[index] = *light;
 	++m_generation[WebFF::GROUP_LIGHTS];
+#if RTS_ANDROID
+	++m_lightGeneration[index];
+#endif
 	return D3D_OK;
 }
 
@@ -1063,6 +1109,9 @@ HRESULT WebDevice::LightEnable(DWORD index, BOOL enable)
 		return D3D_OK;
 	m_lightEnabled[index] = enable;
 	++m_generation[WebFF::GROUP_LIGHTS];
+#if RTS_ANDROID
+	++m_lightGeneration[index];
+#endif
 	return D3D_OK;
 }
 
@@ -1454,16 +1503,33 @@ void WebDevice::uploadUniforms(WebFF::Program* p)
 						attenuation[1] = light.Attenuation0;
 						attenuation[2] = light.Attenuation1;
 						attenuation[3] = light.Attenuation2;
+						// TheSuperHackers @performance tedovichka 15/11/2026 The cones of a spot light alone, which the programs
+						// read for no other light: the cosines of all four lights at each change of the lights were 4% of a
+						// battle's frame on a tablet.
 						float* spot = &block[lightingVector(i, LIGHT_SPOT) * 4];
-						spot[0] = std::cos(light.Theta * 0.5f);
-						spot[1] = std::cos(light.Phi * 0.5f);
+						const bool cone = light.Type == D3DLIGHT_SPOT;
+						spot[0] = cone ? std::cos(light.Theta * 0.5f) : 0.0f;
+						spot[1] = cone ? std::cos(light.Phi * 0.5f) : 0.0f;
 						spot[2] = light.Falloff;
 						spot[3] = 0.0f;
 					}
 					m_lightingBlockGeneration = m_generation[GROUP_LIGHTS];
 				}
+#if RTS_ANDROID
+				// TheSuperHackers @performance tedovichka 15/11/2026 The Android app: only the lights that changed since the
+				// program had them. The Mali's time in glUniform grows with the bytes: all four lights at each change of an
+				// object's light environment, whose sun and fill lights stay, were a fifth of the render thread in a battle.
+				for (int i = 0; i < p->lightingVectors / LIGHT_VECTORS; ++i)
+				{
+					if (p->lightGeneration[i] == m_lightGeneration[i])
+						continue;
+					glUniform4fv(p->lightingAt[i], LIGHT_VECTORS, &m_lightingBlock[lightingVector(i, LIGHT_DIFFUSE) * 4]);
+					p->lightGeneration[i] = m_lightGeneration[i];
+				}
+#else
 				if (p->lightingVectors > 0)
 					glUniform4fv(p->lighting, p->lightingVectors, m_lightingBlock);
+#endif
 			}
 			p->generation[GROUP_LIGHTS] = m_generation[GROUP_LIGHTS];
 		}

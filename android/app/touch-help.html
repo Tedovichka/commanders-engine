@@ -1,0 +1,61 @@
+<!doctype html>
+<!-- The help of the keys of the fingers in the app for Android (TouchHelp.java): the engine page's own, its style and its code
+     copied from web/page/index.html and web/page/main.js by android/tools/touch-help.py into the APK's assets at each build,
+     over the app's game and under the app's keys (TouchKeys.java), which the app hands over as boxes at each opening. -->
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<style>
+/* PAGE STYLE */
+/* The app's: the game shows through, and the page is the screen of the game. */
+html, body { background: transparent !important; overflow: hidden; }
+#screen { display: block; position: fixed; inset: 0; background: transparent; }
+</style>
+</head>
+<body>
+<div id="screen"><div id="touchKeys"></div></div>
+<script>
+// PAGE HELP
+
+// The app's: its keys as boxes in CSS pixels in place of the page's keys, with the names that the page gives
+// createTouchHelp, at each opening (the keys may have moved); and what it is told when a touch closes the help.
+(() => {
+	const screenView = document.getElementById('screen');
+	const keysView = document.getElementById('touchKeys');
+	const box = () => keysView.appendChild(document.createElement('div'));
+	const put = (element, at) => Object.assign(element.style, { position: 'absolute', left: at.left + 'px', top: at.top + 'px',
+		width: at.width + 'px', height: at.height + 'px' });
+	let help = null;
+	let parts = null;
+	let texts = null;
+	window.commandersHelp = {
+		/** layout: { teams, heldColumn: box, held: [{ name, key, box }], top: [{ name, key, box }] }; given: the lobby's words. */
+		open(layout, given) {
+			if (!help) {
+				parts = { teams: box(), heldColumn: box(), held: layout.held.map(() => box()), top: layout.top.map(() => box()) };
+				help = createTouchHelp({ view: screenView, keys: keysView, teams: parts.teams, heldColumn: parts.heldColumn,
+					held: layout.held.map((key, i) => [key.name, parts.held[i], key.key]),
+					top: layout.top.map((key, i) => [key.name, parts.top[i], key.key]) });
+				document.getElementById('touchHelp').addEventListener('pointerup', () => AndroidHelp.closed());
+			}
+			put(parts.teams, layout.teams);
+			put(parts.heldColumn, layout.heldColumn);
+			layout.held.forEach((key, i) => put(parts.held[i], key.box));
+			layout.top.forEach((key, i) => put(parts.top[i], key.box));
+			texts = given === undefined ? texts : given;
+			help.setTexts(texts);
+			help.open();
+		},
+		close() {
+			help?.close();
+		},
+		setTexts(given) {
+			texts = given;
+			help?.setTexts(texts);
+		},
+	};
+})();
+</script>
+</body>
+</html>

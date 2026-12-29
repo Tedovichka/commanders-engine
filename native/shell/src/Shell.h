@@ -28,6 +28,9 @@ public:
 	virtual void screenshot(const std::wstring& path) = 0;
 	/// The system's dialog for a folder; empty when the player chose none.
 	virtual std::wstring chooseFolder(const std::wstring& title) = 0;
+	/// Why the choice made last in chooseFolder cannot be the game, for the player, when the window itself knows: the macOS
+	/// app takes the player's zip of the game there too (macos/shell/GameZipMac.h), and a zip may be none. Empty elsewhere.
+	virtual std::string chooseProblem() { return std::string(); }
 	/// The window of the lobby for each moment of a match. With the engine's window in this one: the game over the page while
 	/// its match shows, the page over the game otherwise, the window as the player has it. Without (an engine of before): over
 	/// the whole screen for a match (its load and its pages cover the game's window), to the front with a page over the
@@ -51,6 +54,10 @@ public:
 	/// so that the new shell gets one of its own for the same data. WebView2 on Windows; nothing on Linux, whose new version
 	/// replaces this process. In the main thread, after the window's loop.
 	virtual void closeBrowser() {}
+	/// The words of the help of the keys of the fingers over a match, in the lobby's language (commandersNative.setTouchHelp,
+	/// a JSON object by the names of TOUCH_HELP_TEXTS of the engine page's main.js): the app for Android draws those keys
+	/// (TouchHelp.java); the desktop has none.
+	virtual void setTouchHelp(const std::string&) {}
 };
 
 std::unique_ptr<NativeWindow> makeNativeWindow(webview::webview& view);

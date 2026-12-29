@@ -51,6 +51,11 @@
 //                                                         objects when their count changes (PASSENGERS)
 //                                formed <template>        from then on writes whether each of its objects is in a
 //                                                         formation, when that changes (FORMED)
+//                                vision <frames>          from then on writes every so many frames how many
+//                                                         cells of the map the player has in the shroud, in
+//                                                         the fog and in sight, how the structures of his
+//                                                         enemies show, and his groups of Ctrl and a number
+//                                                         (VISION)
 //                                selectadd <template>     adds all the objects of the player of that template
 //                                                         to the selection (selectall selects them alone)
 //                                garrisonat <template>    the click of Garrison Evenly (Tedovichka Patch), whose

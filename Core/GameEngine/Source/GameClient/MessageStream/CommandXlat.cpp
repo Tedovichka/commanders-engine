@@ -3274,7 +3274,9 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 			// TheSuperHackers @feature tedovichka 03/11/2026 Under the shell of the native client the chat line over the match is
 			// the game's own, as in the original, and its lines go to the lobby (LobbyFrontend::sendChat).
-#if !RTS_LINUX_SERVER
+			// TheSuperHackers @feature tedovichka 15/11/2026 The app for Android has the lobby's line instead, as the engine page
+			// has: it gets the keyboard of the screen and any language, where the game takes only the keys of a keyboard.
+#if !RTS_LINUX_SERVER && !RTS_ANDROID
 			if (AuthoritativeClient::isPuppetActive() && LobbyFrontend::isShell())
 			{
 				ToggleInGameChat();
@@ -3305,7 +3307,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		//-----------------------------------------------------------------------------------------
 		case GameMessage::MSG_META_CHAT_EVERYONE:
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
-#if !RTS_LINUX_SERVER
+#if !RTS_LINUX_SERVER && !RTS_ANDROID
 			if (AuthoritativeClient::isPuppetActive() && LobbyFrontend::isShell())
 			{
 				ToggleInGameChat();

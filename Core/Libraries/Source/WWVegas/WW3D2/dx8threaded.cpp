@@ -44,6 +44,24 @@
 
 #include "dx8threaded.h"
 
+// TheSuperHackers @performance tedovichka 15/11/2026 The Android app: the device of WebD3D8 and its context of EGL live on
+// the render thread as in the browser (StartThread starts the thread, the context and the device are made on it, and
+// every call that reaches the device runs there), with the thread and the waits of the native build. The device's calls
+// and the GL driver were two thirds of the engine's thread in a big battle on a tablet.
+#if defined(__EMSCRIPTEN__) || RTS_ANDROID
+#define DX8T_DEVICE_ON_THREAD 1
+#else
+#define DX8T_DEVICE_ON_THREAD 0
+#endif
+// TheSuperHackers @feature tedovichka 17/11/2026 The engine's own device (web/device, on a native WebGPU) under the
+// native render thread: the Windows engine has it beside d3d8.dll (RTS_NATIVE_WEBGPU), and the macOS app (macos/) has
+// no other device.
+#if defined(RTS_NATIVE_WEBGPU) || RTS_MACOS
+#define DX8T_OWN_DEVICE 1
+#else
+#define DX8T_OWN_DEVICE 0
+#endif
+
 #if RTS_LINUX_SERVER || (defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__))
 
 bool DX8Threaded::Requested()
@@ -101,6 +119,13 @@ IDirect3DDevice8* DX8Threaded::Device()
 #include <type_traits>
 #include <vector>
 
+#if RTS_ANDROID || RTS_MACOS
+#include <pthread.h>
+#endif
+#if RTS_MACOS
+#include <pthread/qos.h>
+#endif
+
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #include <emscripten/proxying.h>
@@ -136,8 +161,8 @@ extern void (*DX8Wrapper_Log)(const char* line);
 namespace
 {
 
-#ifdef __EMSCRIPTEN__
-// The memory of a page is dearer: half as much.
+#if defined(__EMSCRIPTEN__) || RTS_ANDROID
+// The memory of a page, or of a tablet, is dearer: half as much.
 constexpr uint32_t RING_SIZE = uint32_t(8) << 20;
 constexpr uint64_t STAGING_SIZE = uint64_t(16) << 20;
 #else
@@ -170,7 +195,7 @@ constexpr double CONSUMER_SPIN_MS = 0.05;
 
 void ThreadLog(const char* format, ...)
 {
-#ifndef __EMSCRIPTEN__
+#if !defined(__EMSCRIPTEN__) && !RTS_ANDROID && !RTS_MACOS
 	if (DX8Wrapper_Log == nullptr)
 		return;
 #endif
@@ -179,7 +204,7 @@ void ThreadLog(const char* format, ...)
 	va_start(args, format);
 	vsnprintf(line, sizeof(line), format, args);
 	va_end(args);
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || RTS_ANDROID || RTS_MACOS
 	printf("%s\n", line);
 #else
 	DX8Wrapper_Log(line);
@@ -408,7 +433,7 @@ struct Span
 };
 
 class ThreadedDevice;
-#ifdef RTS_NATIVE_WEBGPU
+#if DX8T_OWN_DEVICE
 // TheSuperHackers @feature tedovichka 17/11/2026 The Windows engine's own device (web/device, on a native WebGPU) under
 // the render thread: the device that queues for it, while it runs. The device of the browser port asks for what its
 // objects need of the thread (DX8Threaded::RunOnThread, DeferToThread, Device), as it does in the browser: its textures
@@ -676,12 +701,31 @@ public:
 private:
 	bool WaitForWork(uint32_t read);
 	void WakeParked();
-#else
+#elif RTS_MACOS
 public:
-	// Whether the caller is the render thread.
+	// The macOS app: the thread is a pthread, for the size of its stack (Start).
+	bool OnThread() const { return m_threadStarted && pthread_equal(pthread_self(), m_pthread) != 0; }
+
+private:
+	static void* ThreadMain(void* self);
+#elif !RTS_ANDROID
+public:
+	// Whether the caller is the render thread (the Android app has its own, below).
 	bool OnThread() const { return std::this_thread::get_id() == m_thread.get_id(); }
 
 private:
+#endif
+#if RTS_ANDROID
+public:
+	// The Android app: the thread starts before the real device exists, which Attach gives it once made on the thread.
+	bool StartAndroid();
+	void Attach(IDirect3DDevice8* real) { m_real = real; }
+	bool GpuStarted() const { return false; }
+	bool Attached() const { return m_real != nullptr; }
+	bool OnThread() const { return m_threadStarted && pthread_equal(pthread_self(), m_pthread) != 0; }
+
+private:
+	static void* ThreadMain(void* self);
 #endif
 
 	IDirect3DDevice8* m_real;
@@ -717,6 +761,10 @@ private:
 	std::mutex m_waitMutex;
 	std::condition_variable m_waitCv;
 	std::thread m_thread;
+#endif
+#if RTS_ANDROID || RTS_MACOS
+	pthread_t m_pthread;
+	bool m_threadStarted;
 #endif
 	std::atomic<long> m_presentResult;
 	uint32_t m_previousPresent;
@@ -809,6 +857,10 @@ ThreadedDevice::ThreadedDevice(IDirect3DDevice8* real) :
 	m_gpu(false),
 	m_pthread(0),
 #endif
+#if RTS_ANDROID || RTS_MACOS
+	m_pthread(),
+	m_threadStarted(false),
+#endif
 	m_presentResult(D3D_OK),
 	m_previousPresent(0),
 	m_staging(nullptr),
@@ -855,7 +907,22 @@ bool ThreadedDevice::Start()
 	m_staging = static_cast<uint8_t*>(VirtualAlloc(nullptr, SIZE_T(STAGING_SIZE), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
 	if (m_ring == nullptr || m_staging == nullptr)
 		return false;
+#if RTS_MACOS
+	// A thread of macOS has a stack of 512 KB unless told: the device builds its shaders on this thread, with the stack
+	// that the Android app gives it, and at the priority of what the player looks at, which keeps it on the fast cores.
+	pthread_attr_t attributes;
+	pthread_attr_init(&attributes);
+	pthread_attr_setstacksize(&attributes, size_t(8) << 20);
+	pthread_attr_set_qos_class_np(&attributes, QOS_CLASS_USER_INTERACTIVE, 0);
+	const int created = pthread_create(&m_pthread, &attributes, &ThreadedDevice::ThreadMain, this);
+	pthread_attr_destroy(&attributes);
+	if (created != 0)
+		return false;
+	m_threadStarted = true;
+#elif !RTS_ANDROID
+	// The Android app starts its thread in StartAndroid, with a stack of its own size.
 	m_thread = std::thread([this]() { Run(); });
+#endif
 	return true;
 #endif
 }
@@ -897,24 +964,33 @@ ULONG ThreadedDevice::Release()
 	if (refs == 0)
 	{
 		Shutdown();
+#if !DX8T_DEVICE_ON_THREAD
 		// The buffers still alive keep this object, not the thread nor the real device.
 		if (m_buffers.load() == 0)
 			delete this;
+#else
+		// The thread runs on in this object, and what the engine lets go of after its device goes to the thread.
+#endif
 	}
 	return refs;
 }
 
 void ThreadedDevice::BufferGone()
 {
+#if DX8T_DEVICE_ON_THREAD
+	--m_buffers;
+#else
 	if (--m_buffers == 0 && m_shutdown)
 		delete this;
+#endif
 }
 
 void ThreadedDevice::Shutdown()
 {
 	DX8Modern::Register(this, nullptr);
-#ifdef __EMSCRIPTEN__
-	// The real device goes on its thread, which stays in its event loop: the engine of a page does not start again.
+#if DX8T_DEVICE_ON_THREAD
+	// The real device goes on its thread, which stays (in its event loop in the browser): the engine of a page, or of the
+	// app's process, does not start again.
 	ForgetState();
 	LogStats("at the end");
 	IDirect3DDevice8* real = m_real;
@@ -923,9 +999,15 @@ void ThreadedDevice::Shutdown()
 	Sync(SYNC_OTHER);
 	m_quit.store(true, std::memory_order_seq_cst);
 	WakeConsumer();
+#if RTS_MACOS
+	if (m_threadStarted)
+		pthread_join(m_pthread, nullptr);
+	m_threadStarted = false;
+#else
 	if (m_thread.joinable())
 		m_thread.join();
-#ifdef RTS_NATIVE_WEBGPU
+#endif
+#if DX8T_OWN_DEVICE
 	// What the engine's own device still asks of the thread runs where it is asked for.
 	if (theOwnThreaded == this)
 		theOwnThreaded = nullptr;
@@ -1070,7 +1152,7 @@ void ThreadedDevice::Sync(SyncReason reason)
 template <class F>
 auto ThreadedDevice::Call(SyncReason reason, F&& work) -> decltype(work())
 {
-#ifdef __EMSCRIPTEN__
+#if DX8T_DEVICE_ON_THREAD
 	typedef decltype(work()) Result;
 	if (OnThread())
 		return work();
@@ -2036,12 +2118,18 @@ HRESULT ThreadedDevice::SetPixelShaderConstant(DWORD reg, CONST void* data, DWOR
 void ThreadedDevice::Run()
 {
 	// The thread's name shows in the profiles (Wine passes it to Linux).
+#if RTS_ANDROID
+	pthread_setname_np(pthread_self(), "D3D8 render");
+#elif RTS_MACOS
+	pthread_setname_np("D3D8 render");
+#else
 	typedef HRESULT (WINAPI *SetThreadDescriptionType)(HANDLE, PCWSTR);
 	if (HMODULE kernel = GetModuleHandleA("kernel32.dll"))
 	{
 		if (SetThreadDescriptionType setName = reinterpret_cast<SetThreadDescriptionType>(reinterpret_cast<void*>(GetProcAddress(kernel, "SetThreadDescription"))))
 			setName(GetCurrentThread(), L"D3D8 render");
 	}
+#endif
 
 	uint32_t read = 0;
 	uint32_t executed = 0;
@@ -2098,6 +2186,46 @@ bool ThreadedDevice::IdleUntilWork(uint32_t read)
 	m_consumerSleeping.store(false, std::memory_order_relaxed);
 	return m_published.load(std::memory_order_acquire) != read || !m_quit.load(std::memory_order_acquire);
 }
+#endif
+
+#if RTS_MACOS
+void* ThreadedDevice::ThreadMain(void* self)
+{
+	static_cast<ThreadedDevice*>(self)->Run();
+	return nullptr;
+}
+#endif
+
+#if RTS_ANDROID
+void* ThreadedDevice::ThreadMain(void* self)
+{
+	static_cast<ThreadedDevice*>(self)->Run();
+	return nullptr;
+}
+
+bool ThreadedDevice::StartAndroid()
+{
+	if (!Start())
+		return false;
+	pthread_attr_t attributes;
+	pthread_attr_init(&attributes);
+	// The device builds its shaders on this thread, and the GL driver takes stack too: as the game's thread has.
+	pthread_attr_setstacksize(&attributes, size_t(8) << 20);
+	const int created = pthread_create(&m_pthread, &attributes, &ThreadedDevice::ThreadMain, this);
+	pthread_attr_destroy(&attributes);
+	if (created != 0)
+	{
+		ThreadLog("Render thread: no thread (%d), the device stays on the game's thread", created);
+		return false;
+	}
+	m_threadStarted = true;
+	return true;
+}
+
+namespace
+{
+ThreadedDevice* theThreaded = nullptr;
+} // namespace
 #endif
 
 void ThreadedDevice::NotifyProducer()
@@ -2662,8 +2790,8 @@ bool ThreadedBuffer<Interface, Desc, UploadOp>::MakeCopy()
 template <class Interface, class Desc, Op UploadOp>
 HRESULT ThreadedBuffer<Interface, Desc, UploadOp>::LockDirect(LockRegion& region, BYTE** data)
 {
-#ifdef __EMSCRIPTEN__
-	// The browser: the real buffer is the render thread's alone. A read takes the copy here; a write that the staging
+#if DX8T_DEVICE_ON_THREAD
+	// The browser and the Android app: the real buffer is the render thread's alone. A read takes the copy here; a write that the staging
 	// cannot take gets memory of its own, which goes to the thread at the unlock (it writes all the lock holds: a lock
 	// that keeps what it does not write has the copy here).
 	if (region.flags & D3DLOCK_READONLY)
@@ -2792,7 +2920,7 @@ HRESULT ThreadedBuffer<Interface, Desc, UploadOp>::Unlock()
 			m_device->RecordUpload(UploadOp, m_real, region, staged, span);
 			return D3D_OK;
 		}
-#ifdef __EMSCRIPTEN__
+#if DX8T_DEVICE_ON_THREAD
 		uint8_t* heap = static_cast<uint8_t*>(malloc(region.length));
 		if (heap == nullptr)
 			return D3DERR_OUTOFVIDEOMEMORY;
@@ -2818,7 +2946,7 @@ HRESULT ThreadedBuffer<Interface, Desc, UploadOp>::Unlock()
 
 } // namespace
 
-#ifdef __EMSCRIPTEN__
+#if DX8T_DEVICE_ON_THREAD
 bool DX8Threaded::Requested()
 {
 	return theThreaded != nullptr;
@@ -2843,6 +2971,21 @@ bool DX8Threaded::StartThread(bool* gpu)
 		*gpu = theThreaded->GpuStarted();
 		return true;
 	}
+#if RTS_ANDROID
+	// The Android app: the thread unless COMMANDERS_RENDER_THREAD=0 in the environment of the engine (--env).
+	const char* wanted = getenv("COMMANDERS_RENDER_THREAD");
+	if (wanted != nullptr && wanted[0] == '0')
+		return false;
+	ThreadedDevice* started = new ThreadedDevice(nullptr);
+	theThreaded = started;
+	if (!started->StartAndroid())
+	{
+		theThreaded = nullptr;
+		return false;
+	}
+	ThreadLog("Render thread: started, the context of GL and the device are made on it");
+	return true;
+#else
 	if (!web_render_thread_requested())
 		return false;
 	ThreadedDevice* threaded = new ThreadedDevice(nullptr);
@@ -2856,6 +2999,7 @@ bool DX8Threaded::StartThread(bool* gpu)
 	*gpu = threaded->GpuStarted();
 	ThreadLog("Render thread: its worker has the canvas, %s", *gpu ? "and its device of WebGPU" : "for WebGL2");
 	return true;
+#endif
 }
 
 void DX8Threaded::RunOnThread(void (*work)(void*), void* context)
@@ -2905,7 +3049,7 @@ IDirect3DDevice8* DX8Threaded::Wrap(IDirect3DDevice8* device)
 	ThreadLog("Render thread: the calls of Direct3D go to a thread of their own (ring %u MB, staging %u MB, one frame in flight)",
 		unsigned(RING_SIZE >> 20), unsigned(STAGING_SIZE >> 20));
 	threaded->RegisterModern();
-#ifdef RTS_NATIVE_WEBGPU
+#if DX8T_OWN_DEVICE
 	// The engine's own device has the draws of the modern renderer, which no d3d8.dll has: it is the one to ask the
 	// thread for the work of its objects.
 	if (DX8Modern::Find(device) != nullptr)
@@ -2914,7 +3058,7 @@ IDirect3DDevice8* DX8Threaded::Wrap(IDirect3DDevice8* device)
 	return threaded;
 }
 
-#ifdef RTS_NATIVE_WEBGPU
+#if DX8T_OWN_DEVICE
 bool DX8Threaded::StartThread(bool* gpu)
 {
 	// The thread starts with Wrap, after the device is made.

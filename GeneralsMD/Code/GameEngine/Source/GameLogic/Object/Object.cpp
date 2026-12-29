@@ -2578,19 +2578,43 @@ void Object::updateTriggerAreaFlags()
 }
 
 //-------------------------------------------------------------------------------------------------
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+void Object::knowCollideModules()
+{
+	for (BehaviorModule** m = m_behaviors; *m; ++m)
+	{
+		CollideModuleInterface* collide = (*m)->getCollide();
+		if (collide)
+			m_collideModules.push_back(collide);
+	}
+	m_collideModulesKnown = TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool Object::ignoresCollisionInFlight( Object *other )
+{
+	// What PhysicsBehavior::onCollide asks before the AI turns the collision down (AIUpdateInterface::processCollision):
+	// an infantryman takes an empty vehicle, a crusher crushes, a dead one bounces off what does not move.
+	if (m_ai == nullptr || m_physics == nullptr || getCrusherLevel() != 0 || isKindOf( KINDOF_IMMOBILE )
+			|| isDisabledByType( DISABLED_UNMANNED ) || m_ai->isDoingGroundMovement())
+		return FALSE;
+	if (!m_collideModulesKnown)
+		knowCollideModules();
+	for (size_t i = 0; i < m_collideModules.size(); ++i)
+	{
+		if (!m_collideModules[i]->ignoresCollisionInFlight(other))
+			return FALSE;
+	}
+	return TRUE;
+}
+#endif
+
+//-------------------------------------------------------------------------------------------------
 void Object::onCollide( Object *other, const Coord3D *loc, const Coord3D *normal )
 {
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	if (!m_collideModulesKnown)
-	{
-		for (BehaviorModule** m = m_behaviors; *m; ++m)
-		{
-			CollideModuleInterface* collide = (*m)->getCollide();
-			if (collide)
-				m_collideModules.push_back(collide);
-		}
-		m_collideModulesKnown = TRUE;
-	}
+		knowCollideModules();
 	for (size_t i = 0; i < m_collideModules.size(); ++i)
 	{
 		// check each time thru the loop, in case a collide module sets it

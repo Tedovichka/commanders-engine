@@ -418,11 +418,22 @@ std::string operation(const Key& key, int i, uint8_t op, uint8_t arg0, uint8_t a
 
 std::string fragmentShader(const Key& key)
 {
+#if RTS_ANDROID
+	// TheSuperHackers @performance tedovichka 15/11/2026 The colors in half floats, which a Mali of Android computes at twice
+	// the rate of full ones and which hold 8 bits of a color and the alpha test's 0..255 exactly; the coordinates of the
+	// textures stay full, for the texels of large textures.
+	std::string s = "#version 300 es\nprecision mediump float;\n";
+	s += "in vec4 v_diffuse;\nin vec4 v_specular;\nin float v_fog;\n";
+	for (int i = 0; i < key.stageCount; ++i)
+	{
+		s += format("in highp vec4 v_tex%d;\n", i);
+#else
 	std::string s = "#version 300 es\nprecision highp float;\n";
 	s += "in vec4 v_diffuse;\nin vec4 v_specular;\nin float v_fog;\n";
 	for (int i = 0; i < key.stageCount; ++i)
 	{
 		s += format("in vec4 v_tex%d;\n", i);
+#endif
 		if (key.stages[i].textured && !(key.sprites && i == 0))
 			s += format("uniform sampler2D u_texture%d;\n", i);
 	}
@@ -562,6 +573,13 @@ Program* build(const Key& key)
 	p->pixelOffset = glGetUniformLocation(program, "u_pixelOffset");
 	p->material = glGetUniformLocation(program, "u_material");
 	p->lighting = glGetUniformLocation(program, "u_lighting");
+#if RTS_ANDROID
+	for (int i = 0; i < MAX_LIGHTS; ++i)
+	{
+		p->lightingAt[i] = glGetUniformLocation(program, format("u_lighting[%d]", lightingVector(i, LIGHT_DIFFUSE)).c_str());
+		p->lightGeneration[i] = 0xFFFFFFFF;
+	}
+#endif
 	p->ambient = glGetUniformLocation(program, "u_ambient");
 	int lights = 0;
 	for (int i = 0; i < MAX_LIGHTS; ++i)

@@ -1012,11 +1012,12 @@ PartitionManager *ThePartitionManager = nullptr;  ///< the object manager single
 //-----------------------------------------------------------------------------
 
 // TheSuperHackers @performance tedovichka 01/11/2026 The pairs of a frame sit in an array that lives from
-// frame to frame, in the order they were added, and a table of their two PartitionData pointers finds a
-// pair again. Before, each pair was a node from a pool, found through a hash of the IDs of both objects,
-// which visited the other object for every candidate, in a table of 5381 heads that was cleared twice a
-// frame. The pairs are processed newest first, as the list of nodes ran, and the same pairs go in: a
-// pair is noted again only after it was nulled, which neither finds.
+// frame to frame, in the order they were added, and are processed newest first, as the list of nodes of a
+// pool ran before.
+// TheSuperHackers @performance tedovichka 28/12/2026 The array takes no pair twice, and so has no table to
+// find a pair in: PartitionData::addPossibleCollisions knows which pairs the other object has noted. Two
+// thousand soldiers falling out of their transports over one spot are a million pairs a frame, and the
+// search for each in a table of that size missed the cache.
 class PartitionContactList
 {
 private:
@@ -1025,29 +1026,14 @@ private:
 	{
 		PartitionData*	m_obj;		///< one object that is possibly colliding, null once processed or removed
 		PartitionData*	m_other;	///< the other object, null with m_obj
-		PartitionData*	m_lo;			///< the lower of the two pointers, which the table hashes; never nulled
-		PartitionData*	m_hi;			///< the higher one
 		const Object*		m_objObject;		///< the objects of the pair when it was noted, only to fetch them into the cache
 		const Object*		m_otherObject;
-	};
-
-	struct Slot
-	{
-		UnsignedInt			m_round;	///< the slot holds a pair of this list if it is s_round
-		Int							m_contact;	///< index of the pair in s_contacts
 	};
 
 	// From malloc, and kept for the next frame: the allocations of the engine are the same as they were.
 	static Contact*			s_contacts;
 	static Int					s_contactCount;
 	static Int					s_contactCapacity;
-	static Slot*				s_slots;
-	static UnsignedInt	s_slotMask;		///< the table has a power of two slots, at most half of them used
-	static UnsignedInt	s_round;			///< counts the lists, so that a new one starts with an empty table
-
-	static UnsignedInt hashContact(const PartitionData* lo, const PartitionData* hi);
-	static void insertSlot(Int contact);
-	static void growSlots();
 
 public:
 
@@ -1059,10 +1045,8 @@ public:
 	}
 
 	/**
-		add a pair of objects to the contact list. If the pair is already
-		present (in either this order or reverse order), nothing is done.
-		Note that it is OK for other==null (this indicates a collisions with
-		the ground) but it is not OK for obj==null.
+		add a pair of objects to the contact list. The pair must not be there
+		yet (in either this order or reverse order): the caller sees to it.
 	*/
 	void addToContactList(PartitionData *obj, PartitionData *other);
 
@@ -1342,6 +1326,10 @@ void PartitionCell::addLooker(Int playerIndex)
 
 	if( oldShroud != newShroud )
 	{
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		if( oldShroud == CELLSHROUD_SHROUDED || newShroud == CELLSHROUD_SHROUDED )
+			ThePartitionManager->noteExplored( m_cellY, playerIndex );
+#endif
 		// On an edge trigger, tell all objects to think about their shroudedness
 		invalidateShroudedStatusForAllCois( playerIndex );
 
@@ -1378,6 +1366,10 @@ void PartitionCell::removeLooker(Int playerIndex)
 
 	if( oldShroud != newShroud )
 	{
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		if( oldShroud == CELLSHROUD_SHROUDED || newShroud == CELLSHROUD_SHROUDED )
+			ThePartitionManager->noteExplored( m_cellY, playerIndex );
+#endif
 		// On an edge trigger, tell all objects to think about their shroudedness
 		invalidateShroudedStatusForAllCois( playerIndex );
 
@@ -1435,6 +1427,10 @@ void PartitionCell::addShrouder( Int playerIndex )
 
 	if( oldShroud != newShroud )
 	{
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		if( oldShroud == CELLSHROUD_SHROUDED || newShroud == CELLSHROUD_SHROUDED )
+			ThePartitionManager->noteExplored( m_cellY, playerIndex );
+#endif
 		// On an edge trigger, tell all objects to think about their shroudedness
 		invalidateShroudedStatusForAllCois( playerIndex );
 
@@ -1849,7 +1845,12 @@ ObjectShroudStatus PartitionData::getShroudedStatus(Int playerIndex)
 				{
 					//enemy unit will always be shrouded unless it's a building that's already been seen by the player.  Fogged Mines are also always
 					//shroued no matter what.
-					if (!(m_object->isKindOf(KINDOF_IMMOBILE) && m_everSeenByPlayer[playerIndex]) || m_object->isKindOf(KINDOF_MINE))
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+					const Bool seen = m_everSeenByPlayer[playerIndex] || ThePartitionManager->areFoggedStructuresKnown();
+#else
+					const Bool seen = m_everSeenByPlayer[playerIndex];
+#endif
+					if (!(m_object->isKindOf(KINDOF_IMMOBILE) && seen) || m_object->isKindOf(KINDOF_MINE))
 						m_shroudedness[playerIndex] = OBJECTSHROUD_SHROUDED;
 				}
 				if (m_shroudedness[playerIndex] == OBJECTSHROUD_FOGGED)
@@ -2150,24 +2151,15 @@ void PartitionData::doSmallFill(
 }
 
 //-----------------------------------------------------------------------------
-void PartitionData::addPossibleCollisions(PartitionContactList *ctList)
+// TheSuperHackers @performance tedovichka 28/12/2026 Counts the calls of addPossibleCollisions, and the first of this update.
+static Int64 s_contactPass = 0;
+static Int64 s_firstContactPass = 1;
+
+//-----------------------------------------------------------------------------
+/* Calls meet with each object of the cells this one touches, once for each cell they share. */
+template <class Meet>
+inline void PartitionData::visitNeighbours(Meet meet)
 {
-// actually, we do occasionally want to detect collisions of dead AIs.
-// e.g., dead technicals flying thru the air should check for collisions with
-// immobile structures, because otherwise they pass thru them, which looks dopey.
-// if preventing dead-ai-collisions is necessary to fix something else, please
-// ensure that the above case is cool before signing off. (srj)
-#ifdef NOPE_READ_THE_COMMENT
-	// dead objects never collide with things...
- 	AIUpdateInterface *ai = getObject()->getAIUpdateInterface();
- 	if (ai && ai->isAiInDeadState())
-	{
-		return;
-	}
-#endif
-
-	//DEBUG_LOG(("adding possible collision for %s",getObject()->getTemplate()->getName().str()));
-
 	// TheSuperHackers @performance tedovichka 04/12/2026 Two projectiles of one team that ignore each other are no contact
 	// (PartitionManager::setSkipFriendProjectilePairs); both teams were noted at the start of this update.
 	const UnsignedInt friendTeamUpdate = PartitionManager::getFriendTeamUpdate();
@@ -2187,7 +2179,10 @@ void PartitionData::addPossibleCollisions(PartitionContactList *ctList)
 		{
 			const std::vector<PartitionData*>& others = cell->getOthersOfFriendTeam(myFriendTeam, friendTeamUpdate);
 			for (size_t k = 0; k < others.size(); ++k)
-				ctList->addToContactList(this, others[k]);
+			{
+				if (others[k] != this)
+					meet(others[k]);
+			}
 			continue;
 		}
 #endif
@@ -2199,10 +2194,55 @@ void PartitionData::addPossibleCollisions(PartitionContactList *ctList)
 			{
 				if (myFriendTeam != nullptr && that->m_friendTeam == myFriendTeam && that->m_friendTeamUpdate == friendTeamUpdate)
 					continue;
-				ctList->addToContactList(this, that);
+				meet(that);
 			}
 		}
 	}
+}
+
+//-----------------------------------------------------------------------------
+/* Before the cells of this one are updated and addPossibleCollisions is called: which objects shared one with it. */
+void PartitionData::noteFormerNeighbours()
+{
+	const Int64 pass = s_contactPass + 1;
+	visitNeighbours([pass](PartitionData* that) { that->m_formerContactPass = pass; });
+}
+
+//-----------------------------------------------------------------------------
+void PartitionData::addPossibleCollisions(PartitionContactList *ctList, Bool cellsUpdated)
+{
+// actually, we do occasionally want to detect collisions of dead AIs.
+// e.g., dead technicals flying thru the air should check for collisions with
+// immobile structures, because otherwise they pass thru them, which looks dopey.
+// if preventing dead-ai-collisions is necessary to fix something else, please
+// ensure that the above case is cool before signing off. (srj)
+#ifdef NOPE_READ_THE_COMMENT
+	// dead objects never collide with things...
+ 	AIUpdateInterface *ai = getObject()->getAIUpdateInterface();
+ 	if (ai && ai->isAiInDeadState())
+	{
+		return;
+	}
+#endif
+
+	//DEBUG_LOG(("adding possible collision for %s",getObject()->getTemplate()->getName().str()));
+
+	// TheSuperHackers @performance tedovichka 28/12/2026 A pair is noted once, by the first of the two whose turn comes in this
+	// update, without a search for it in the list. Two objects share most of their cells: the other one counts in the first
+	// of them (m_contactPass). And one whose turn is over noted all that shared a cell with it then: this one too, if it
+	// touched one of its cells before its own were updated, for those of the other have not changed since.
+	const Int64 pass = ++s_contactPass;
+	const Int64 firstPass = s_firstContactPass;
+	m_ownContactPass = pass;
+	visitNeighbours([this, ctList, cellsUpdated, pass, firstPass](PartitionData* that)
+	{
+		if (that->m_contactPass == pass)
+			return;
+		that->m_contactPass = pass;
+		if (that->m_ownContactPass >= firstPass && (!cellsUpdated || that->m_formerContactPass == pass))
+			return;
+		ctList->addToContactList(this, that);
+	});
 }
 
 //-----------------------------------------------------------------------------
@@ -2214,16 +2254,19 @@ Bool PartitionData::collidesWith(const PartitionData *that, CollideLocAndNormal 
 	if( thisObj->isKindOf( KINDOF_NO_COLLIDE )  ||  thatObj->isKindOf( KINDOF_NO_COLLIDE ) )
 		return FALSE; // A collision extent of zero size is still a point and can collide, but we don't always want to.
 
-	CollideInfo thisInfo(thisObj->getPosition(), thisObj->getGeometryInfo(), thisObj->getOrientation());
-	CollideInfo thatInfo(thatObj->getPosition(), thatObj->getGeometryInfo(), thatObj->getOrientation());
-
 	// invariant for all geometries: first do z collision check.
-	Real thisTop = thisInfo.position.z + thisInfo.geom.getMaxHeightAbovePosition();
-	Real thisBot = thisInfo.position.z - thisInfo.geom.getMaxHeightBelowPosition();
-	Real thatTop = thatInfo.position.z + thatInfo.geom.getMaxHeightAbovePosition();
-	Real thatBot = thatInfo.position.z - thatInfo.geom.getMaxHeightBelowPosition();
+	// TheSuperHackers @performance tedovichka 28/12/2026 Before the copies of both shapes: most pairs end here.
+	const Real thisZ = thisObj->getPosition()->z;
+	const Real thatZ = thatObj->getPosition()->z;
+	const Real thisTop = thisZ + thisObj->getGeometryInfo().getMaxHeightAbovePosition();
+	const Real thisBot = thisZ - thisObj->getGeometryInfo().getMaxHeightBelowPosition();
+	const Real thatTop = thatZ + thatObj->getGeometryInfo().getMaxHeightAbovePosition();
+	const Real thatBot = thatZ - thatObj->getGeometryInfo().getMaxHeightBelowPosition();
 	if (thisTop >= thatBot && thisBot <= thatTop)
 	{
+		CollideInfo thisInfo(thisObj->getPosition(), thisObj->getGeometryInfo(), thisObj->getOrientation());
+		CollideInfo thatInfo(thatObj->getPosition(), thatObj->getGeometryInfo(), thatObj->getOrientation());
+
 		GeometryType thisGeom = thisObj->getGeometryInfo().getGeomType();
 		GeometryType thatGeom = thatObj->getGeometryInfo().getGeomType();
 
@@ -2636,9 +2679,6 @@ void PartitionData::detachFromGhostObject()
 PartitionContactList::Contact* PartitionContactList::s_contacts = nullptr;
 Int PartitionContactList::s_contactCount = 0;
 Int PartitionContactList::s_contactCapacity = 0;
-PartitionContactList::Slot* PartitionContactList::s_slots = nullptr;
-UnsignedInt PartitionContactList::s_slotMask = 0;
-UnsignedInt PartitionContactList::s_round = 1;
 
 Bool PartitionManager::s_skipFriendProjectilePairs = FALSE;
 UnsignedInt PartitionManager::s_friendTeamUpdate = 0;
@@ -2676,85 +2716,23 @@ static const Team* friendTeamOfProjectile(const Object* obj)
 PartitionContactList::PartitionContactList()
 {
 	DEBUG_ASSERTCRASH(s_contactCount == 0, ("only one PartitionContactList at a time"));
-	if (s_slots == nullptr)
+	if (s_contacts == nullptr)
 	{
 		s_contactCapacity = 1024;
 		s_contacts = static_cast<Contact*>(malloc(s_contactCapacity * sizeof(Contact)));
-		s_slotMask = 2 * s_contactCapacity - 1;
-		s_slots = static_cast<Slot*>(calloc(s_slotMask + 1, sizeof(Slot)));
-		if (s_contacts == nullptr || s_slots == nullptr)
+		if (s_contacts == nullptr)
 			throw ERROR_OUT_OF_MEMORY;
 	}
 }
 
 //-----------------------------------------------------------------------------
-inline UnsignedInt PartitionContactList::hashContact(const PartitionData* lo, const PartitionData* hi)
-{
-	// Where a pair sits in the table, never which pairs there are or their order.
-	UnsignedInt h = (UnsignedInt)(reinterpret_cast<uintptr_t>(lo) >> 3) * 0x9E3779B1u
-		+ (UnsignedInt)(reinterpret_cast<uintptr_t>(hi) >> 3) * 0x85EBCA77u;
-	h ^= h >> 15;
-	return h;
-}
-
-//-----------------------------------------------------------------------------
-void PartitionContactList::insertSlot(Int contact)
-{
-	UnsignedInt slot = hashContact(s_contacts[contact].m_lo, s_contacts[contact].m_hi) & s_slotMask;
-	while (s_slots[slot].m_round == s_round)
-		slot = (slot + 1) & s_slotMask;
-	s_slots[slot].m_round = s_round;
-	s_slots[slot].m_contact = contact;
-}
-
-//-----------------------------------------------------------------------------
-void PartitionContactList::growSlots()
-{
-	free(s_slots);
-	s_slotMask = 2 * s_slotMask + 1;
-	s_slots = static_cast<Slot*>(calloc(s_slotMask + 1, sizeof(Slot)));
-	if (s_slots == nullptr)
-		throw ERROR_OUT_OF_MEMORY;
-	// by the pointers kept in m_lo and m_hi: those in m_obj and m_other may be nulled.
-	for (Int i = 0; i < s_contactCount; ++i)
-		insertSlot(i);
-}
-
-//-----------------------------------------------------------------------------
 void PartitionContactList::addToContactList( PartitionData *obj, PartitionData *other )
 {
-	if (obj == other || obj == nullptr || other == nullptr)
-		return;
-
-	PartitionData* lo = obj;
-	PartitionData* hi = other;
-	if (reinterpret_cast<uintptr_t>(hi) < reinterpret_cast<uintptr_t>(lo))
-	{
-		lo = other;
-		hi = obj;
-	}
-
-	// make sure given hit has not already been recorded. This comes before the objects are asked for,
-	// which visits the other one: a pair that is not nulled has both of its objects (a PartitionData
-	// leaves its object only after removeSpecificPartitionData), so a pair found returns as before.
-	UnsignedInt slot = hashContact(lo, hi) & s_slotMask;
-	for (; s_slots[slot].m_round == s_round; slot = (slot + 1) & s_slotMask)
-	{
-		const Contact& cd = s_contacts[s_slots[slot].m_contact];
-		if ((cd.m_obj == obj && cd.m_other == other) ||
-				(cd.m_obj == other && cd.m_other == obj))
-		{
-			// already noted
-			return;
-		}
-	}
-
 	Object* obj_obj = obj->getObject();
 	Object* other_obj = other->getObject();
 	if (obj_obj == nullptr || other_obj == nullptr)
 		return;
 
-	// new hit
 	if (s_contactCount == s_contactCapacity)
 	{
 		Contact* contacts = static_cast<Contact*>(realloc(s_contacts, 2 * s_contactCapacity * sizeof(Contact)));
@@ -2763,19 +2741,11 @@ void PartitionContactList::addToContactList( PartitionData *obj, PartitionData *
 		s_contacts = contacts;
 		s_contactCapacity *= 2;
 	}
-	Contact& ncd = s_contacts[s_contactCount];
+	Contact& ncd = s_contacts[s_contactCount++];
 	ncd.m_obj = obj;
 	ncd.m_other = other;
-	ncd.m_lo = lo;
-	ncd.m_hi = hi;
 	ncd.m_objObject = obj_obj;
 	ncd.m_otherObject = other_obj;
-	s_slots[slot].m_round = s_round;
-	s_slots[slot].m_contact = s_contactCount;
-	++s_contactCount;
-
-	if (2 * (UnsignedInt)s_contactCount > s_slotMask)
-		growSlots();
 }
 
 //-----------------------------------------------------------------------------
@@ -2796,12 +2766,6 @@ void PartitionContactList::removeSpecificPartitionData(PartitionData* data)
 void PartitionContactList::resetContactList()
 {
 	s_contactCount = 0;
-	// a new round empties the table, except when the count comes around to the rounds of old slots.
-	if (++s_round == 0)
-	{
-		memset(s_slots, 0, (s_slotMask + 1) * sizeof(Slot));
-		s_round = 1;
-	}
 }
 
 //-----------------------------------------------------------------------------
@@ -2843,6 +2807,16 @@ void PartitionContactList::processContactList()
 		if( obj->getStatusBits().test( OBJECT_STATUS_NO_COLLISIONS ) ||
 				other->getStatusBits().test( OBJECT_STATUS_NO_COLLISIONS ) )
 			continue;
+
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		// TheSuperHackers @performance tedovichka 28/12/2026 A collision of two aircraft in flight, of two soldiers who fall out
+		// of one, or of two projectiles that ignore each other does nothing but make both dirty again. Hundreds of them over
+		// one spot are tens of thousands of such pairs a frame: once both are dirty, there is nothing left to find out.
+		if (ThePartitionManager->isInListDirtyModules(cd->m_obj) && ThePartitionManager->isInListDirtyModules(cd->m_other)
+				&& (cd->m_obj->isFriendProjectileOf(cd->m_other->friend_getFriendTeam(), PartitionManager::getFriendTeamUpdate())
+					|| (obj->ignoresCollisionInFlight(other) && other->ignoresCollisionInFlight(obj))))
+			continue;
+#endif
 
 		// we know that their partitions overlap; determine if they REALLY collide
 		// before proceeding...
@@ -2905,6 +2879,8 @@ PartitionManager::PartitionManager()
 	m_cells = nullptr;
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	m_cellHeads = nullptr;
+	m_shownGeneration = 1;
+	m_foggedStructuresKnown = false;
 #endif
 	m_worldExtents.lo.zero();
 	m_worldExtents.hi.zero();
@@ -2984,6 +2960,8 @@ void PartitionManager::init()
 			m_cellHeads[i].m_others = nullptr;
 			m_cells[i].friend_setHead(&m_cellHeads[i]);
 		}
+		m_exploredRows.assign(static_cast<size_t>(m_cellCountY), ~static_cast<UnsignedInt64>(0));
+		noteShownForGood();
 #endif
 		for (Int x = 0; x < m_cellCountX; x++)
 		{
@@ -3013,6 +2991,7 @@ void PartitionManager::init()
 		m_cells = nullptr;
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 		m_cellHeads = nullptr;
+		m_exploredRows.clear();
 #endif
 		m_worldExtents.lo.zero();
 		m_worldExtents.hi.zero();
@@ -3047,6 +3026,9 @@ void PartitionManager::reset()
 	resetPendingUndoShroudRevealQueue();
 
 	m_collisionsEnabled = true;
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	m_foggedStructuresKnown = false;
+#endif
 	shutdown();
 	//init();
 }
@@ -3089,6 +3071,7 @@ void PartitionManager::shutdown()
 			delete m_cellHeads[i].m_others;
 	delete [] m_cellHeads;
 	m_cellHeads = nullptr;
+	m_exploredRows.clear();
 #endif
 
 	m_cellSize = m_cellSizeInv = 0.0f;
@@ -3115,7 +3098,7 @@ void PartitionManager::update()
 
 		PartitionContactList ctList;
 		TheContactList = &ctList;
-		if (s_skipFriendProjectilePairs && m_collisionsEnabled)
+		if (m_collisionsEnabled)
 		{
 			// the teams of all dirty projectiles before any pair, so that a pair is passed over from both of its sides
 			++s_friendTeamUpdate;
@@ -3125,6 +3108,7 @@ void PartitionManager::update()
 				dirty->friend_setFriendTeam(object != nullptr ? friendTeamOfProjectile(object) : nullptr, s_friendTeamUpdate);
 			}
 		}
+		s_firstContactPass = s_contactPass + 1;
 		while (m_dirtyModules)
 		{
 #ifdef INTENSE_DEBUG
@@ -3144,14 +3128,18 @@ void PartitionManager::update()
 			// detach it from the dirty list.
 			removeFromDirtyModules(dirty);
 
+			const Bool pairEm = collideEm && m_collisionsEnabled && !dirty->getObject()->isKindOf(KINDOF_IMMOBILE);
+
 			if (updateEm)
 			{
+				if (pairEm)
+					dirty->noteFormerNeighbours();
 				dirty->friend_updateCellsTouched();
 			}
 
-			if (collideEm && m_collisionsEnabled && !dirty->getObject()->isKindOf(KINDOF_IMMOBILE))
+			if (pairEm)
 			{
-				dirty->addPossibleCollisions(&ctList);
+				dirty->addPossibleCollisions(&ctList, updateEm);
 			}
 		}
 
@@ -3381,6 +3369,9 @@ void PartitionManager::revealMapForPlayer( Int playerIndex )
 void PartitionManager::revealMapForPlayerPermanently( Int playerIndex )
 {
 	LOGIC_TRACE(("reveal-map-permanently %d", playerIndex));
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	noteShownForGood();
+#endif
 	// By skipping the removeLooker, I consider myself as actively looking at everything,
 	// so Shroud generation will no longer function
 	// By adding a looker directly I don't hit the Ally logic of the normal look/doShroudReveal
@@ -3396,6 +3387,9 @@ void PartitionManager::revealMapForPlayerPermanently( Int playerIndex )
 void PartitionManager::undoRevealMapForPlayerPermanently( Int playerIndex )
 {
 	LOGIC_TRACE(("unreveal-map-permanently %d", playerIndex));
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	noteShownForGood();
+#endif
 	//First make sure no lingering looks will leave holes when they aren't wanted.
 	processEntirePendingUndoShroudRevealQueue();
 
@@ -3423,6 +3417,82 @@ void PartitionManager::shroudMapForPlayer( Int playerIndex )
 		m_cells[i].removeShrouder( playerIndex );
 	}
 }
+
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+//-----------------------------------------------------------------------------
+void PartitionManager::noteAllExplored( Int playerIndex )
+{
+	for (Int row = 0; row < m_cellCountY; ++row)
+		noteExplored( row, playerIndex );
+}
+
+//-----------------------------------------------------------------------------
+/// The lookers of the cells, of which getShownForGood takes those of one circle after the other.
+struct LookersOfCells
+{
+	std::vector<Int> count;
+	Int width;
+	Int height;
+};
+
+static void hLineTakeLookers(Int x1, Int x2, Int y, void *lookersOfCells)
+{
+	LookersOfCells *lookers = static_cast<LookersOfCells *>(lookersOfCells);
+	if (y < 0 || y >= lookers->height || x1 >= lookers->width || x2 < 0)
+		return;
+	const Int first = x1 < 0 ? 0 : x1;
+	const Int last = x2 >= lookers->width ? lookers->width - 1 : x2;
+	for (Int x = first; x <= last; ++x)
+		--lookers->count[static_cast<size_t>(y * lookers->width + x)];
+}
+
+void PartitionManager::getShownForGood( Int playerIndex, std::vector<UnsignedByte>& shown ) const
+{
+	shown.assign( static_cast<size_t>( m_totalCellCount ), 0 );
+	const Player *player = ThePlayerList->getNthPlayer( playerIndex );
+	if (player == nullptr)
+		return;
+	LookersOfCells lookers;
+	lookers.count.resize( static_cast<size_t>( m_totalCellCount ) );
+	lookers.width = m_cellCountX;
+	lookers.height = m_cellCountY;
+	for (Int i = 0; i < m_totalCellCount; ++i)
+	{
+		const Int level = m_cells[i].friend_getShroudLevel( playerIndex ).m_currentShroud;
+		lookers.count[static_cast<size_t>( i )] = level < 0 ? -level : 0;
+	}
+
+	const PlayerMaskType mask = player->getPlayerMask();
+	const auto take = [&]( const SightingInfo& look )
+	{
+		if (look.isInvalid() || (look.m_forWhom & mask) == 0)
+			return;
+		// The circle of doShroudReveal.
+		Int cellCenterX, cellCenterY;
+		worldToCell( look.m_where.x, look.m_where.y, &cellCenterX, &cellCenterY );
+		const Int cellRadius = max( const_cast<PartitionManager *>( this )->worldToCellDist( look.m_howFar ), 1 );
+		DiscreteCircle circle( cellCenterX, cellCenterY, cellRadius );
+		circle.drawCircle( hLineTakeLookers, &lookers );
+	};
+	for (Object *object = TheGameLogic->getFirstObject(); object != nullptr; object = object->getNextObject())
+	{
+		take( *object->friend_getPartitionSighting( 0 ) );
+		take( *object->friend_getPartitionSighting( 1 ) );
+	}
+	for (std::queue<SightingInfo *> ending = m_pendingUndoShroudReveals; !ending.empty(); ending.pop())
+		take( *ending.front() );
+
+	for (size_t i = 0; i < shown.size(); ++i)
+		shown[i] = lookers.count[i] > 0 ? 1 : 0;
+}
+
+Bool PartitionManager::isWholeMapShown( Int playerIndex ) const
+{
+	std::vector<UnsignedByte> shown;
+	getShownForGood( playerIndex, shown );
+	return !shown.empty() && std::find( shown.begin(), shown.end(), static_cast<UnsignedByte>( 0 ) ) == shown.end();
+}
+#endif
 
 //-----------------------------------------------------------------------------
 void PartitionManager::refreshShroudForLocalPlayer()
@@ -5613,6 +5683,8 @@ Bool PartitionManager::friend_setCellState( const std::vector<char>& cells, cons
 		return FALSE;
 	for( Int i = 0; i < m_totalCellCount; ++i )
 		m_cells[ i ].friend_setState( &cells[ bytes * static_cast<size_t>( i ) ] );
+	m_exploredRows.assign( static_cast<size_t>( m_cellCountY ), ~static_cast<UnsignedInt64>( 0 ) );
+	noteShownForGood();
 	while( !m_pendingUndoShroudReveals.empty() )
 	{
 		deleteInstance( m_pendingUndoShroudReveals.front() );

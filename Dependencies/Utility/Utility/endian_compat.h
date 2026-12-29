@@ -121,9 +121,11 @@ typedef uint32_t SwapType32;
 typedef uint64_t SwapType64;
 
 #elif defined(__APPLE__)
-typedef UInt16 SwapType16;
-typedef UInt32 SwapType32;
-typedef UInt64 SwapType64;
+// TheSuperHackers @build tedovichka 17/11/2026 The types of stdint.h, which the swaps of OSByteOrder.h take: UInt16 and
+// its like are of MacTypes.h, which nothing includes here.
+typedef uint16_t SwapType16;
+typedef uint32_t SwapType32;
+typedef uint64_t SwapType64;
 
 #elif defined(__OpenBSD__)
 typedef uint16_t SwapType16;

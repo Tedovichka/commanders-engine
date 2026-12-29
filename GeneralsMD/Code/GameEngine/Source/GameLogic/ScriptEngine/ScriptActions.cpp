@@ -89,6 +89,9 @@
 #include "GameLogic/VictoryConditions.h"
 #include "GameLogic/AIPathfind.h"
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
+#include "GameNetwork/GameInfo.h"
+#endif
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
 #include "GameNetwork/AuthoritativeServer.h"
 #include "GameNetwork/NetAuthorityEngine.h"
 #endif
@@ -5123,12 +5126,35 @@ void ScriptActions::doBorderSwitch(Int borderToUse)
 		ThePartitionManager->undoRevealMapForPlayerPermanently( observerPlayerIndex );
 	}
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	// TheSuperHackers @bugfix tedovichka 29/12/2026 So does every player of a game whose room shows the whole map
+	// (GameInfo::VISION_ALL): on AOD - General & his army Final Remade, whose scripts switch from a border of 0 by 10, all of
+	// the map stayed black for them.
+	std::vector<Int> shownPlayers;
+	if (TheGameInfo != nullptr && TheGameInfo->getVision() == GameInfo::VISION_ALL && borderToUse != TheTerrainLogic->getActiveBoundary())
+	{
+		for (Int i = 0; i < MAX_SLOTS; ++i)
+		{
+			const GameSlot *slot = TheGameInfo->getSlot(i);
+			const Player *player = slot != nullptr && slot->isOccupied() ? ThePlayerList->getPlayerFromSlotIndex(i) : nullptr;
+			if (player != nullptr && player->getPlayerIndex() != observerPlayerIndex && ThePartitionManager->isWholeMapShown( player->getPlayerIndex() ))
+				shownPlayers.push_back( player->getPlayerIndex() );
+		}
+		for (size_t i = 0; i < shownPlayers.size(); ++i)
+			ThePartitionManager->undoRevealMapForPlayerPermanently( shownPlayers[i] );
+	}
+#endif
+
 	TheTerrainLogic->setActiveBoundary(borderToUse);
 
 	if (observerPlayerIndex != -1)
 	{
 		ThePartitionManager->revealMapForPlayerPermanently( observerPlayerIndex );
 	}
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	for (size_t i = 0; i < shownPlayers.size(); ++i)
+		ThePartitionManager->revealMapForPlayerPermanently( shownPlayers[i] );
+#endif
 
 	ThePartitionManager->refreshShroudForLocalPlayer();
 }

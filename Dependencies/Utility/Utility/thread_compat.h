@@ -23,7 +23,12 @@
 
 inline int GetCurrentThreadId()
 {
+#if defined(__APPLE__)
+  // TheSuperHackers @build tedovichka 17/11/2026 A thread of macOS is a pointer; its port of Mach is a number.
+  return (int)pthread_mach_thread_np(pthread_self());
+#else
   return pthread_self();
+#endif
 }
 
 inline void Sleep(int ms)

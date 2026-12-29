@@ -34,6 +34,10 @@ inline void setReceiveTimeout(SOCKET socket, int ms)
 #include <unistd.h>
 using SOCKET = int;
 using SocketLength = socklen_t;
+// macOS has no flag against the signal of a closed socket: its shell ignores the signal (macos/shell/WindowMac.mm).
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
 const SOCKET INVALID_SOCKET = -1;
 inline int closesocket(SOCKET socket) { return close(socket); }
 inline int lastSocketError() { return errno; }

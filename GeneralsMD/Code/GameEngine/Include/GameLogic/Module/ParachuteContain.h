@@ -76,6 +76,7 @@ public:
 	virtual void containReactToTransformChange() override;
 
 	virtual void onCollide( Object *other, const Coord3D *loc, const Coord3D *normal ) override;
+	virtual Bool ignoresCollisionInFlight( Object *other ) const override { return FALSE; }
 	virtual void onDie( const DamageInfo * damageInfo ) override;
 
 	virtual void setOverrideDestination( const Coord3D *dest ) override; ///< Instead of falling peacefully towards a clear spot, I will now aim here

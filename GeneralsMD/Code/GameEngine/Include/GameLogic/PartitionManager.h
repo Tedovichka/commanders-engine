@@ -476,10 +476,15 @@ private:
 	ObjectShroudStatus					m_shroudednessPrevious[MAX_PLAYER_COUNT];	///<previous frames value of m_shroudedness
 	Bool												m_everSeenByPlayer[MAX_PLAYER_COUNT];		///<whether this object has ever been seen by a given player.
 	const PartitionCell					*m_lastCell;							///< The last cell I thought my center was in.
-	// TheSuperHackers @performance tedovichka 04/12/2026 With PartitionManager::setSkipFriendProjectilePairs(): the team of a
-	// projectile that ignores the projectiles of its friends, or null, as of update m_friendTeamUpdate of the manager.
+	// TheSuperHackers @performance tedovichka 04/12/2026 The team of a projectile that ignores the projectiles of its friends,
+	// or null, as of update m_friendTeamUpdate of the manager.
 	const Team									*m_friendTeam = nullptr;
 	UnsignedInt									m_friendTeamUpdate = 0;
+	Int64												m_contactPass = 0;				///< The last addPossibleCollisions that met this one, see there
+	Int64												m_formerContactPass = 0;	///< The last one of an object that shared a cell with this one before its cells were updated
+	Int64												m_ownContactPass = 0;			///< The last one of this object
+
+	template <class Meet> void visitNeighbours(Meet meet);
 
 	/**
 		Given a shape's geometry and size parameters, calculate the maximum number of COIs
@@ -630,7 +635,8 @@ public:
 		is intersecting the ground, add it to the list as a possible
 		collide-with-ground.
 	*/
-	void addPossibleCollisions(PartitionContactList *ctList);
+	void addPossibleCollisions(PartitionContactList *ctList, Bool cellsUpdated);
+	void noteFormerNeighbours();		///< to be called before the cells are updated, when addPossibleCollisions follows
 
 	Object *getObject() { return m_object; }				///< return the Object that owns this module
 	const Object *getObject() const { return m_object; }				///< return the Object that owns this module
@@ -652,6 +658,7 @@ public:
 	Int friend_getCoiInUseCount() { return m_coiInUseCount; } ///< this is only for use by PartitionManager
 	PartitionData* friend_getNextDirty() const { return m_nextDirty; } ///< this is only for use by PartitionManager
 	void friend_setFriendTeam(const Team* team, UnsignedInt update) { m_friendTeam = team; m_friendTeamUpdate = update; } ///< this is only for use by PartitionManager
+	const Team* friend_getFriendTeam() const { return m_friendTeam; }
 	Bool isFriendProjectileOf(const Team* team, UnsignedInt update) const { return team != nullptr && m_friendTeam == team && m_friendTeamUpdate == update; }
 	Bool friend_collidesWith(const PartitionData *that, CollideLocAndNormal *cinfo) const { return collidesWith(that, cinfo); }	///< this is only for use by PartitionContactList
 
@@ -1377,6 +1384,9 @@ private:
 	PartitionCell*	m_cells;					///< array of cells
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	PartitionCellHead*	m_cellHeads;	///< the heads of m_cells, in the same order (see PartitionCellHead)
+	std::vector<UnsignedInt64>	m_exploredRows;	///< noteExplored(): for each row of cells, the players of whom a cell of it changed
+	UnsignedInt			m_shownGeneration;	///< noteShownForGood()
+	Bool						m_foggedStructuresKnown;	///< setFoggedStructuresKnown()
 #endif
 	PartitionData*	m_dirtyModules;
 	Bool						m_updatedSinceLastReset;	///< Used to force a return of OBJECTSHROUD_INVALID before update has been called.
@@ -1478,6 +1488,26 @@ public:
 	/// authoritative server lets nothing collide (its objects have OBJECT_STATUS_NO_COLLISIONS), and the pairs of
 	/// a big battle cost it every frame. On again with reset().
 	void setCollisionsEnabled(Bool enabled) { m_collisionsEnabled = enabled; }
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	// TheSuperHackers @bugfix tedovichka 29/12/2026 What the server tells the client of the shroud of its player
+	// (ENGINE_EVENT_EXPLORED): what he explored, which a client that joins or loads a game never saw, and what a script or the
+	// setting of the room shows him. A row of cells is noted for a player when one of them goes into or out of the shroud.
+	void noteExplored(Int row, Int playerIndex) { m_exploredRows[static_cast<size_t>(row)] |= static_cast<UnsignedInt64>(1) << playerIndex; }
+	void noteAllExplored(Int playerIndex);
+	Bool isExploredNoted(Int row, Int playerIndex) const { return (m_exploredRows[static_cast<size_t>(row)] >> playerIndex & 1) != 0; }
+	void clearExploredNote(Int row, Int playerIndex) { m_exploredRows[static_cast<size_t>(row)] &= ~(static_cast<UnsignedInt64>(1) << playerIndex); }
+	/// The cells that a player sees with nobody there to look at them, one byte a cell, row by row: all who look at a cell less
+	/// the objects, as each looked last, and the looks that are about to end. It goes over all of them: only when the generation,
+	/// which goes up with each change of what is shown for good, is another one.
+	void getShownForGood(Int playerIndex, std::vector<UnsignedByte>& shown) const;
+	Bool isWholeMapShown(Int playerIndex) const;
+	void noteShownForGood() { ++m_shownGeneration; }
+	UnsignedInt getShownGeneration() const { return m_shownGeneration; }
+	/// On the client of the server: an enemy structure in the fog is one that the player saw, or the server would not send it. The
+	/// client that joins later never saw it itself. Off again with reset().
+	void setFoggedStructuresKnown(Bool known) { m_foggedStructuresKnown = known; }
+	Bool areFoggedStructuresKnown() const { return m_foggedStructuresKnown; }
+#endif
 	// TheSuperHackers @performance tedovichka 04/12/2026 A pair of projectiles of one team (not its own enemy) that both ignore
 	// the projectiles of their friends is not noted as a contact: their collision did nothing but mark them dirty again,
 	// which orders the dirty list, so the game can go otherwise than the original from there. Off by default; the

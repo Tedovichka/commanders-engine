@@ -68,6 +68,7 @@
 #include "GameLogic/Module/ProjectileStreamUpdate.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
+#include "GameLogic/Squad.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Weapon.h"
 #include "GameNetwork/NetworkDefs.h"
@@ -118,6 +119,9 @@ std::map<UnsignedInt, UnsignedInt> s_passengerCounts;
 /// changes (formed), and what it wrote last, by object.
 std::vector<std::string> s_formed;
 std::map<UnsignedInt, Bool> s_formedStates;
+/// Every how many frames the trace writes what the player sees of the map and his groups (vision), or 0, and when it did last.
+UnsignedInt s_visionEvery = 0;
+UnsignedInt s_visionFrame = 0;
 /// The templates whose construction and production the trace writes every drawn frame (progress), with the count
 /// of drawn frames and the time since the trace started: how smoothly the clock of a factory and a structure that
 /// rises move on the screen.
@@ -688,6 +692,52 @@ void placeBeacon(Real x, Real y)
 	ClientTrace::line("ACTION beacon at=%s", ClientTrace::position(&at));
 }
 
+/// What the player sees of the map: its cells in the shroud, in the fog and in sight, the structures of his enemies by how
+/// they show, and the units of his groups of Ctrl and a number.
+void writeVision()
+{
+	Player* local = ThePlayerList->getLocalPlayer();
+	if (local == nullptr)
+		return;
+	const Int player = local->getPlayerIndex();
+	const Int width = ThePartitionManager->getCellCountX();
+	const Int height = ThePartitionManager->getCellCountY();
+	Int shrouded = 0;
+	Int fogged = 0;
+	for (Int y = 0; y < height; ++y)
+	{
+		for (Int x = 0; x < width; ++x)
+		{
+			const CellShroudStatus status = ThePartitionManager->getShroudStatusForPlayer(player, x, y);
+			shrouded += status == CELLSHROUD_SHROUDED ? 1 : 0;
+			fogged += status == CELLSHROUD_FOGGED ? 1 : 0;
+		}
+	}
+	Int hidden = 0;
+	Int remembered = 0;
+	Int seen = 0;
+	for (Object* object = TheGameLogic->getFirstObject(); object != nullptr; object = object->getNextObject())
+	{
+		if (!object->isKindOf(KINDOF_STRUCTURE) || local->getRelationship(object->getTeam()) != ENEMIES)
+			continue;
+		const ObjectShroudStatus status = object->getShroudedStatus(player);
+		++(status == OBJECTSHROUD_SHROUDED ? hidden : status == OBJECTSHROUD_FOGGED ? remembered : seen);
+	}
+	std::string groups;
+	for (Int i = 0; i < NUM_HOTKEY_SQUADS; ++i)
+	{
+		Squad* squad = local->getHotkeySquad(i);
+		const size_t units = squad != nullptr ? squad->getAllObjects().size() : 0;
+		if (units == 0)
+			continue;
+		char text[32];
+		std::snprintf(text, sizeof(text), "%s%d:%u", groups.empty() ? "" : ",", i, static_cast<unsigned>(units));
+		groups += text;
+	}
+	ClientTrace::line("VISION border=%d cells=%dx%d shroud=%d fog=%d sight=%d enemy=%d/%d/%d groups=%s", TheTerrainLogic->getActiveBoundary(),
+		width, height, shrouded, fogged, width * height - shrouded - fogged, hidden, remembered, seen, groups.empty() ? "-" : groups.c_str());
+}
+
 /// Every frame: each drawable of the watched templates, as it is drawn, and how many there are of the
 /// counted ones and where. The snapshots of DRAW come every three seconds, too seldom for a turret
 /// that sweeps, a body that shakes or fires that live a few seconds.
@@ -725,6 +775,12 @@ void writeWatched()
 			s_formedStates[id] = formed;
 			ClientTrace::line("FORMED id=%u t=%s f=%d", id, s_formed[i].c_str(), formed ? 1 : 0);
 		}
+	}
+	const UnsignedInt visionFrame = ClientTrace::frame();
+	if (s_visionEvery != 0 && (visionFrame < s_visionFrame || visionFrame >= s_visionFrame + s_visionEvery))
+	{
+		s_visionFrame = visionFrame;
+		writeVision();
 	}
 	if (s_watched.empty() && s_counted.empty())
 		return;
@@ -888,7 +944,7 @@ void runActions(UnsignedInt frame)
 	{
 		const TracedAction& action = s_actions[s_nextAction++];
 		const Bool watching = action.verb == "watch" || action.verb == "watchcount" || action.verb == "progress" || action.verb == "passengers"
-			|| action.verb == "formed";
+			|| action.verb == "formed" || action.verb == "vision";
 		// A replay has the commands of the player from the game; it only watches as the client did.
 		if (!watching && TheRecorder != nullptr && TheRecorder->isPlaybackMode())
 			continue;
@@ -918,6 +974,8 @@ void runActions(UnsignedInt frame)
 		else if (action.verb == "power" && action.args.size() == 4)
 			usePowerAt(action.args[0], action.args[1], static_cast<Real>(std::atof(action.args[2].c_str())),
 				static_cast<Real>(std::atof(action.args[3].c_str())));
+		else if (action.verb == "vision" && action.args.size() == 1)
+			s_visionEvery = static_cast<UnsignedInt>(std::max(std::atoi(action.args[0].c_str()), 1));
 		else if (watching && action.args.size() == 1)
 		{
 			(action.verb == "watch" ? s_watched : action.verb == "progress" ? s_progress : action.verb == "passengers" ? s_passengers

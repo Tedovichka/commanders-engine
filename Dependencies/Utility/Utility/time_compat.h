@@ -28,8 +28,8 @@ static inline MMRESULT timeEndPeriod(int) { return TIMERR_NOERROR; }
 inline unsigned int timeGetTime()
 {
   struct timespec ts;
-#if defined(__EMSCRIPTEN__)
-  // TheSuperHackers @bugfix tedovichka 02/11/2026 Emscripten has no CLOCK_BOOTTIME: the clock stood still.
+#if defined(__EMSCRIPTEN__) || defined(__APPLE__)
+  // TheSuperHackers @bugfix tedovichka 02/11/2026 Emscripten has no CLOCK_BOOTTIME: the clock stood still. Nor has macOS.
   clock_gettime(CLOCK_MONOTONIC, &ts);
 #else
   clock_gettime(CLOCK_BOOTTIME, &ts);

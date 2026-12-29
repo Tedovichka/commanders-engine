@@ -808,7 +808,7 @@ bool DX8Wrapper::Reset_Device(bool reload_assets)
 	double since = 0.0;
 #endif
 	DX8_THREAD_ASSERT();
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || RTS_ANDROID || RTS_MACOS
 	// TheSuperHackers @bugfix tedovichka 09/11/2026 WebGL loses nothing in a resize of its canvas, and a reset of the web
 	// device only makes the back buffer again (WebDevice::Reset). The reset of the game also released and made again at
 	// once the buffers of the terrain and the water, the shaders and every texture (v209 kept the textures). An iPad's

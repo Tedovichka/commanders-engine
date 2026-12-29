@@ -41,6 +41,15 @@ StdLocalFileSystem::StdLocalFileSystem() : LocalFileSystem()
 StdLocalFileSystem::~StdLocalFileSystem() {
 }
 
+#if RTS_ANDROID || RTS_MACOS
+// TheSuperHackers @feature tedovichka 15/11/2026 The Android app: the files of the game from the player's zip, read in
+// place as on iPhone and iPad (android/device/AndroidGameZip.cpp). The macOS app has the same (macos/device/MacGameZip.cpp).
+FILE* AndroidGameZip_fopen(const char* filename, const char* mode);
+bool AndroidGameZip_exists(const char* filename);
+bool AndroidGameZip_fileInfo(const char* filename, unsigned long long& size, long long& time);
+bool AndroidGameZip_list(const char* folder, std::vector<std::string>& files, std::vector<std::string>& folders);
+#endif
+
 //DECLARE_PERF_TIMER(StdLocalFileSystem_openFile)
 static std::filesystem::path fixFilenameFromWindowsPath(const Char *filename, Int access)
 {
@@ -130,6 +139,19 @@ File * StdLocalFileSystem::openFile(const Char *filename, Int access, size_t buf
 		return nullptr;
 	}
 
+#if RTS_ANDROID || RTS_MACOS
+	// A file of the game that the player's zip has, to read: LocalFile opens it as a stream over the zip.
+	if (!(access & (File::WRITE | File::APPEND | File::CREATE | File::TRUNCATE)) && AndroidGameZip_exists(filename)) {
+		StdLocalFile *zipped = newInstance( StdLocalFile );
+		if (zipped->open(filename, access, bufferSize) == FALSE) {
+			deleteInstance(zipped);
+			return nullptr;
+		}
+		zipped->deleteOnClose();
+		return zipped;
+	}
+#endif
+
 	std::filesystem::path path = fixFilenameFromWindowsPath(filename, access);
 
 	if (path.empty()) {
@@ -195,6 +217,10 @@ void StdLocalFileSystem::reset()
 //DECLARE_PERF_TIMER(StdLocalFileSystem_doesFileExist)
 Bool StdLocalFileSystem::doesFileExist(const Char *filename) const
 {
+#if RTS_ANDROID || RTS_MACOS
+	if (AndroidGameZip_exists(filename))
+		return TRUE;
+#endif
 	std::filesystem::path path = fixFilenameFromWindowsPath(filename, 0);
 	if(path.empty()) {
 		return FALSE;
@@ -220,6 +246,32 @@ void StdLocalFileSystem::getFileListInDirectory(const AsciiString& currentDirect
 #ifndef _WIN32
 	// Replace backslashes with forward slashes on unix
 	std::replace(fixedDirectory.begin(), fixedDirectory.end(), '\\', '/');
+#endif
+
+#if RTS_ANDROID || RTS_MACOS
+	// The files of the game that the player's zip has in this folder, named as those of the disk below.
+	{
+		std::vector<std::string> zipFiles, zipFolders;
+		if (AndroidGameZip_list(fixedDirectory.c_str(), zipFiles, zipFolders)) {
+			for (const std::string& name : zipFiles) {
+				const std::filesystem::path zipPath = std::filesystem::path(fixedDirectory) / name;
+				if (zipPath.extension() == searchExt) {
+					AsciiString newFilename = zipPath.string().c_str();
+					if (filenameList.find(newFilename) == filenameList.end())
+						filenameList.insert(newFilename);
+				}
+			}
+			if (searchSubdirectories) {
+				for (const std::string& name : zipFolders) {
+					AsciiString tempsearchstr;
+					tempsearchstr.concat(currentDirectory);
+					tempsearchstr.concat(name.c_str());
+					tempsearchstr.concat('/');
+					getFileListInDirectory(tempsearchstr, originalDirectory, searchName, filenameList, searchSubdirectories);
+				}
+			}
+		}
+	}
 #endif
 
 	std::error_code ec;
@@ -274,6 +326,19 @@ void StdLocalFileSystem::getFileListInDirectory(const AsciiString& currentDirect
 
 Bool StdLocalFileSystem::getFileInfo(const AsciiString& filename, FileInfo *fileInfo) const
 {
+#if RTS_ANDROID || RTS_MACOS
+	{
+		unsigned long long zipSize = 0;
+		long long zipTime = 0;
+		if (AndroidGameZip_fileInfo(filename.str(), zipSize, zipTime)) {
+			fileInfo->sizeHigh = zipSize >> 32;
+			fileInfo->sizeLow = zipSize & UINT32_MAX;
+			fileInfo->timestampHigh = static_cast<unsigned long long>(zipTime) >> 32;
+			fileInfo->timestampLow = static_cast<unsigned long long>(zipTime) & UINT32_MAX;
+			return TRUE;
+		}
+	}
+#endif
 	std::filesystem::path path = fixFilenameFromWindowsPath(filename.str(), 0);
 
 	if (path.empty()) {

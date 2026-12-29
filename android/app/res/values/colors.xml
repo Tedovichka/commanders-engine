@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<!-- The ground of the lobby: the color of its page and the background of its manifest. -->
+	<color name="icon_background">#0D1015</color>
+</resources>

@@ -51,6 +51,8 @@ public:
 
 	/// This collide method gets called when collision occur
 	virtual void onCollide( Object *other, const Coord3D *loc, const Coord3D *normal ) override;
+	/// Only a crusher squishes, and Object::ignoresCollisionInFlight asks the other one whether it is one.
+	virtual Bool ignoresCollisionInFlight( Object *other ) const override { return TRUE; }
 
 protected:
 

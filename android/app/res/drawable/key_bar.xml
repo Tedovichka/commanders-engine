@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A touch key of the game, as the engine page draws it (web/page/main.js TOUCH_ICONS). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+	android:width="22dp" android:height="22dp" android:viewportWidth="22" android:viewportHeight="22">
+	<path android:pathData="M4,4h14a1,1 0 0,1 1,1v12a1,1 0 0,1 -1,1h-14a1,1 0 0,1 -1,-1v-12a1,1 0 0,1 1,-1z" android:strokeColor="#FFFFFF" android:strokeWidth="2"
+		android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000" />
+	<path android:pathData="M3 13h16" android:strokeColor="#FFFFFF" android:strokeWidth="2"
+		android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000" />
+</vector>

@@ -236,7 +236,7 @@ void Win32Mouse::translateEvent( UnsignedInt eventIndex, MouseIO *result )
 
 	}
 
-#if !RTS_WEB
+#if !RTS_WEB && !RTS_ANDROID && !RTS_MACOS
 	// TheSuperHackers @feature tedovichka 04/11/2026 A window of another size than the picture of the game, as the
 	// window of the native client that the game lives in: the device stretches the picture over the window, and the
 	// position of the mouse in the window goes the same way to the picture.

@@ -94,7 +94,10 @@ const UnsignedInt MATCH_COVER_AFTER_SHOWN_MS = 5000;
 /// The load progress that tells the lobby the match shows: 100 is the end of the load.
 const uint8_t LOADING_MATCH_SHOWS = 101;
 
-#if !RTS_WEB
+// TheSuperHackers @build tedovichka 15/11/2026 The Android app (android/) has the -lobbyShell path of the desktop: its
+// protocol over loopback TCP, the game's own chat line and strips over the match, the window hidden in the lobby. The
+// app's shell owns the window, so the splash and the pictures of Windows stay out, as in the browser.
+#if !RTS_WEB && !RTS_ANDROID && !RTS_MACOS
 /// The splash of the lobby: its mark and name in the font of the lobby, CommandersOnline.bmp of the
 /// kit, twice the size it has on a screen 1080 pixels high. Without the picture, the name in text.
 const wchar_t* const LOBBY_NAME = L"Commanders Online";
@@ -1508,12 +1511,15 @@ public:
 	/// The lobby or, until its first picture comes, its splash is on the screen.
 	Bool isShown() const { return !m_sawFrame || isVisible(); }
 
-#if RTS_WEB
+#if RTS_WEB || RTS_ANDROID || RTS_MACOS
 	// The browser has neither the window nor the pictures of the lobby: the page has the mouse, the keys
-	// and the HTML of the lobby over the game.
+	// and the HTML of the lobby over the game. Nor has the Android app, whose shell shows the lobby until the match shows.
 	void drawSplash() {}
+#endif
+#if RTS_WEB
 	Bool handleWindowMessage(HWND, UINT, WPARAM, LPARAM) { return FALSE; }
 #else
+#if !RTS_ANDROID && !RTS_MACOS
 	/// Until the first picture of the lobby comes, the renderer shows the splash that the window
 	/// showed before it took the screen: no black and nothing of the game in between.
 	void drawSplash()
@@ -1575,6 +1581,7 @@ public:
 			::DeleteObject(picture);
 		return painted;
 	}
+#endif
 
 	Bool handleWindowMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 	{
@@ -1902,8 +1909,8 @@ public:
 
 	bool startMatch(std::string path)
 	{
-#if !RTS_WEB
-		// Wine maps the root of the Unix file system to drive Z.
+#if !RTS_WEB && !RTS_ANDROID && !RTS_MACOS
+		// Wine maps the root of the Unix file system to drive Z. The Android app's engine runs on the system of its shell.
 		if (!path.empty() && path[0] == '/')
 			path = "Z:" + path;
 #endif
@@ -2357,6 +2364,16 @@ void LobbyFrontend::requestParentWindow(const char* parent)
 		s_x11Window = TRUE;
 		return;
 	}
+#if RTS_MACOS
+	// TheSuperHackers @feature tedovichka 17/11/2026 The macOS app (macos/shell): its shell places the game's window on
+	// the screen, over its page, as the shell of Linux places the window of X11 that Wine has for the game. The window is
+	// one of the engine's process there too; the shell knows it by that process (macos/compat/windows.h).
+	if (std::strcmp(parent, "mac") == 0)
+	{
+		s_x11Window = TRUE;
+		return;
+	}
+#endif
 	const HWND window = reinterpret_cast<HWND>(static_cast<uintptr_t>(std::strtoull(parent, nullptr, 10)));
 	if (window != nullptr && ::IsWindow(window))
 		s_parentWindow = window;
@@ -2436,6 +2453,11 @@ Int LobbyFrontend::cssFontSize(Real cssLength)
 /// The fonts of the page that the engine carries (CommandersEngine.rc), for this process, once: TRUE when they loaded.
 static Bool loadPageFonts()
 {
+#if RTS_ANDROID || RTS_MACOS
+	// TheSuperHackers @build tedovichka 15/11/2026 The Android app carries no fonts of the page yet: the system's sans
+	// draws in their place.
+	return FALSE;
+#else
 	static Int loaded = -1;
 	if (loaded >= 0)
 		return loaded == 1;
@@ -2456,6 +2478,7 @@ static Bool loadPageFonts()
 	if (loaded == 1)
 		AuthorityLog("the fonts of the lobby's page are in the engine");
 	return loaded == 1;
+#endif
 }
 #endif
 
@@ -2586,7 +2609,7 @@ Bool LobbyFrontend::isShown()
 
 void LobbyFrontend::paintSplash(HDC dc, const RECT& rect)
 {
-#if !RTS_WEB
+#if !RTS_WEB && !RTS_ANDROID && !RTS_MACOS
 	HBRUSH ground = ::CreateSolidBrush(RGB(13, 16, 21));
 	::FillRect(dc, &rect, ground);
 	::DeleteObject(ground);

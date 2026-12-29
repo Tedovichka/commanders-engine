@@ -1575,7 +1575,7 @@ void W3DVolumetricShadow::RenderMeshVolume(Int meshIndex, Int lightIndex, const 
 
 void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex, const Matrix3D *meshXform)
 {
-#if RTS_WEB
+#if RTS_WEB || RTS_ANDROID || RTS_MACOS
 	Geometry *geometry;
 	Int numVerts, numPolys;
 
@@ -4225,7 +4225,7 @@ static Bool reserveShadowBatch(LPDIRECT3DDEVICE8 m_pDev, Int numVerts, Int numIn
 {
 	// The browser gives a managed buffer to the GPU at the first draw after it was locked, and both passes draw from
 	// it; a native client locks a dynamic buffer of Direct3D with DISCARD each frame.
-#if RTS_WEB
+#if RTS_WEB || RTS_ANDROID || RTS_MACOS
 	const DWORD usage = D3DUSAGE_WRITEONLY;
 	const D3DPOOL pool = D3DPOOL_MANAGED;
 #else
@@ -4303,7 +4303,7 @@ Bool W3DVolumetricShadowManager::fillDynamicVolumeBatch()
 
 	if (!reserveShadowBatch(m_pDev, numVerts, numIndex))
 		return FALSE;
-#if RTS_WEB
+#if RTS_WEB || RTS_ANDROID || RTS_MACOS
 	const DWORD lockFlags=0;
 #else
 	const DWORD lockFlags=D3DLOCK_DISCARD;

@@ -50,7 +50,7 @@
 #ifdef RTS_HAS_FFMPEG
 #include "VideoDevice/FFmpeg/FFmpegVideoPlayer.h"
 #endif
-#if !RTS_WEB
+#if !RTS_WEB && !RTS_ANDROID && !RTS_MACOS
 #include "Win32Device/GameClient/Win32DIKeyboard.h"
 #include "Win32Device/GameClient/Win32DIMouse.h"
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
@@ -150,9 +150,10 @@ protected:
 inline Keyboard *W3DGameClient::createKeyboard() { return nullptr; }
 inline Mouse *W3DGameClient::createMouse() { return NEW MouseDummy; }
 #else
-#if RTS_WEB
+#if RTS_WEB || RTS_ANDROID || RTS_MACOS
 // TheSuperHackers @build tedovichka 02/11/2026 The browser port has a keyboard of its own, which the page
-// feeds (web/device/WebInput.cpp); its mouse is the W3DMouse below, fed with the messages of a window.
+// feeds (web/device/WebInput.cpp); its mouse is the W3DMouse below, fed with the messages of a window. The Android app's
+// shell feeds the same (android/device).
 Keyboard *CreateWebKeyboard();
 inline Keyboard *W3DGameClient::createKeyboard() { return CreateWebKeyboard(); }
 #else
@@ -172,7 +173,7 @@ inline Mouse *W3DGameClient::createMouse()
 	//return new DirectInputMouse;
 	Win32Mouse * mouse = NEW W3DMouse;
 	TheWin32Mouse = mouse;   ///< global cheat for the WndProc()
-#if RTS_WEB
+#if RTS_WEB || RTS_ANDROID || RTS_MACOS
 	// TheSuperHackers @bugfix tedovichka 03/11/2026 The cursor is outside the window until the pointer moves
 	// over the canvas (WebInput.cpp). Windows tells a window at once of a cursor over it, a page only when it
 	// moves: the mouse stayed at 0, 0, and the game scrolled the camera from the base to the corner of the map.

@@ -446,6 +446,11 @@ protected:
 	void doHideShowSubObjs(const std::vector<ModelConditionInfo::HideShowSubObjInfo>* vec);
 	virtual void adjustTransformMtx(Matrix3D& mtx) const;
 
+#if RTS_LINUX_SERVER
+	/// The game server draws nothing: its models do not follow their things, they are put in place when a bone is asked for.
+	void placeRenderObject() const;
+#endif
+
 	Real getCurAnimDistanceCovered() const;
 	Bool setCurAnimDurationInMsec(Real duration);
 

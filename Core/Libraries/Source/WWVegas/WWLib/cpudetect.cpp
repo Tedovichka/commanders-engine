@@ -920,7 +920,7 @@ void CPUDetectClass::Init_Memory()
    AvailableVirtualMemory  = mem.ullAvailVirtual;
 #endif // defined(_MSC_VER) && _MSC_VER < 1300
 
-#elif RTS_WEB
+#elif RTS_WEB || RTS_ANDROID || RTS_MACOS
 	// TheSuperHackers @build tedovichka 03/11/2026 The browser port: the memory of WebAssembly, as compat/ reports it.
 	// Without it the detail levels count no memory, and leave out the trees and the shell map.
 	MEMORYSTATUS mem;

@@ -36,10 +36,16 @@ using WebFormats::RGBA;
 // picture of one (commanders.snapshot()).
 bool WebTakeProfileRequest();
 bool WebTakeSnapshotRequest();
-#ifdef RTS_NATIVE_WEBGPU
+#if defined(RTS_NATIVE_WEBGPU) || RTS_MACOS
 // native/NativeDevice.cpp: the present of the window's surface, and the surface configured again when it gave no texture.
+// The macOS app has its own of both (macos/platform/MacDevice.mm).
 void WebGpuNativePresent(bool drawn);
 void WebGpuNativeSurfaceLost();
+#endif
+#if RTS_MACOS
+// TheSuperHackers @feature tedovichka 17/11/2026 The macOS app (macos/platform/MacDevice.mm): a headless run has no
+// window, and so no surface. Its frames end in the back buffer, which a snapshot reads back.
+bool MacDevice_headless();
 #endif
 
 extern "C" {
@@ -83,8 +89,13 @@ bool WebGpuStart(int width, int height, bool* bc)
 		return false;
 	int bgra = 0;
 	theSurface = web_gpu_surface(width, height, &bgra);
+#if RTS_MACOS
+	if (theSurface == nullptr && !MacDevice_headless())
+		return false;
+#else
 	if (theSurface == nullptr)
 		return false;
+#endif
 	theQueue = wgpuDeviceGetQueue(theDevice);
 	theColorFormat = bgra ? WGPUTextureFormat_BGRA8Unorm : WGPUTextureFormat_RGBA8Unorm;
 	theBC = wgpuDeviceHasFeature(theDevice, WGPUFeatureName_TextureCompressionBC);
@@ -1488,7 +1499,9 @@ HRESULT WebDevice::gpuPresent()
 		gpuBeginPass();
 	gpuEndPass();
 	WGPUSurfaceTexture canvas = WGPU_SURFACE_TEXTURE_INIT;
-	wgpuSurfaceGetCurrentTexture(theSurface, &canvas);
+	// No surface in a headless run of the macOS app: the frame stays in the back buffer.
+	if (theSurface != nullptr)
+		wgpuSurfaceGetCurrentTexture(theSurface, &canvas);
 	if (canvas.texture != nullptr && (canvas.status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal
 		|| canvas.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal))
 	{
@@ -1548,9 +1561,10 @@ HRESULT WebDevice::gpuPresent()
 		t.passes[timed] = t.pass;
 	}
 	gpuSubmit();
-#ifdef RTS_NATIVE_WEBGPU
+#if defined(RTS_NATIVE_WEBGPU) || RTS_MACOS
 	// The Windows engine (native/NativeDevice.cpp): the browser presents the canvas by itself, a window is presented.
-	// Only that build: another one of this device without Emscripten (the Android app) has no such layer.
+	// Only that build and the macOS app's (macos/platform/MacDevice.mm): another one of this device without Emscripten
+	// (the Android app) has no such layer.
 	{
 		const bool drawn = canvas.texture != nullptr && (canvas.status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal
 			|| canvas.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal);

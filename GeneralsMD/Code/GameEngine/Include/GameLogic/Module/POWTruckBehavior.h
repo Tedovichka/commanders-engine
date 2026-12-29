@@ -62,6 +62,7 @@ public:
 
 	// collide methods
 	virtual void onCollide( Object *other, const Coord3D *loc, const Coord3D *normal );
+	virtual Bool ignoresCollisionInFlight( Object *other ) const override { return FALSE; }
 
 protected:
 

@@ -12,6 +12,7 @@ set(COREI_GOOGLETEST_SRC
     GameEngine/GameClient/HotkeySchemesTest.cpp
     GameEngine/GameClient/SpectatorHudTest.cpp
     GameEngine/GameLogic/ModDataGuardsTest.cpp
+    GameEngine/GameNetwork/ExploredAndGroupEventTest.cpp
     GameEngine/GameNetwork/FormationEventTest.cpp
     GameEngine/GameNetwork/LobbySettingRulesTest.cpp
     GameEngine/GameNetwork/MapBoundaryEventTest.cpp
@@ -22,6 +23,7 @@ set(COREI_GOOGLETEST_SRC
     Libraries/Compression/CompressionManagerTest.cpp
     Libraries/NetAuthority/NetAuthorityBroadcastTest.cpp
     Libraries/NetAuthority/NetAuthorityContainerSyncTest.cpp
+    Libraries/NetAuthority/NetAuthorityExploredTest.cpp
     Libraries/NetAuthority/NetAuthorityMatchWaitsTest.cpp
     Libraries/NetAuthority/NetAuthorityPlayoutTest.cpp
     Libraries/NetAuthority/NetAuthorityProgressTest.cpp

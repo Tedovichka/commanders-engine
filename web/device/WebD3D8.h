@@ -48,6 +48,10 @@ extern bool theWebGpu;
 
 #include "WebDeviceStats.h"
 
+// TheSuperHackers @bugfix tedovichka 15/11/2026 The structures of Direct3D have one layout in every file of the device and of
+// the engine: natural alignment, as on Win64, on 64-bit targets (compat/d3d8types.h).
+static_assert(offsetof(D3DLOCKED_RECT, pBits) == sizeof(void*), "D3DLOCKED_RECT is packed in this file and not in others");
+
 // The reference count of COM.
 // TheSuperHackers @performance tedovichka 10/11/2026 With the render thread (dx8threaded.cpp) both the game's thread and
 // that one hold references, and an object whose last one goes on the game's thread goes on the render thread, in order
@@ -185,6 +189,9 @@ public:
 		// Locked for writing: the level is dirty from its unlock, which the render thread hears of in order with the draws.
 		bool written = false;
 		WebSurface* surface = nullptr;
+#if RTS_ANDROID
+		uint32_t glBytes = 0; ///< of its GL storage, for WebTextures_report
+#endif
 	};
 
 	UINT width() const { return m_width; }
@@ -228,7 +235,15 @@ private:
 	WGPUTextureView m_gpuView = nullptr;
 	WGPUTextureFormat m_gpuFormat = WGPUTextureFormat_Undefined;
 	uint32_t m_gpuId = 0;
+#if RTS_ANDROID
+	void account(UINT index, GLsizei width, GLsizei height);
+#endif
 };
+
+#if RTS_ANDROID
+/// The Android app: a line of the GL memory of the textures by their format of Direct3D, for the engine's report.
+void WebTextures_report();
+#endif
 
 // ----------------------------------------------------------------------------------------------
 // Vertex and index buffers
@@ -253,8 +268,16 @@ public:
 	// lock drawn from again and again (the skins of a category, the runs of the sorting pool, the bridges). The whole
 	// buffer went up at the fifth draw instead, whatever the lock wrote: 28 MB a frame in a big battle.
 	bool glSegment(size_t start, size_t end);
+#if RTS_ANDROID
+	// The Android app: the bytes of the lock in the device's stream ring (AndroidStreamRing.h) at m_ringBase, for the
+	// draws of the ring's epoch. glStart() is where the buffer's byte 0 would lie in the GL buffer, modulo 2^64: a draw's
+	// offset in the GL buffer is its start minus it.
+	GLuint glBuffer() const { return m_segmentBuffer != 0 ? m_segmentBuffer : m_gl; }
+	size_t glStart() const { return m_segmentStart - m_ringBase; }
+#else
 	GLuint glBuffer() const { return m_gl; }
 	size_t glStart() const { return m_segmentStart; }
+#endif
 	// WebGPU: the buffer, with its dirty bytes written (WebGpuDevice.cpp).
 	WGPUBuffer gpuUpload();
 	// WebGPU: a dynamic buffer that draws from its own buffer of the GPU, as a static one does: it was not
@@ -293,6 +316,11 @@ private:
 	size_t m_segmentStart = 0, m_segmentEnd = 0;	// the bytes the GL buffer of a dynamic buffer holds
 	size_t m_streamed = 0;						// the bytes draws took into buffers of their own since the lock
 	int m_drawsSinceLock = 0;
+#if RTS_ANDROID
+	GLuint m_segmentBuffer = 0;					// the stream ring that holds the segment, or 0
+	size_t m_ringBase = 0;						// where the segment starts in it
+	uint64_t m_segmentEpoch = 0;
+#endif
 	WGPUBuffer m_gpu = nullptr;
 	// The bytes that the draws of the batch gpuBatch read: a write that touches them waits for its submit.
 	size_t m_gpuUsedStart = 0;
@@ -565,6 +593,11 @@ private:
 	D3DMATERIAL8 m_material;
 	D3DLIGHT8 m_lights[8];
 	BOOL m_lightEnabled[8] = {};
+#if RTS_ANDROID
+	// TheSuperHackers @performance tedovichka 15/11/2026 The Android app: a generation for each light, so that a program
+	// gets only the lights that changed since it had them (uploadUniforms).
+	uint32_t m_lightGeneration[8] = {};
+#endif
 	WebVertexBuffer* m_stream = nullptr;
 	UINT m_streamStride = 0;
 	WebIndexBuffer* m_indices = nullptr;

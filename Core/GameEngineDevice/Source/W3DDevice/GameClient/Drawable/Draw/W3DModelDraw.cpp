@@ -2329,6 +2329,9 @@ static void doHideShowBoneSubObjs(Bool state, Int numSubObjects, Int boneIdx, Re
 //-------------------------------------------------------------------------------------------------
 void ModelConditionInfo::WeaponBarrelInfo::setMuzzleFlashHidden(RenderObjClass *fullObject, Bool hide) const
 {
+#if RTS_LINUX_SERVER
+	return; // nobody sees the parts of the models of the game server
+#endif
 	if (fullObject)
 	{
 		RenderObjClass* childObject = fullObject->Get_Sub_Object_On_Bone(0, m_muzzleFlashBone);
@@ -2347,6 +2350,9 @@ void ModelConditionInfo::WeaponBarrelInfo::setMuzzleFlashHidden(RenderObjClass *
 //-------------------------------------------------------------------------------------------------
 void W3DModelDraw::doHideShowSubObjs(const std::vector<ModelConditionInfo::HideShowSubObjInfo>* vec)
 {
+#if RTS_LINUX_SERVER
+	return; // nobody sees the parts of the models of the game server
+#endif
 	if (!m_renderObject)
 		return;
 
@@ -2860,6 +2866,9 @@ void W3DModelDraw::hideGarrisonFlags(Bool hide)
 /** Hides all subobjects which are headlights.  Used to disable lights on models during the day.*/
 void W3DModelDraw::hideAllHeadlights(Bool hide)
 {
+#if RTS_LINUX_SERVER
+	return; // nobody sees the parts of the models of the game server
+#endif
 	if (m_renderObject)
 	{
 		for (Int subObj = 0; subObj < m_renderObject->Get_Num_Sub_Objects(); subObj++)
@@ -2877,6 +2886,9 @@ void W3DModelDraw::hideAllHeadlights(Bool hide)
 //-------------------------------------------------------------------------------------------------
 void W3DModelDraw::hideAllMuzzleFlashes(const ModelConditionInfo* state, RenderObjClass* renderObject)
 {
+#if RTS_LINUX_SERVER
+	return; // nobody sees the parts of the models of the game server
+#endif
 	if (!state || !renderObject)
 		return;
 
@@ -3251,6 +3263,9 @@ Bool W3DModelDraw::clientOnly_getRenderObjInfo(Coord3D* pos, Real* boundingSpher
 	if (!m_renderObject)
 		return false;
 
+#if RTS_LINUX_SERVER
+	placeRenderObject();
+#endif
 	Vector3 objPos = m_renderObject->Get_Position();	//get position of object
 	pos->x = objPos.X;
 	pos->y = objPos.Y;
@@ -3532,6 +3547,9 @@ Bool W3DModelDraw::clientOnly_getRenderObjBoundBox(OBBoxClass * boundbox) const
 	if (!m_renderObject)
 		return false;
 
+#if RTS_LINUX_SERVER
+	placeRenderObject();
+#endif
 	AABoxClass aabox;
 	m_renderObject->Get_Obj_Space_Bounding_Box(aabox);
 
@@ -3559,6 +3577,9 @@ Bool W3DModelDraw::clientOnly_getRenderObjBoneTransform(const AsciiString & bone
 		set_tm->Make_Identity();
 		return false;
 	} else {
+#if RTS_LINUX_SERVER
+		placeRenderObject();
+#endif
 		*set_tm = m_renderObject->Get_Bone_Transform(idx);
 		return true;
 	}
@@ -3575,6 +3596,9 @@ Bool W3DModelDraw::getCurrentWorldspaceClientBonePositions(const char* boneName,
 	if (boneIndex == 0)
 		return false;
 
+#if RTS_LINUX_SERVER
+	placeRenderObject();
+#endif
 	transform = m_renderObject->Get_Bone_Transform(boneIndex);
 	return true;
 }
@@ -3600,6 +3624,9 @@ Int W3DModelDraw::getCurrentBonePositions(
 	if( !m_renderObject )
 		return 0;
 
+#if RTS_LINUX_SERVER
+	placeRenderObject();
+#endif
 	// ugh... kill the mtx so we get it in modelspace, not world space
 	Matrix3D originalTransform = m_renderObject->Get_Transform();	// save the transform
 // which is faster: slamming the xform (and invalidating the objects xforms)
@@ -3659,6 +3686,19 @@ Int W3DModelDraw::getCurrentBonePositions(
 
 	return posCount;
 }
+
+//-------------------------------------------------------------------------------------------------
+#if RTS_LINUX_SERVER
+void W3DModelDraw::placeRenderObject() const
+{
+	if (m_renderObject == nullptr)
+		return;
+
+	Matrix3D mtx = *getDrawable()->getTransformMatrix();
+	adjustTransformMtx(mtx);
+	m_renderObject->Set_Transform(mtx);
+}
+#endif
 
 //-------------------------------------------------------------------------------------------------
 void W3DModelDraw::reactToTransformChange( const Matrix3D* oldMtx,
@@ -3749,6 +3789,9 @@ Bool W3DModelDraw::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelTo
 			if( ! m_renderObject->Is_Hidden() || (logicObject == nullptr) )
 			{
 				// I can ask the drawable's bone position if I am not hidden (if I have no object I have no choice)
+#if RTS_LINUX_SERVER
+				placeRenderObject();
+#endif
 				const Matrix3D& mtx = m_renderObject->Get_Bone_Transform(info.m_fxBone);
 				Coord3D pos;
 				pos.x = mtx.Get_X_Translation();
@@ -4008,6 +4051,9 @@ void W3DModelDraw::doHideShowProjectileObjects( UnsignedInt showCount, UnsignedI
 //-------------------------------------------------------------------------------------------------
 void W3DModelDraw::updateSubObjects()
 {
+#if RTS_LINUX_SERVER
+	return; // nobody sees the parts of the models of the game server
+#endif
 	if (!m_renderObject)
 		return;
 

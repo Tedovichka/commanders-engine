@@ -1270,7 +1270,6 @@ void PhysicsBehavior::onCollide( Object *other, const Coord3D *loc, const Coord3
 		return;
 	}
 
-	Bool immobile = obj->isKindOf( KINDOF_IMMOBILE );
 	Bool otherImmobile = other->isKindOf( KINDOF_IMMOBILE );
 
 	PhysicsBehavior* otherPhysics = other->getPhysics();
@@ -1300,9 +1299,8 @@ void PhysicsBehavior::onCollide( Object *other, const Coord3D *loc, const Coord3
 		return;
 	}
 
-	Real mass = getMass();
-	if (immobile)
-		mass = 999999.0f;
+	// TheSuperHackers @performance tedovichka 28/12/2026 The mass is asked for only where a force needs it, below: it adds up that
+	// of every passenger, for each pair of transports that touch, and most of these collisions end right here.
 
 	if (ai)
 	{

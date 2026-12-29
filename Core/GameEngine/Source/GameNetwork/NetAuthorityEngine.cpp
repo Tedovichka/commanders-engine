@@ -1400,8 +1400,11 @@ Bool IsStateEvent(const std::vector<uint8_t>& event)
 		case ENGINE_EVENT_SELECTION:
 		case ENGINE_EVENT_PLAYER_STATS:
 		case ENGINE_EVENT_RADIUS_DECAL:
+		case ENGINE_EVENT_MAP_BOUNDARY:
 		case ENGINE_EVENT_PLAYBACK:
 		case ENGINE_EVENT_FORMATION:
+		case ENGINE_EVENT_EXPLORED:
+		case ENGINE_EVENT_GROUP:
 			return TRUE;
 		default:
 			return FALSE;
@@ -3158,6 +3161,64 @@ bool ReadFormationEvent(const std::vector<uint8_t>& event, UnsignedInt& objectID
 		return false;
 	objectID = id;
 	formed = state != 0;
+	return true;
+}
+
+void WriteExploredEvent(const ExploredRows& rows, std::vector<uint8_t>& out)
+{
+	ByteWriter writer;
+	writer.writeU8(ENGINE_EVENT_EXPLORED);
+	writeExploredRows(writer, rows);
+	out.swap(writer.getBytes());
+}
+
+bool ReadExploredEvent(const std::vector<uint8_t>& event, ExploredRows& rows)
+{
+	ByteReader reader(event.data(), event.size());
+	uint8_t kind;
+	ExploredRows result;
+	if (!reader.readU8(kind) || kind != ENGINE_EVENT_EXPLORED || !readExploredRows(reader, result) || !reader.isAtEnd())
+		return false;
+	rows = result;
+	return true;
+}
+
+void WriteGroupEvent(const ReplicatedGroup& group, std::vector<uint8_t>& out)
+{
+	ByteWriter writer;
+	writer.writeU8(ENGINE_EVENT_GROUP);
+	writer.writeU8(static_cast<uint8_t>(group.group));
+	writer.writeU8(group.first ? 1 : 0);
+	writer.writeVarU64(group.objects.size());
+	for (size_t i = 0; i < group.objects.size(); ++i)
+		writer.writeVarU64(group.objects[i]);
+	out.swap(writer.getBytes());
+}
+
+bool ReadGroupEvent(const std::vector<uint8_t>& event, ReplicatedGroup& group)
+{
+	ByteReader reader(event.data(), event.size());
+	uint8_t kind;
+	uint8_t number;
+	uint8_t first;
+	uint32_t count;
+	if (!reader.readU8(kind) || kind != ENGINE_EVENT_GROUP || !reader.readU8(number) || number >= NUM_HOTKEY_SQUADS
+		|| !reader.readU8(first) || first > 1 || !reader.readVarU32(count) || count > MAX_GROUP_EVENT_UNITS)
+		return false;
+	ReplicatedGroup result;
+	result.group = number;
+	result.first = first != 0;
+	result.objects.resize(count);
+	for (size_t i = 0; i < result.objects.size(); ++i)
+	{
+		uint32_t id;
+		if (!reader.readVarU32(id))
+			return false;
+		result.objects[i] = id;
+	}
+	if (!reader.isAtEnd())
+		return false;
+	group = result;
 	return true;
 }
 

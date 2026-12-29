@@ -138,7 +138,9 @@ struct LegacyDDSURFACEDESC2 {
 	};
 	unsigned AlphaBitDepth;
 	unsigned Reserved;
-	void* Surface;
+	// TheSuperHackers @bugfix tedovichka 15/11/2026 The pointer of DX7, four bytes in the file: a void* has eight on 64-bit
+	// targets (the Android app's arm64), where it moved every field after it, the pixel format among them, and no DDS loaded.
+	unsigned Surface;
 	union
 	{
 		LegacyDDCOLORKEY CKDestOverlay;
@@ -151,6 +153,7 @@ struct LegacyDDSURFACEDESC2 {
 	LegacyDDSCAPS2 Caps;
 	unsigned TextureStage;
 };
+static_assert(sizeof(LegacyDDSURFACEDESC2) == 124, "the surface description of a DDS file has 124 bytes");
 
 
 enum DDSType

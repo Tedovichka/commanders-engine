@@ -105,6 +105,7 @@ public:
 
 	// CollideModuleInterface
 	virtual void onCollide( Object *other, const Coord3D *loc, const Coord3D *normal ) override;
+	virtual Bool ignoresCollisionInFlight( Object *other ) const override;	///< true unless the other one wants to enter
 	virtual Bool wouldLikeToCollideWith(const Object* other) const override { return false; }
 	virtual Bool isCarBombCrateCollide() const override { return false; }
 	virtual Bool isHijackedVehicleCrateCollide() const override { return false; }

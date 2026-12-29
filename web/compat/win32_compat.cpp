@@ -2,6 +2,13 @@
 // and the registry are in win32_web.cpp.
 #include "win32_compat.h"
 
+#if defined(__ANDROID__)
+#include <sys/sysinfo.h>
+#endif
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+
 #include <cerrno>
 #include <ctime>
 #include <pthread.h>
@@ -359,6 +366,49 @@ DWORD WaitForSingleObject(HANDLE, DWORD)
 
 void GlobalMemoryStatus(MEMORYSTATUS* status)
 {
+#if defined(__ANDROID__)
+	// TheSuperHackers @build tedovichka 15/11/2026 The Android app: the memory of the device, which the detail levels count.
+	struct sysinfo info;
+	memset(status, 0, sizeof(*status));
+	status->dwLength = sizeof(*status);
+	if (sysinfo(&info) == 0)
+	{
+		const unsigned long long unit = info.mem_unit > 0 ? info.mem_unit : 1;
+		const unsigned long long total = info.totalram * unit;
+		const unsigned long long available = (info.freeram + info.bufferram) * unit;
+		const auto clamp = [](unsigned long long value) { return (DWORD)(value > 0xFFFF0000ull ? 0xFFFF0000ull : value); };
+		status->dwTotalPhys = clamp(total);
+		status->dwAvailPhys = clamp(available);
+		status->dwTotalPageFile = clamp(total);
+		status->dwAvailPageFile = clamp(available);
+		status->dwTotalVirtual = 0xFFFF0000;
+		status->dwAvailVirtual = 0xFFFF0000;
+		status->dwMemoryLoad = total > 0 ? (DWORD)(100 - available * 100 / total) : 0;
+	}
+	return;
+#endif
+#if defined(__APPLE__)
+	// TheSuperHackers @build tedovichka 17/11/2026 The macOS app: the memory of the Mac, which the detail levels count; the
+	// system does not say how much of it is free for a program, so three quarters of it.
+	memset(status, 0, sizeof(*status));
+	status->dwLength = sizeof(*status);
+	{
+		unsigned long long total = 0;
+		size_t size = sizeof(total);
+		if (sysctlbyname("hw.memsize", &total, &size, nullptr, 0) != 0)
+			total = 8ull << 30;
+		const unsigned long long available = total / 4 * 3;
+		const auto clamp = [](unsigned long long value) { return (DWORD)(value > 0xFFFF0000ull ? 0xFFFF0000ull : value); };
+		status->dwTotalPhys = clamp(total);
+		status->dwAvailPhys = clamp(available);
+		status->dwTotalPageFile = clamp(total);
+		status->dwAvailPageFile = clamp(available);
+		status->dwTotalVirtual = 0xFFFF0000;
+		status->dwAvailVirtual = 0xFFFF0000;
+		status->dwMemoryLoad = 25;
+	}
+	return;
+#endif
 	// The memory of WebAssembly: 32 bits of address, which the heap grows into.
 	memset(status, 0, sizeof(*status));
 	status->dwLength = sizeof(*status);

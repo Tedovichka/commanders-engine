@@ -751,6 +751,17 @@ UnsignedInt INI::load( AsciiString filename, INILoadType loadType, Xfer *pXfer )
 
 	unPrepFile();
 
+	// TheSuperHackers @info tedovichka 15/11/2026 COMMANDERS_INI_TRACE in the environment: the data checksum after each INI
+	// file that it covers, on the output, to find where the checksums of two builds part (the Android app's arm64 against
+	// the Linux server's x86_64).
+	if (pXfer != nullptr && pXfer->getXferMode() == XFER_CRC)
+	{
+		static const bool trace = getenv("COMMANDERS_INI_TRACE") != nullptr;
+		if (trace)
+			printf("INI CRC %08X after %s, %d lines\n", static_cast<unsigned>(static_cast<XferCRC*>(pXfer)->getCRC()), filename.str(),
+				getLineNum());
+	}
+
 	return 1;
 }
 
@@ -857,6 +868,10 @@ void INI::readLine()
 
 	if (s_xfer)
 	{
+		// COMMANDERS_INI_TRACE=lines: each line that the data checksum covers, with the file (see INI::load).
+		static const bool traceLines = getenv("COMMANDERS_INI_TRACE") != nullptr && strcmp(getenv("COMMANDERS_INI_TRACE"), "lines") == 0;
+		if (traceLines)
+			printf("INI LINE %s:%d [%s]\n", m_filename.str(), m_lineNum, m_buffer);
 		s_xfer->xferUser( m_buffer, sizeof( char ) * strlen( m_buffer ) );
 		//DEBUG_LOG(("Xfer val is now 0x%8.8X in %s, line %s", ((XferCRC *)s_xfer)->getCRC(), m_filename.str(), m_buffer));
 	}

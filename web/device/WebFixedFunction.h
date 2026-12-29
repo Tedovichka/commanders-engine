@@ -163,6 +163,10 @@ struct Program
 	GLint viewport, pixelOffset;
 	GLint material, lighting, ambient;
 	int lightingVectors;	///< the vectors of u_lighting the program reads: up to its last light
+#if RTS_ANDROID
+	GLint lightingAt[MAX_LIGHTS];		///< u_lighting at the first vector of each light
+	uint32_t lightGeneration[MAX_LIGHTS];	///< the generation of each light the program has
+#endif
 	GLint fogParams;
 	GLint textureFactor, alphaRef, fogColor;
 };

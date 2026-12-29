@@ -276,6 +276,12 @@ public:
 	void setGeometryInfoZ( Real newZ );
 
 	void onCollide( Object *other, const Coord3D *loc, const Coord3D *normal );
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	/// TheSuperHackers @performance tedovichka 28/12/2026 Whether the collision with the other object does nothing to either as
+	/// far as this one tells: it flies or falls, its AI bounces off nothing there, and it crushes nothing. Ask both. False
+	/// when it is not known.
+	Bool ignoresCollisionInFlight( Object *other );
+#endif
 
 	Real getCarrierDeckHeight() const;
 	// access to modules
@@ -800,6 +806,7 @@ private:
 	/// behaviors of an object are fixed when it is made.
 	std::vector<CollideModuleInterface*> m_collideModules;
 	Bool						m_collideModulesKnown = FALSE;
+	void knowCollideModules();
 	void placeInSightGrid();			///< Puts an object with an AI in the cell of its position, or among the far-sighted
 	void leaveSightGrid();
 	static void visitSightCell( Int cell, void (*visit)( Object *obj, void *userData ), void *userData );

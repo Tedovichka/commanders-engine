@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="import_title">Игра из вашего архива</string>
+	<string name="import_reading">Читаем архив…</string>
+	<string name="import_done">Игра в приложении. Архив остаётся на месте: не перемещайте и не удаляйте его.</string>
+	<string name="import_ok">ОК</string>
+	<string name="import_no_picker">На этом устройстве нет выбора файлов.</string>
+	<string name="import_not_zip">Этот файл — не zip-архив.</string>
+	<string name="import_no_zero_hour">В этом архиве нет Zero Hour: в нём нет INIZH.big и WindowZH.big.</string>
+	<string name="import_no_generals">В этом архиве нет Generals: в нём нет INI.big. Запакуйте папку Zero Hour вместе с ZH_Generals или с папкой Generals рядом.</string>
+	<string name="zip_compressed">Этот архив сжат. Игра читает архив как есть, без распаковки, поэтому его нужно сделать без сжатия: на компьютере в 7-Zip — «Добавить к архиву…», формат zip, уровень сжатия «Без сжатия».</string>
+	<string name="zip_damaged">Этот архив повреждён.</string>
+	<string name="zip_unreadable">Этот архив не читается.</string>
+	<string name="zip_gone">Архива с игрой больше нет на прежнем месте, или он больше не читается. Выберите его снова.</string>
+</resources>

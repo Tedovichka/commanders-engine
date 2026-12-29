@@ -76,6 +76,7 @@
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/ScriptActions.h"
 #include "GameLogic/Scripts.h"
+#include "GameLogic/Squad.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -1550,6 +1551,7 @@ public:
 		// The view of a new connection grows from nothing over its first snapshots: until it is whole, what did
 		// not come yet would look gone.
 		m_awaitingWholeView = true;
+		m_groupsMadeAway = 0;
 		m_awaitingSinceMs = steadyMilliseconds();
 		++m_reconnects;
 		AuthorityLog("connecting to the server again (%u), the world waits for the whole view", m_reconnects);
@@ -1656,6 +1658,7 @@ private:
 		// TheSuperHackers @performance tedovichka 05/11/2026 Nor does it look for the pairs that would: every frame it
 		// built them for thousands of units in a big battle, to drop each one.
 		ThePartitionManager->setCollisionsEnabled(FALSE);
+		ThePartitionManager->setFoggedStructuresKnown(TRUE);
 		// Nor does it keep, for an AI it does not run, the cells of the pathfinder, the value, the threat and the grid of
 		// sight of its objects as they move: 1% of the frame of such a battle.
 		Object::setAIBookkeeping(FALSE);
@@ -1721,7 +1724,12 @@ private:
 				// them here, so the group is made here too, and on the server for its orders.
 				const Int group = static_cast<Int>(message->getType()) - static_cast<Int>(GameMessage::MSG_CREATE_TEAM0);
 				if (group >= 0 && group < NUM_HOTKEY_SQUADS && ThePlayerList->getLocalPlayer() != nullptr)
+				{
 					ThePlayerList->getLocalPlayer()->processCreateTeamGameMessage(group, message);
+					forgetComingOfGroup(group);
+					if (m_awaitingWholeView)
+						m_groupsMadeAway |= 1u << group;
+				}
 				CommandMessage command;
 				ConvertToCommandMessage(*message, command);
 				if (message->getType() == GameMessage::MSG_QUEUE_UNIT_CREATE)
@@ -2141,6 +2149,20 @@ private:
 					}
 					break;
 				}
+				case ENGINE_EVENT_EXPLORED:
+				{
+					ExploredRows rows;
+					if (!m_settings.spectator && ReadExploredEvent(events[i], rows))
+						applyExplored(rows);
+					break;
+				}
+				case ENGINE_EVENT_GROUP:
+				{
+					ReplicatedGroup group;
+					if (!m_settings.spectator && ReadGroupEvent(events[i], group))
+						applyGroup(group);
+					break;
+				}
 				case ENGINE_EVENT_ANIMATION:
 				{
 					// The model conditions of the animation come with a snapshot, maybe a little later (timeAnimations).
@@ -2489,9 +2511,21 @@ private:
 		const bool revealed = local != nullptr && (m_settings.spectator || m_revealedAfterDefeat);
 		Region3D before;
 		TheTerrainLogic->getExtent(&before);
+		// What the server shows for good goes with the cells of the old border: it sends those of the new one.
+		if (local != nullptr && m_explored.size() == static_cast<size_t>(ThePartitionManager->getCellCountX()) * static_cast<size_t>(ThePartitionManager->getCellCountY()))
+		{
+			ExploredWorld world(local->getPlayerIndex());
+			for (size_t cell = 0; cell < m_explored.size(); ++cell)
+				if (m_explored[cell] == EXPLORED_CELL_SHOWN)
+					world.hide(cell);
+		}
+		m_explored.clear();
 		if (revealed)
 			ThePartitionManager->undoRevealMapForPlayerPermanently(local->getPlayerIndex());
 		TheTerrainLogic->setActiveBoundary(boundary);
+		// The switch made the partition anew, as start() found it.
+		ThePartitionManager->setCollisionsEnabled(FALSE);
+		ThePartitionManager->setFoggedStructuresKnown(TRUE);
 		if (revealed)
 		{
 			ThePartitionManager->revealMapForPlayerPermanently(local->getPlayerIndex());
@@ -2506,6 +2540,114 @@ private:
 		const Object* base = m_shown ? localBase() : nullptr;
 		if (base != nullptr && !before.containsWithin(base->getPosition()->asCoord2D()))
 			lookAtLocalBase();
+	}
+
+	/// The shroud of the local player, for applyExploredRows: what the server explored or shows is looked at or shrouded as the
+	/// scripts of the map do (PartitionManager::revealMapForPlayer), a cell at a time.
+	class ExploredWorld
+	{
+	public:
+		explicit ExploredWorld(Int playerIndex) : m_playerIndex(playerIndex), m_width(static_cast<size_t>(ThePartitionManager->getCellCountX())) {}
+
+		void explore(size_t cell)
+		{
+			PartitionCell* at = cellAt(cell);
+			if (at->getShroudStatusForPlayer(m_playerIndex) != CELLSHROUD_SHROUDED)
+				return;
+			at->addLooker(m_playerIndex);
+			at->removeLooker(m_playerIndex);
+		}
+		bool isExplored(size_t cell) const { return cellAt(cell)->getShroudStatusForPlayer(m_playerIndex) != CELLSHROUD_SHROUDED; }
+		void show(size_t cell) { cellAt(cell)->addLooker(m_playerIndex); }
+		void hide(size_t cell) { cellAt(cell)->removeLooker(m_playerIndex); }
+		void cover(size_t cell)
+		{
+			PartitionCell* at = cellAt(cell);
+			at->addShrouder(m_playerIndex);
+			at->removeShrouder(m_playerIndex);
+		}
+
+	private:
+		PartitionCell* cellAt(size_t cell) const
+		{
+			return ThePartitionManager->getCellAt(static_cast<Int>(cell % m_width), static_cast<Int>(cell / m_width));
+		}
+
+		Int m_playerIndex;
+		size_t m_width;
+	};
+
+	// What the player explored of the map, as the server knows it: what his units saw before this client joined, and what the
+	// scripts of the map or a crate revealed.
+	void applyExplored(const ExploredRows& rows)
+	{
+		const Player* local = ThePlayerList->getLocalPlayer();
+		if (local == nullptr || TheTerrainLogic == nullptr || ThePartitionManager == nullptr
+			|| static_cast<Int>(rows.boundary) != TheTerrainLogic->getActiveBoundary() || static_cast<Int>(rows.width) != ThePartitionManager->getCellCountX())
+			return;
+		const size_t cells = static_cast<size_t>(rows.width) * static_cast<size_t>(ThePartitionManager->getCellCountY());
+		ExploredWorld world(local->getPlayerIndex());
+		if (m_explored.size() != cells)
+			startExplored(world, cells, m_explored);
+		const size_t first = static_cast<size_t>(rows.firstRow) * rows.width;
+		if (first + rows.cells.size() <= cells && std::equal(rows.cells.begin(), rows.cells.end(), m_explored.begin() + static_cast<std::ptrdiff_t>(first)))
+			return;
+		// Held open for all of the cells, the picture of the radar's shroud is not locked again for each.
+		TheRadar->beginSetShroudLevel();
+		const size_t changed = applyExploredRows(world, m_explored, rows);
+		TheRadar->endSetShroudLevel();
+		if (!m_exploredLogged)
+		{
+			m_exploredLogged = true;
+			AuthorityLog("the server sends what the player explored: %u cells of the first rows, of %u by %d", static_cast<unsigned>(changed),
+				static_cast<unsigned>(rows.width), ThePartitionManager->getCellCountY());
+		}
+	}
+
+	// A group of Ctrl and a number, as the server has it. A unit whose snapshot is still on its way joins it as it is made
+	// (m_groupOfComing).
+	void applyGroup(const ReplicatedGroup& group)
+	{
+		Player* local = ThePlayerList->getLocalPlayer();
+		Squad* squad = local != nullptr ? local->getHotkeySquad(group.group) : nullptr;
+		// A group that the player made while the client connected again goes to the server only now: it stays.
+		if (squad == nullptr || (m_groupsMadeAway >> group.group & 1) != 0)
+			return;
+		if (group.first)
+		{
+			squad->clearSquad();
+			forgetComingOfGroup(group.group);
+		}
+		for (size_t i = 0; i < group.objects.size(); ++i)
+		{
+			const ObjectID id = static_cast<ObjectID>(group.objects[i]);
+			Object* object = TheGameLogic->findObjectByID(id);
+			// The world that the client loaded may have another object of that id until the first view.
+			if (object == nullptr || object->isDestroyed() || object->getControllingPlayer() != local)
+			{
+				m_groupOfComing[id] = group.group;
+				continue;
+			}
+			const Int in = local->getSquadNumberForObject(object);
+			if (in >= 0 && in < NUM_HOTKEY_SQUADS && (m_groupsMadeAway >> in & 1) != 0)
+				continue;
+			local->removeObjectFromHotkeySquad(object);
+			squad->addObject(object);
+		}
+		if (!group.objects.empty())
+			AuthorityLog("group %d has %u units, %u of them still to come", group.group, static_cast<unsigned>(group.objects.size()),
+				static_cast<unsigned>(m_groupOfComing.size()));
+	}
+
+	void forgetComingOfGroup(Int group)
+	{
+		for (std::map<ObjectID, Int>::iterator it = m_groupOfComing.begin(); it != m_groupOfComing.end();)
+		{
+			if (it->second == group)
+				m_groupOfComing.erase(it++);
+			else
+				++it;
+		}
 	}
 
 	// The radar follows the server. The client's own radar buildings may not have run their
@@ -3194,6 +3336,12 @@ private:
 				m_ownedDirty.insert(static_cast<ObjectID>(it->first));
 			if (m_formed.count(static_cast<ObjectID>(it->first)) != 0)
 				showFormation(static_cast<ObjectID>(it->first), TRUE);
+			const std::map<ObjectID, Int>::iterator coming = m_groupOfComing.find(static_cast<ObjectID>(it->first));
+			if (coming != m_groupOfComing.end())
+			{
+				ThePlayerList->getLocalPlayer()->getHotkeySquad(coming->second)->addObject(object);
+				m_groupOfComing.erase(coming);
+			}
 		}
 
 		// Containers can come later in the view than their riders, so this runs once all exist.
@@ -4364,6 +4512,10 @@ private:
 	std::map<ObjectID, ReplicatedOwnedObject> m_owned;
 	std::set<ObjectID> m_ownedDirty;
 	std::set<ObjectID> m_formed;       ///< The player's units in a formation that he made
+	std::map<ObjectID, Int> m_groupOfComing;   ///< The group of Ctrl and a number of the units that did not come yet
+	UnsignedInt m_groupsMadeAway = 0;  ///< A bit for each group that the player made while the client connected again
+	std::vector<uint8_t> m_explored;   ///< ExploredCell of each cell of the map, as the server sent them last (applyExplored)
+	bool m_exploredLogged = false;
 	std::set<ObjectID> m_ownedKnown;   ///< Objects whose private state came at least twice
 	/// The construction percent of the structures under construction and the progress of the productions of the
 	/// player's objects, by object and production id, as they show between the values of the server.

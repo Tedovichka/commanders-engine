@@ -55,14 +55,30 @@
 #define WWMATH_SSE_SQRT 1
 inline float WWMath_Exact_Sqrtf(float x) { return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x))); }
 inline double WWMath_Exact_Sqrt(double x) { return _mm_cvtsd_f64(_mm_sqrt_sd(_mm_setzero_pd(), _mm_set_sd(x))); }
-#elif defined(__wasm__)
+#elif defined(__wasm__) || defined(__aarch64__)
 // TheSuperHackers @performance tedovichka 04/11/2026 WebAssembly's sqrt is IEEE 754's as well: the same bits, without
 // the loop, which cost the browser a twentieth of its frame in a battle (terrain lighting, shadows).
+// TheSuperHackers @performance tedovichka 17/11/2026 And arm64's (fsqrt), of the Android and macOS apps: the loop was
+// 11% of the engine's thread in the melee benchmark on an Apple Silicon Mac.
 inline float WWMath_Exact_Sqrtf(float x) { return __builtin_sqrtf(x); }
 inline double WWMath_Exact_Sqrt(double x) { return __builtin_sqrt(x); }
 #else
 inline float WWMath_Exact_Sqrtf(float x) { return gm_sqrtf(x); }
 inline double WWMath_Exact_Sqrt(double x) { return gm_sqrt(x); }
+#endif
+// TheSuperHackers @performance tedovichka 17/11/2026 A float to the nearest integer, halves to the even one. gamemath
+// has an instruction for it only with SSE; elsewhere it rounds in software between calls that save and restore the
+// floating point environment (feholdexcept, feupdateenv), which were 5% of the engine's and the pool's threads on
+// arm64. There the conversion is one instruction (fcvtns) with the results of that path: the same rounding in the
+// default mode, which is the only one here, the same saturation, and zero for what is not a number. A float goes
+// through the double of the same value.
+#if defined(__aarch64__)
+#include <arm_neon.h>
+inline long WWMath_Exact_Lrintf(float x) { return vcvtnd_s64_f64(static_cast<double>(x)); }
+inline long WWMath_Exact_Lrint(double x) { return vcvtnd_s64_f64(x); }
+#else
+inline long WWMath_Exact_Lrintf(float x) { return gm_lrintf(x); }
+inline long WWMath_Exact_Lrint(double x) { return gm_lrint(x); }
 #endif
 // TheSuperHackers @build tedovichka 01/11/2026 Where long has 64 bits, the values beyond the 32 bits of
 // long in the 32-bit game become what they give there: the indefinite integer 0x80000000.
@@ -1024,7 +1040,7 @@ WWINLINE bool WWMath::Is_Valid_Double(double x)
 WWINLINE long WWMath::Float_To_Long(float f)
 {
 #if USE_DETERMINISTIC_MATH
-	return WWMath_Long32(gm_lrintf(f));
+	return WWMath_Long32(WWMath_Exact_Lrintf(f));
 
 #elif defined(_MSC_VER) && defined(_M_IX86)
 	long i;
@@ -1042,7 +1058,7 @@ WWINLINE long WWMath::Float_To_Long(float f)
 WWINLINE long WWMath::Float_To_Long(double f)
 {
 #if USE_DETERMINISTIC_MATH
-	return WWMath_Long32(gm_lrint(f));
+	return WWMath_Long32(WWMath_Exact_Lrint(f));
 
 #elif defined(_MSC_VER) && defined(_M_IX86)
 	long retval;

@@ -111,7 +111,7 @@ void ClientInstance::skipPrimaryInstance()
 		DEBUG_CRASH(("ClientInstance::skipPrimaryInstance() - cannot skip primary instance after initialization"));
 		return;
 	}
-#if RTS_WEB
+#if RTS_WEB || RTS_ANDROID
 	// TheSuperHackers @bugfix tedovichka 04/11/2026 In the browser every engine runs alone in a worker of its page,
 	// so there is no other instance to make room for. As the second one, the engine of a benchmark (-authoritativeClient)
 	// kept Options_Instance02.ini: it started without the player's settings and kept none the lobby gave it.

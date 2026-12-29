@@ -6295,6 +6295,9 @@ void ScriptEngine::doNamedMapReveal(const AsciiString& revealName)
 	pos = *way->getLocation();
 
 	ThePartitionManager->doShroudReveal(pos.x, pos.y, reveal->m_radiusToReveal, player->getPlayerMask());
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	ThePartitionManager->noteShownForGood();
+#endif
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -6328,6 +6331,9 @@ void ScriptEngine::undoNamedMapReveal(const AsciiString& revealName)
 	pos = *way->getLocation();
 
 	ThePartitionManager->undoShroudReveal(pos.x, pos.y, reveal->m_radiusToReveal, player->getPlayerMask());
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	ThePartitionManager->noteShownForGood();
+#endif
 }
 
 //-------------------------------------------------------------------------------------------------

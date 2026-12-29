@@ -847,6 +847,15 @@ Real OpenContain::getContainedItemsMass() const
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
+Bool OpenContain::ignoresCollisionInFlight( Object *other ) const
+{
+	// as onCollide begins
+	AIUpdateInterface *ai = other->getAI();
+	return ai == nullptr || ai->getEnterTarget() != getObject();
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
 void OpenContain::onCollide( Object *other, const Coord3D *loc, const Coord3D *normal )
 {
 	// colliding with nothing? we don't care.

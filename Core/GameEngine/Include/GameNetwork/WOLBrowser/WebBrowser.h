@@ -42,7 +42,7 @@
 
 #pragma once
 
-#if RTS_WEB
+#if RTS_WEB || RTS_ANDROID || RTS_MACOS
 // TheSuperHackers @build tedovichka 02/11/2026 The browser port has no web browser in its shell: the
 // browser of Windows and its COM are not there, and nothing makes one: TheWebBrowser stays null.
 class GameWindow;
@@ -135,4 +135,4 @@ class WebBrowser :
 
 extern CComObject<WebBrowser> *TheWebBrowser;
 
-#endif // RTS_WEB
+#endif // RTS_WEB || RTS_ANDROID || RTS_MACOS

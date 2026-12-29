@@ -9,6 +9,11 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/ioctl.h>
+// TheSuperHackers @build tedovichka 15/11/2026 Bionic's sys/ioctl.h brings the baud rates of termios along, B0 among them, a name
+// the game gives its variables (obbox.cpp).
+#if defined(__ANDROID__)
+#undef B0
+#endif
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>

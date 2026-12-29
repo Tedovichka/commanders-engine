@@ -137,6 +137,15 @@ LocalFile::~LocalFile()
 	*/
 //=================================================================
 
+#if RTS_ANDROID || RTS_MACOS
+// TheSuperHackers @feature tedovichka 15/11/2026 The Android app: the files of the game from the player's zip, read in
+// place as on iPhone and iPad (android/device/AndroidGameZip.cpp). The macOS app has the same (macos/device/MacGameZip.cpp).
+FILE* AndroidGameZip_fopen(const char* filename, const char* mode);
+bool AndroidGameZip_exists(const char* filename);
+bool AndroidGameZip_fileInfo(const char* filename, unsigned long long& size, long long& time);
+bool AndroidGameZip_list(const char* folder, std::vector<std::string>& files, std::vector<std::string>& folders);
+#endif
+
 //DECLARE_PERF_TIMER(LocalFile)
 Bool LocalFile::open( const Char *filename, Int access, size_t bufferSize )
 {
@@ -189,6 +198,10 @@ Bool LocalFile::open( const Char *filename, Int access, size_t bufferSize )
 		mode = binary ? "rb" : "r";
 	}
 
+#if RTS_ANDROID || RTS_MACOS
+	m_file = AndroidGameZip_fopen(filename, mode);
+	if (m_file == nullptr)
+#endif
 	m_file = fopen(filename, mode);
 	if (m_file == nullptr)
 	{
@@ -302,7 +315,12 @@ Bool LocalFile::reopen( size_t bufferSize )
 
 #if USE_BUFFERED_IO
 	const long position = ftell(m_file);
-	FILE *file = fopen(getName(), (m_access & BINARY) ? "rb" : "r");
+	FILE *file = nullptr;
+#if RTS_ANDROID || RTS_MACOS
+	file = AndroidGameZip_fopen(getName(), (m_access & BINARY) ? "rb" : "r");
+	if (file == nullptr)
+#endif
+	file = fopen(getName(), (m_access & BINARY) ? "rb" : "r");
 	if (file == nullptr)
 	{
 		return FALSE;

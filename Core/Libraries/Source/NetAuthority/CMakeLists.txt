@@ -14,6 +14,7 @@ set(NETAUTHORITY_SRC
     DelayedView.h
     EntityState.cpp
     EntityState.h
+    ExploredRows.h
     FrameClock.cpp
     FrameClock.h
     GameServer.cpp

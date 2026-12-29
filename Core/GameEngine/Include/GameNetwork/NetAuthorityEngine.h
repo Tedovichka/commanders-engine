@@ -34,6 +34,7 @@
 #include "Common/Science.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 
+#include "ExploredRows.h"
 #include "GameServer.h"
 #include "InterestManager.h"
 #include "WorkerPool.h"
@@ -229,7 +230,9 @@ enum EngineEventKind
 	ENGINE_EVENT_WORLD_ANIMATION = 27, ///< A 2D animation over a place, like the dollar that rises where a crate of money was picked up
 	ENGINE_EVENT_MAP_BOUNDARY = 28,   ///< The border of the map that the scripts switched to (MAP_SWITCH_BORDER), which the camera keeps to
 	ENGINE_EVENT_PLAYBACK = 29,       ///< The broadcast is the playback of a replay: its length, and how it plays (ReplicatedPlayback)
-	ENGINE_EVENT_FORMATION = 30       ///< A unit of the receiving player joined or left a formation that the player made (Ctrl+F)
+	ENGINE_EVENT_FORMATION = 30,      ///< A unit of the receiving player joined or left a formation that the player made (Ctrl+F)
+	ENGINE_EVENT_EXPLORED = 31,       ///< What the receiving player explored of the map and what is shown to him for good, some rows of cells (ExploredRows.h)
+	ENGINE_EVENT_GROUP = 32           ///< The units of a group that the receiving player made with Ctrl and a number, as he connects
 };
 
 /// What a script of the map shows on the screen. The scripts run on the server only.
@@ -666,6 +669,25 @@ bool ReadSelectionEvent(const std::vector<uint8_t>& event, UnsignedInt& objectID
 /// drawable shows beside it while it is selected (Drawable::drawUIText). The logic that keeps formations runs on the server.
 void WriteFormationEvent(UnsignedInt objectID, Bool formed, std::vector<uint8_t>& out);
 bool ReadFormationEvent(const std::vector<uint8_t>& event, UnsignedInt& objectID, Bool& formed);
+
+/// TheSuperHackers @bugfix tedovichka 29/12/2026 What a player explored of the map. His client lifts the shroud where it sees his
+/// units look: one that joins again or goes on with a saved game knew nothing of what they saw before, nor of the map that
+/// a script or a crate reveals.
+void WriteExploredEvent(const NetAuthority::ExploredRows& rows, std::vector<uint8_t>& out);
+bool ReadExploredEvent(const std::vector<uint8_t>& event, NetAuthority::ExploredRows& rows);
+
+/// TheSuperHackers @bugfix tedovichka 29/12/2026 A group of Ctrl and a number of the receiving player (Player::getHotkeySquad). The
+/// client makes them as the player does; one that joins again or goes on with a saved game had none. A group of more units
+/// than MAX_GROUP_EVENT_UNITS comes in parts, of which the first one replaces the group.
+const size_t MAX_GROUP_EVENT_UNITS = 700;
+struct ReplicatedGroup
+{
+	Int group = 0;
+	Bool first = TRUE;
+	std::vector<UnsignedInt> objects;
+};
+void WriteGroupEvent(const ReplicatedGroup& group, std::vector<uint8_t>& out);
+bool ReadGroupEvent(const std::vector<uint8_t>& event, ReplicatedGroup& group);
 
 /// The lock-on of a jet (JetAIUpdate, LockonTime): the frames it lasts from now, or 0 when it ended early.
 void WriteLockonEvent(UnsignedInt objectID, UnsignedInt frames, std::vector<uint8_t>& out);

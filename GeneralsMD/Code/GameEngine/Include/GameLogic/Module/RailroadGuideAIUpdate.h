@@ -220,6 +220,7 @@ public:
 
 	// PhysicsBehavior methods
 	virtual void onCollide( Object *other, const Coord3D *loc, const Coord3D *normal ) override;
+	virtual Bool ignoresCollisionInFlight( Object *other ) const override { return FALSE; }
 	virtual Bool isRailroad() const override;
 	virtual UpdateSleepTime update() override;
 

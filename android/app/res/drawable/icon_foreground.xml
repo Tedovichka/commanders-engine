@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The mark of the lobby (Lobby web/src/ui/Logo.tsx, the icons of the page's manifest): two chevrons, amber over white.
+     The foreground of the adaptive icon: 108 dp, of which launchers show the middle 72; the mark is two thirds of those
+     wide, as in the page's maskable icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+	android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+	<path android:fillColor="#00000000" android:strokeColor="#F0A641" android:strokeWidth="5.5"
+		android:strokeLineJoin="round" android:strokeLineCap="butt" android:pathData="M32,62.7 L54,37.95 L76,62.7" />
+	<path android:fillColor="#00000000" android:strokeColor="#E9EDF2" android:strokeWidth="5.5"
+		android:strokeLineJoin="round" android:strokeLineCap="butt" android:pathData="M40.25,70.95 L54,55.825 L67.75,70.95" />
+</vector>

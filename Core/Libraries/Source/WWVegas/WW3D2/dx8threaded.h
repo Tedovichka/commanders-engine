@@ -35,7 +35,7 @@ namespace DX8Threaded
 	// In the browser the thread runs already (StartThread), and the device was made on it.
 	IDirect3DDevice8* Wrap(IDirect3DDevice8* device);
 
-#if defined(__EMSCRIPTEN__) || defined(RTS_NATIVE_WEBGPU)
+#if defined(__EMSCRIPTEN__) || RTS_ANDROID || defined(RTS_NATIVE_WEBGPU) || RTS_MACOS
 	// The Windows engine with the engine's own device (web/device/native/NativeDevice.cpp) has these too, for that
 	// device: there the thread starts with Wrap, and without it the work runs where it is asked for.
 	// TheSuperHackers @performance tedovichka 10/11/2026 The browser: the objects of WebGPU and the contexts of WebGL belong
@@ -56,5 +56,8 @@ namespace DX8Threaded
 
 	// The device that the game calls (the one that queues), or null without the thread.
 	IDirect3DDevice8* Device();
+	// TheSuperHackers @performance tedovichka 15/11/2026 The Android app draws with the device of web/ on its context of
+	// EGL, which the render thread makes and owns as the browser's worker does its canvas (COMMANDERS_RENDER_THREAD=0 in
+	// the engine's environment keeps them on the game's thread).
 #endif
 }

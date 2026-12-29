@@ -4227,10 +4227,19 @@ void Drawable::setPosition(const Coord3D *pos)
 //-------------------------------------------------------------------------------------------------
 void Drawable::reactToTransformChange(const Matrix3D* oldMtx, const Coord3D* oldPos, Real oldAngle)
 {
+#if RTS_LINUX_SERVER
+	// TheSuperHackers @performance tedovichka 29/12/2026 The game server draws nothing, yet it moved the models of
+	// thousands of things in every frame, a tenth of its time in a large battle. A model is put in its place only when
+	// the world position of one of its bones is asked for, see W3DModelDraw::placeRenderObject. A new condition of the
+	// model is still taken here, so that the model goes through the same states as before.
+	if (m_isModelDirty)
+		getDrawModules();
+#else
 	for (DrawModule** dm = getDrawModules(); *dm; ++dm)
 	{
 		(*dm)->reactToTransformChange(oldMtx, oldPos, oldAngle);
 	}
+#endif
 }
 
 //-------------------------------------------------------------------------------------------------

@@ -41,9 +41,10 @@
 #include <emmintrin.h>
 static inline float WWMath_Exact_Sqrtf(float x) { return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x))); }
 static inline double WWMath_Exact_Sqrt(double x) { return _mm_cvtsd_f64(_mm_sqrt_sd(_mm_setzero_pd(), _mm_set_sd(x))); }
-#elif defined(__wasm__)
+#elif defined(__wasm__) || defined(__aarch64__)
 // TheSuperHackers @performance tedovichka 04/11/2026 WebAssembly's sqrt is IEEE 754's as well: the same bits, without
-// the loop, which cost the browser a twentieth of its frame in a battle (terrain lighting, shadows).
+// the loop, which cost the browser a twentieth of its frame in a battle (terrain lighting, shadows). And arm64's
+// (wwmath.h).
 static inline float WWMath_Exact_Sqrtf(float x) { return __builtin_sqrtf(x); }
 static inline double WWMath_Exact_Sqrt(double x) { return __builtin_sqrt(x); }
 #else

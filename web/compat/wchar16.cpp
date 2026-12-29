@@ -129,6 +129,9 @@ wchar_t* wcschr(const wchar_t* s, wchar_t c) WCHAR16_NOEXCEPT
 	}
 }
 
+// TheSuperHackers @build tedovichka 17/11/2026 Not on macOS: its iswspace is an inline function of the system's header
+// that looks the character up in a table of the locale by its number, whatever the size of wchar_t.
+#if !defined(__APPLE__)
 // The spaces of musl's iswspace, which looks a character up with wcschr in its table of wchar_t of four bytes. The
 // wcschr above takes that table for one of two-byte characters, which ends after the space: a tab, a new line and a
 // carriage return were no space in the browser port. A string file with CRLF kept the CR of "END", whose label then
@@ -143,6 +146,7 @@ int iswspace(wint_t c) WCHAR16_NOEXCEPT
 // none of its own.
 extern "C" int __iswspace_l(wint_t c, locale_t) { return iswspace(c); }
 int iswspace_l(wint_t c, locale_t) WCHAR16_NOEXCEPT { return iswspace(c); }
+#endif
 
 wchar_t* wcsrchr(const wchar_t* s, wchar_t c) WCHAR16_NOEXCEPT
 {
