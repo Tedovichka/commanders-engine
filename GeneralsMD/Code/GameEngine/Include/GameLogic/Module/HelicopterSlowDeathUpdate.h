@@ -106,6 +106,12 @@ protected:
 	UnsignedInt m_bladeFlyOffFrame;		///< frame we throw the blade off at
 	UnsignedInt m_hitGroundFrame;			///< frame we hit the ground on
 
+	// With the rule BodiesKeepMomentum (GameRules.h).
+	void updateDrift();											///< The wreck in the air goes on the way that it flew.
+	void updatePlough();										///< The wreck on the ground ploughs on a little.
+	Real m_driftX;													///< The way that the spiral moves each frame, saved with the rule only
+	Real m_driftY;
+
 	// @todo propagate this up to SlowDeathBehavior. I don't wanna do it today, cause its 4/3. jkmcd
 	AudioEventRTS m_deathSound;						///< Sound played during death sequence.
 

@@ -20,8 +20,10 @@
 
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 
+#include "Common/GameUtility.h"
 #include "GameNetwork/AuthoritativeClient.h"
 
+#include <climits>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -46,6 +48,7 @@
 #include "Common/NameKeyGenerator.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include "Common/MiscAudio.h"
 #include "Common/Radar.h"
 #include "Common/RandomValue.h"
 #include "Common/SpecialPower.h"
@@ -82,17 +85,22 @@
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/BoneFXUpdate.h"
+#include "GameLogic/Module/TransitionDamageFX.h"
 #include "GameLogic/Module/FirestormDynamicGeometryInfoUpdate.h"
 #include "GameLogic/Module/ProjectileStreamUpdate.h"
 #include "GameLogic/Module/StructureCollapseUpdate.h"
 #include "GameLogic/Module/JetAIUpdate.h"
 #include "GameLogic/Module/FloatUpdate.h"
+#include "GameLogic/Module/ChinookAIUpdate.h"
+#include "GameLogic/Module/EMPUpdate.h"
+#include "GameLogic/Module/NeutronMissileUpdate.h"
 #include "GameLogic/Module/ParachuteContain.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Module/SpecialPowerModule.h"
 #include "GameLogic/Module/LaserUpdate.h"
 #if RTS_ZEROHOUR
+#include "GameLogic/Module/SpawnBehavior.h"
 #include "GameLogic/Module/RiderChangeContain.h"
 #endif
 #include "GameNetwork/GameInfo.h"
@@ -1153,9 +1161,12 @@ public:
 		updateEndOfGame();
 		stopResting();
 		pulseStealth();
+		transitionDisguises();
+		keepSlavesTogether();
 		playLogicEffects();
 		shakeCollapses();
 		moveLockons();
+		dropGarrisonGuns();
 		throbRadiusDecals();
 		timeAnimations();
 		recordMotion();
@@ -2203,6 +2214,24 @@ private:
 						object->getDrawable()->flashAsSelected(flash.hasColor ? &flash.color : nullptr);
 					break;
 				}
+				case ENGINE_EVENT_OBJECT_LOOK:
+				{
+					ReplicatedObjectLook look;
+					if (ReadObjectLookEvent(events[i], look))
+					{
+						look.localFrame = TheGameLogic->getFrame();
+						if (!PlayReplicatedObjectLook(look))
+							m_pendingLooks.push_back(look);
+					}
+					break;
+				}
+				case ENGINE_EVENT_GARRISON_GUN:
+				{
+					ReplicatedGarrisonGun gun;
+					if (ReadGarrisonGunEvent(events[i], gun))
+						showGarrisonGun(gun);
+					break;
+				}
 				case ENGINE_EVENT_PLAYER_TABLE:
 				{
 					// The server tells the frame the game started on: a client that joined again counts from it too.
@@ -2276,7 +2305,8 @@ private:
 				{
 					UnsignedInt money;
 					Bool hasRadar;
-					if (ReadPlayerStateEvent(events[i], money, hasRadar))
+					Int moneyEarned;
+					if (ReadPlayerStateEvent(events[i], money, hasRadar, moneyEarned))
 					{
 						setLocalMoney(money);
 						setLocalRadar(hasRadar);
@@ -2410,6 +2440,38 @@ private:
 						m_hasProgress = true;
 						++m_privateUpdates;
 					}
+					break;
+				}
+				case ENGINE_EVENT_LOGIC_PARTICLES:
+				{
+					ReplicatedLogicParticles particles;
+					if (ReadLogicParticlesEvent(events[i], particles) && !PlayReplicatedLogicParticles(particles, m_logicParticles))
+					{
+						// The object comes with a snapshot that may arrive a little later.
+						particles.localFrame = TheGameLogic->getFrame();
+						m_pendingLogicParticles.push_back(particles);
+					}
+					break;
+				}
+				case ENGINE_EVENT_SCORCH:
+				{
+					ReplicatedScorch scorch;
+					if (ReadScorchEvent(events[i], scorch))
+						TheGameClient->addScorch(&scorch.position, scorch.radius, static_cast<Scorches>(scorch.type));
+					break;
+				}
+				case ENGINE_EVENT_NOTICE:
+				{
+					ReplicatedNotice notice;
+					if (ReadNoticeEvent(events[i], notice))
+						showNotice(notice);
+					break;
+				}
+				case ENGINE_EVENT_STEALTH_REVEALED:
+				{
+					ReplicatedStealthRevealed revealed;
+					if (ReadStealthRevealedEvent(events[i], revealed))
+						showStealthRevealed(revealed);
 					break;
 				}
 				case ENGINE_EVENT_ATTACHED_PARTICLES:
@@ -2729,11 +2791,26 @@ private:
 				TheControlBar->markUIDirty();
 			m_ownedDirty.erase(it++);
 		}
+		// The interface reads the progress before the next picture smooths it: a number that the server is behind of, for one
+		// frame, is a countdown that goes back and on again.
+		smoothProgress(0.0f);
 
 		if (m_hasProgress)
 			ApplyPlayerPower(*ThePlayerList->getLocalPlayer(), m_progress);
 		enforceRadar();
 		timeOrders();
+
+		for (size_t i = 0; i < m_pendingLogicParticles.size();)
+		{
+			const bool expired = TheGameLogic->getFrame() > m_pendingLogicParticles[i].localFrame + LOGICFRAMES_PER_SECOND;
+			if (expired || PlayReplicatedLogicParticles(m_pendingLogicParticles[i], m_logicParticles))
+			{
+				m_pendingLogicParticles[i] = m_pendingLogicParticles.back();
+				m_pendingLogicParticles.pop_back();
+			}
+			else
+				++i;
+		}
 
 		for (size_t i = 0; i < m_pendingParticles.size();)
 		{
@@ -2743,6 +2820,15 @@ private:
 				m_pendingParticles[i] = m_pendingParticles.back();
 				m_pendingParticles.pop_back();
 			}
+			else
+				++i;
+		}
+
+		for (size_t i = 0; i < m_pendingLooks.size();)
+		{
+			const bool expired = TheGameLogic->getFrame() > m_pendingLooks[i].localFrame + LOGICFRAMES_PER_SECOND;
+			if (expired || PlayReplicatedObjectLook(m_pendingLooks[i]))
+				m_pendingLooks.erase(m_pendingLooks.begin() + static_cast<std::ptrdiff_t>(i));
 			else
 				++i;
 		}
@@ -2807,8 +2893,16 @@ private:
 		std::map<std::pair<ObjectID, Int>, ProgressSmoother> shown;
 		for (std::map<ObjectID, ReplicatedOwnedObject>::const_iterator owned = m_owned.begin(); owned != m_owned.end(); ++owned)
 		{
-			if (owned->second.queue.empty() || m_ownedDirty.count(owned->first) != 0)
+			if (owned->second.queue.empty())
 				continue;
+			if (m_ownedDirty.count(owned->first) != 0)
+			{
+				// The queue waits to be written into its producer: what was shown of it goes on after that.
+				for (std::map<std::pair<ObjectID, Int>, ProgressSmoother>::const_iterator it = m_productionShown.lower_bound(std::make_pair(owned->first, INT_MIN));
+					it != m_productionShown.end() && it->first.first == owned->first; ++it)
+					shown.insert(*it);
+				continue;
+			}
 			Object* object = TheGameLogic->findObjectByID(owned->first);
 			ProductionUpdateInterface* production = object != nullptr && !object->isDestroyed() ? object->getProductionUpdateInterface() : nullptr;
 			if (production == nullptr)
@@ -2816,7 +2910,9 @@ private:
 			std::vector<ReplicatedProductionEntry> queue = owned->second.queue;
 			for (size_t i = 0; i < queue.size(); ++i)
 			{
-				const std::pair<ObjectID, Int> key(owned->first, static_cast<Int>(queue[i].productionID));
+				// Every upgrade in a queue has the production id 0.
+				const std::pair<ObjectID, Int> key(owned->first, queue[i].upgrade != nullptr
+					? -1 - static_cast<Int>(queue[i].upgrade->getUpgradeNameKey()) : static_cast<Int>(queue[i].productionID));
 				ProgressSmoother& smoother = shown[key];
 				const std::map<std::pair<ObjectID, Int>, ProgressSmoother>::const_iterator before = m_productionShown.find(key);
 				if (before != m_productionShown.end())
@@ -2889,6 +2985,57 @@ private:
 		{
 			update->initLaser(nullptr, nullptr, &beam.start, &beam.end, AsciiString::TheEmptyString,
 				beam.action == ReplicatedBeamEvent::BEAM_START ? beam.frames : 0);
+		}
+	}
+
+	void showGarrisonGun(const ReplicatedGarrisonGun& event)
+	{
+		std::map<UnsignedInt, GarrisonGun>::iterator known = m_garrisonGuns.find(event.gunID);
+		Drawable* gun = known != m_garrisonGuns.end() ? TheGameClient->findDrawableByID(known->second.gun) : nullptr;
+		if (event.gone)
+		{
+			if (gun != nullptr)
+				TheGameClient->destroyDrawable(gun);
+			if (known != m_garrisonGuns.end())
+				m_garrisonGuns.erase(known);
+			return;
+		}
+		if (gun == nullptr)
+		{
+			static const ThingTemplate* const barrel = TheThingFactory->findTemplate("GarrisonGun");
+			const Object* building = TheGameLogic->findObjectByID(static_cast<ObjectID>(event.buildingID));
+			gun = barrel != nullptr && building != nullptr ? TheThingFactory->newDrawable(barrel) : nullptr;
+			if (gun == nullptr)
+				return;
+			if (building->getDrawable() != nullptr)
+				gun->setFullyObscuredByShroud(building->getDrawable()->getFullyObscuredByShroud());
+			const GarrisonGun entry = { gun->getID(), building->getID() };
+			m_garrisonGuns[event.gunID] = entry;
+		}
+		gun->setPosition(&event.position);
+		gun->setOrientation(event.angle);
+		if (event.firing)
+			gun->setModelConditionState(MODELCONDITION_FIRING_A);
+		else
+			gun->clearModelConditionState(MODELCONDITION_FIRING_A);
+	}
+
+	/// The guns of a building that the player sees no more: the server does not tell when they go.
+	void dropGarrisonGuns()
+	{
+		const Player* local = ThePlayerList->getLocalPlayer();
+		for (std::map<UnsignedInt, GarrisonGun>::iterator it = m_garrisonGuns.begin(); it != m_garrisonGuns.end();)
+		{
+			const Object* building = TheGameLogic->findObjectByID(it->second.building);
+			if (building != nullptr && !building->isEffectivelyDead() && building->getShroudedStatus(local->getPlayerIndex()) <= OBJECTSHROUD_PARTIAL_CLEAR)
+			{
+				++it;
+				continue;
+			}
+			Drawable* gun = TheGameClient->findDrawableByID(it->second.gun);
+			if (gun != nullptr)
+				TheGameClient->destroyDrawable(gun);
+			m_garrisonGuns.erase(it++);
 		}
 	}
 
@@ -3622,6 +3769,10 @@ private:
 			if (team != nullptr && team != object.getTeam())
 				object.setTeam(team);
 		}
+		// Before all that the drawable shows: a unit that comes into view disguised gets the drawable of its disguise
+		// at once, and the status, the look and the model conditions below go to that one.
+		if ((changed & ENTITY_FIELD_DETAIL) && object.isKindOf(KINDOF_DISGUISER))
+			applyDisguise(object, state, isNew);
 		const Bool wasUnderConstruction = object.getStatusBits().test(OBJECT_STATUS_UNDER_CONSTRUCTION);
 		const Bool wasDead = object.isEffectivelyDead();
 		if (changed & ENTITY_FIELD_STATUS)
@@ -3641,8 +3792,12 @@ private:
 			else
 				m_constructionShown[id].set(static_cast<float>(state.construction), TheGameLogic->getFrame());
 		}
-		if (changed & ENTITY_FIELD_SUPPLY)
-			ApplySupply(object, state.supply);
+		if (changed & ENTITY_FIELD_DETAIL)
+		{
+			ApplyEntityDetail(object, state.detail);
+			if (IsSlaveWithWeapon(object))
+				m_masters[object.getID()] = static_cast<ObjectID>(state.detail);
+		}
 		if (changed & ENTITY_FIELD_VISION_SPIED)
 			object.friend_setReplicatedVisionSpied(static_cast<PlayerMaskType>(state.visionSpiedBy));
 		// The vision that the logic of the server gives the object: the client runs no updates. A
@@ -3703,11 +3858,16 @@ private:
 				experience->setVeterancyLevel(static_cast<VeterancyLevel>(state.veterancy), !isNew && state.veterancy > previous.veterancy);
 		}
 		if (changed & (ENTITY_FIELD_HEALTH | ENTITY_FIELD_VETERANCY))
+		{
+			const BodyDamageType before = object.getBodyModule() != nullptr ? object.getBodyModule()->getDamageState() : BODY_PRISTINE;
 			applyHealth(object, state.health);
+			showDamageState(object, before, state.health == 0 && (changed & ENTITY_FIELD_HEALTH) ? BODY_RUBBLE
+				: object.getBodyModule() != nullptr ? object.getBodyModule()->getDamageState() : BODY_PRISTINE, isNew);
+		}
 		// Damage that the server dealt to an own object warns the player like the logic does: a radar
 		// ping, "unit under attack" or "our base is under attack". The radar keeps them apart in time.
 		if (!isNew && (changed & ENTITY_FIELD_HEALTH) && state.health < previous.health && state.health > 0
-			&& object.isLocallyControlled() && !object.isEffectivelyDead() && !object.isKindOf(KINDOF_NO_ATTACK_WARNING)
+			&& object.friend_getRadarData() != nullptr && object.isLocallyControlled() && !object.isEffectivelyDead() && !object.isKindOf(KINDOF_NO_ATTACK_WARNING)
 			&& !object.getStatusBits().test(OBJECT_STATUS_UNDER_CONSTRUCTION))
 			TheRadar->tryUnderAttackEvent(&object);
 
@@ -3805,13 +3965,34 @@ private:
 	static const NameKeyType& streamKey() { static const NameKeyType key = TheNameKeyGenerator->nameToKey("ProjectileStreamUpdate"); return key; }
 	static const NameKeyType& floatKey() { static const NameKeyType key = TheNameKeyGenerator->nameToKey("FloatUpdate"); return key; }
 	static const NameKeyType& parachuteKey() { static const NameKeyType key = TheNameKeyGenerator->nameToKey("ParachuteContain"); return key; }
+	static const NameKeyType& chinookKey() { static const NameKeyType key = TheNameKeyGenerator->nameToKey("ChinookAIUpdate"); return key; }
+	static const NameKeyType& empKey() { static const NameKeyType key = TheNameKeyGenerator->nameToKey("EMPUpdate"); return key; }
+	static const NameKeyType& siloMissileKey() { static const NameKeyType key = TheNameKeyGenerator->nameToKey("NeutronMissileUpdate"); return key; }
 
 	void trackLogicEffects(const Object& object)
 	{
 		if (object.findUpdateModule(boneFXKey()) != nullptr || object.findUpdateModule(firestormKey()) != nullptr
 			|| object.findUpdateModule(streamKey()) != nullptr || object.findUpdateModule(floatKey()) != nullptr
-			|| object.findUpdateModule(parachuteKey()) != nullptr)
+			|| object.findUpdateModule(parachuteKey()) != nullptr || object.findUpdateModule(chinookKey()) != nullptr
+			|| object.findUpdateModule(empKey()) != nullptr || object.findUpdateModule(siloMissileKey()) != nullptr)
 			m_logicEffects.insert(object.getID());
+	}
+
+	// TheSuperHackers @bugfix tedovichka 30/12/2026 What a body shows of its damage, which its modules make when its state
+	// changes and which no event of the server brings: the smoke of a tank that is nearly gone, the flames at the bones of
+	// a damaged building. An object that comes into sight damaged shows only what lasts.
+	static void showDamageState(Object& object, BodyDamageType before, BodyDamageType now, Bool isNew)
+	{
+		if (before == now)
+			return;
+		static const NameKeyType transitionKey = TheNameKeyGenerator->nameToKey("TransitionDamageFX");
+		static const NameKeyType boneDamageKey = TheNameKeyGenerator->nameToKey("BoneFXDamage");
+		TransitionDamageFX* transition = static_cast<TransitionDamageFX*>(object.findDamageModule(transitionKey));
+		if (transition != nullptr)
+			transition->friend_showStateOnClient(before, now, isNew);
+		BoneFXUpdate* boneFX = object.findDamageModule(boneDamageKey) != nullptr ? static_cast<BoneFXUpdate*>(object.findUpdateModule(boneFXKey())) : nullptr;
+		if (boneFX != nullptr)
+			boneFX->friend_showStateOnClient(before, now, isNew);
 	}
 
 	void playLogicEffects()
@@ -3839,6 +4020,18 @@ private:
 			ParachuteContain* parachute = static_cast<ParachuteContain*>(object->findUpdateModule(parachuteKey()));
 			if (parachute != nullptr)
 				parachute->friend_swayOnClient();
+			ChinookAIUpdate* chinook = static_cast<ChinookAIUpdate*>(object->findUpdateModule(chinookKey()));
+			if (chinook != nullptr)
+			{
+				chinook->friend_washOnClient();
+				chinook->friend_moveRopesOnClient();
+			}
+			EMPUpdate* emp = static_cast<EMPUpdate*>(object->findUpdateModule(empKey()));
+			if (emp != nullptr)
+				emp->friend_pulseOnClient();
+			NeutronMissileUpdate* missile = static_cast<NeutronMissileUpdate*>(object->findUpdateModule(siloMissileKey()));
+			if (missile != nullptr)
+				missile->friend_shakeOnClient();
 			++it;
 		}
 	}
@@ -4020,6 +4213,199 @@ private:
 					static_cast<Int>(it->timing), static_cast<unsigned>(it->frames), static_cast<unsigned>(TheGameLogic->getFrame() - it->localFrame)));
 				it = m_pendingAnimations.erase(it);
 			}
+			else
+				++it;
+		}
+	}
+
+	// What the game logic tells the owner of an object, whom it takes for the local player.
+	void showNotice(const ReplicatedNotice& notice) const
+	{
+		Player* about = findLocalPlayer(notice.playerIndex);
+		if (about == nullptr)
+			return;
+		if (notice.notice == NOTICE_GAME_SAVED)
+			return;		// the menu of the lobby tells
+		if (notice.notice == NOTICE_PLAYER_RADAR)
+		{
+			TheRadar->createPlayerEvent(about, &notice.position, static_cast<RadarEventType>(notice.radarEvent));
+			return;
+		}
+		if (about != rts::getObservedOrLocalPlayer())
+			return;
+		if (notice.notice == NOTICE_EVA)
+		{
+			const EvaMessage message = Eva::nameToMessage(notice.text);
+			if (message != EVA_Invalid)
+				TheEva->setShouldPlay(message);
+			return;
+		}
+		if (notice.notice == NOTICE_SOUND)
+		{
+			AudioEventRTS sound(notice.text);
+			sound.setPosition(&notice.position);
+			TheAudio->addAudioEvent(&sound);
+			return;
+		}
+		if (notice.notice == NOTICE_INFILTRATION)
+		{
+			// As Radar::tryInfiltrationEvent().
+			TheRadar->createEvent(&notice.position, RADAR_EVENT_INFILTRATION);
+			AudioEventRTS sound = TheAudio->getMiscAudio()->m_radarInfiltrationSound;
+			sound.setPlayerIndex(about->getPlayerIndex());
+			TheAudio->addAudioEvent(&sound);
+		}
+		else if (notice.notice == NOTICE_MESSAGE_AT)
+			TheRadar->createEvent(&notice.position, RADAR_EVENT_INFORMATION);
+		TheInGameUI->message(TheGameText->fetch(notice.text.isEmpty() ? "RADAR:Infiltration" : notice.text.str()));
+	}
+
+	// What StealthDetectorUpdate tells the player of the detector, and the player of the unit that it found.
+	static void showStealthRevealed(const ReplicatedStealthRevealed& revealed)
+	{
+		const RadarEventType kind = revealed.own ? RADAR_EVENT_STEALTH_NEUTRALIZED : RADAR_EVENT_STEALTH_DISCOVERED;
+		if (!revealed.own || revealed.trap)
+		{
+			if (!TheRadar->tryEvent(kind, &revealed.position))
+				return;
+		}
+		else
+			TheRadar->createEvent(&revealed.position, kind);
+		const MiscAudio* misc = TheAudio->getMiscAudio();
+		AudioEventRTS sound = revealed.own ? misc->m_stealthNeutralizedSound : misc->m_stealthDiscoveredSound;
+		sound.setPlayerIndex(ThePlayerList->getLocalPlayer()->getPlayerIndex());
+		TheAudio->addAudioEvent(&sound);
+		TheInGameUI->message(TheGameText->fetch(revealed.own ? "MESSAGE:StealthNeutralized" : "MESSAGE:StealthDiscovered"));
+		if (revealed.evaMessage.isNotEmpty() && TheEva != nullptr)
+		{
+			const EvaMessage message = Eva::nameToMessage(revealed.evaMessage);
+			if (message != EVA_Invalid)
+				TheEva->setShouldPlay(message);
+		}
+	}
+
+	// What SpawnBehavior::computeAggregateStates() does in the logic of a game: when one of an angry mob is chosen, all of it is, and
+	// with it the nexus, which takes the orders; the health of the mob shows over its middle.
+	void keepSlavesTogether()
+	{
+		std::map<ObjectID, std::vector<ObjectID> > slaves;
+		for (std::map<ObjectID, ObjectID>::iterator it = m_masters.begin(); it != m_masters.end();)
+		{
+			Object* slave = TheGameLogic->findObjectByID(it->first);
+			if (slave == nullptr || slave->isDestroyed())
+			{
+				it = m_masters.erase(it);
+				continue;
+			}
+			Object* master = it->second != INVALID_ID ? TheGameLogic->findObjectByID(it->second) : nullptr;
+			if (master != nullptr && !slave->isEffectivelyDead())
+			{
+				slaves[it->second].push_back(it->first);
+				for (BehaviorModule** module = slave->getBehaviorModules(); *module != nullptr; ++module)
+				{
+					SlavedUpdateInterface* slaved = (*module)->getSlavedUpdateInterface();
+					if (slaved == nullptr)
+						continue;
+					if (slaved->getSlaverID() != it->second)
+						slaved->onEnslave(master);
+					break;
+				}
+			}
+			++it;
+		}
+		for (std::map<ObjectID, std::vector<ObjectID> >::const_iterator it = m_slaves.begin(); it != m_slaves.end(); ++it)
+			slaves[it->first];	// a master that lost the last of them
+		for (std::map<ObjectID, std::vector<ObjectID> >::iterator it = slaves.begin(); it != slaves.end();)
+		{
+			Object* master = TheGameLogic->findObjectByID(it->first);
+			if (master != nullptr)
+				keepTogether(*master, it->second);
+			if (master == nullptr || it->second.empty())
+				it = slaves.erase(it);
+			else
+				++it;
+		}
+		m_slaves.swap(slaves);
+	}
+
+	static void keepTogether(Object& master, const std::vector<ObjectID>& slaves)
+	{
+		static const NameKeyType key = NAMEKEY("SpawnBehavior");
+		SpawnBehavior* spawner = static_cast<SpawnBehavior*>(master.findUpdateModule(key));
+		if (spawner != nullptr)
+			spawner->friend_setSlavesOnClient(slaves);
+		if (!master.isKindOf(KINDOF_MOB_NEXUS) || slaves.empty() || master.getDrawable() == nullptr)
+			return;
+		Coord3D middle;
+		middle.zero();
+		std::vector<Drawable*> all(1, master.getDrawable());
+		for (size_t i = 0; i < slaves.size(); ++i)
+		{
+			Object* slave = TheGameLogic->findObjectByID(slaves[i]);
+			middle.add(*slave->getPosition());
+			if (slave->getDrawable() != nullptr)
+				all.push_back(slave->getDrawable());
+		}
+		middle.scale(1.0f / static_cast<Real>(slaves.size()));
+		middle.sub(*master.getPosition());
+		master.setHealthBoxOffset(middle);
+
+		size_t selected = 0;
+		for (size_t i = 0; i < all.size(); ++i)
+		{
+			Drawable* drawable = all[i];
+			selected += drawable->isSelected() ? 1 : 0;
+		}
+		// the nexus alone chosen, by a group or an order of the logic, stays alone, as in the game
+		Drawable* drawable = all[0];
+		if (selected == 0 || selected == all.size() || (selected == 1 && drawable->isSelected()))
+			return;
+		GameMessage* msg = master.isLocallyControlled() ? TheMessageStream->appendMessage(GameMessage::MSG_CREATE_SELECTED_GROUP) : nullptr;
+		if (msg != nullptr)
+			msg->appendBooleanArgument(FALSE);
+		for (size_t i = 0; i < all.size(); ++i)
+		{
+			drawable = all[i];
+			if (drawable->isSelected())
+				continue;
+			TheInGameUI->selectDrawable(drawable);
+			TheInGameUI->setDisplayedMaxWarning(FALSE);
+			if (msg != nullptr)
+				msg->appendObjectIDArgument(drawable->getObject()->getID());
+		}
+	}
+
+	// TheSuperHackers @bugfix tedovichka 09/11/2026 What a disguiser, like a bomb truck, poses as on the server: its look
+	// turns over the transition of StealthUpdate, which the client runs, see transitionDisguises(). One that comes into
+	// view disguised shows its disguise at once. A player the client does not know poses as the neutral one, which the
+	// tooltip and the portrait of the disguise can name.
+	void applyDisguise(Object& object, const EntityState& state, bool isNew)
+	{
+		const ThingTemplate* disguise = nullptr;
+		Int playerIndex = -1;
+		if (ReadDisguiseOfDetail(object, state.detail, disguise, playerIndex))
+		{
+			const Player* player = findLocalPlayer(playerIndex);
+			if (player == nullptr)
+				player = ThePlayerList->getNeutralPlayer();
+			if (player == nullptr)
+				disguise = nullptr;
+			else
+				playerIndex = player->getPlayerIndex();
+		}
+		if (ApplyDisguise(object, disguise, playerIndex, isNew))
+			m_disguises.insert(object.getID());
+	}
+
+	// The transition of the look of each disguiser that the server began to disguise or unmask: it fades out, the
+	// drawable turns at the half, and it fades in. After pulseStealth(), whose pulse it overrides meanwhile.
+	void transitionDisguises()
+	{
+		for (std::set<ObjectID>::iterator it = m_disguises.begin(); it != m_disguises.end();)
+		{
+			Object* object = TheGameLogic->findObjectByID(*it);
+			if (object == nullptr || object->isDestroyed() || !StepDisguise(*object))
+				m_disguises.erase(it++);
 			else
 				++it;
 		}
@@ -4528,8 +4914,17 @@ private:
 	std::set<Int> m_unknownSuperweaponOwners;           ///< Players of the server whose superweapons have no player here, logged
 	UnsignedInt m_privateUpdates;
 	std::vector<ReplicatedLaserEvent> m_pendingLasers;
+	std::vector<ReplicatedObjectLook> m_pendingLooks;   ///< Of objects that are not here yet, in the order they came
+	struct GarrisonGun
+	{
+		DrawableID gun;
+		ObjectID building;
+	};
+	std::map<UnsignedInt, GarrisonGun> m_garrisonGuns;   ///< By the id of the server's drawable
 	std::map<UnsignedInt, DrawableID> m_beams;   ///< The beams with no object (ReplicatedBeamEvent): the server's drawable, the client's
 	std::vector<ReplicatedAttachedParticles> m_pendingParticles;
+	std::vector<ReplicatedLogicParticles> m_pendingLogicParticles;
+	LogicParticleMap m_logicParticles;               ///< The systems that the server's logic may end
 	struct PendingSelection
 	{
 		UnsignedInt objectID;
@@ -4537,9 +4932,12 @@ private:
 		PendingSelection() : objectID(0), localFrame(0) {}
 	};
 	std::vector<PendingSelection> m_pendingSelections;
+	std::map<ObjectID, ObjectID> m_masters;               ///< The mob or the stinger site of each soldier who belongs to one
+	std::map<ObjectID, std::vector<ObjectID> > m_slaves;  ///< The other way round, of the last frame
 	std::deque<ReplicatedStreamProjectile> m_pendingStreamProjectiles;
 	std::set<ObjectID> m_logicEffects;  ///< Objects with updates whose effects the client plays, see playLogicEffects()
 	std::map<ObjectID, UnsignedInt> m_collapses;  ///< Dead structures that shake, to the last frame they may wait to fall, see shakeCollapses()
+	std::set<ObjectID> m_disguises;  ///< Disguisers whose look turns, see transitionDisguises()
 	struct Lockon
 	{
 		UnsignedInt localFrame;  ///< Client frame the server's lock-on came in

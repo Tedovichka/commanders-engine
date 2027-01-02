@@ -35,7 +35,9 @@
 #include "GameLogic/Module/SupplyTruckAIUpdate.h"
 #include "GameClient/Color.h"
 #include "GameClient/Drawable.h"
+#include "GameClient/FXList.h"
 #include "GameClient/InGameUI.h"
+#include "GameNetwork/AuthoritativeServer.h"
 #include "GameClient/GameText.h"
 
 
@@ -146,7 +148,14 @@ Bool SupplyCenterDockUpdate::action( Object* docker, Object *drone )
 		}
 	}
 
-	if (value > 0 && getObject()->isLogicallyVisible())
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	// TheSuperHackers @bugfix tedovichka 30/12/2026 As in AutoDepositUpdate: the server asks who may see the building, not
+	// whether it does itself.
+	const Bool showCash = getObject()->isLogicallyVisible() || AuthoritativeServer::isRequested();
+#else
+	const Bool showCash = getObject()->isLogicallyVisible();
+#endif
+	if (value > 0 && showCash)
 	{
 		// OY LOOK!  I AM USING LOCAL PLAYER.  Do not put anything other than TheInGameUI->addFloatingText in the block this controls!!!
 		// Setup info for adding a floating text
@@ -160,7 +169,15 @@ Bool SupplyCenterDockUpdate::action( Object* docker, Object *drone )
 		pos.z = TheTerrainLogic->getGroundHeight(pos.x, pos.y);//dockerPos->z + docker->getGeometryInfo().getHeight();
 		Color color = ownerPlayer->getPlayerColor() | GameMakeColor( 0, 0, 0, 230 );
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		AuthoritativeServer::setFloatingTextSource( getObject() );
+		if( TheMoneyTextRecorder != nullptr )
+			TheMoneyTextRecorder( static_cast<Int>( value ), ownerPlayer, FALSE );
+#endif
 		TheInGameUI->addFloatingText(moneys, &pos, color);
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		AuthoritativeServer::setFloatingTextSource( nullptr );
+#endif
 	}
 
 

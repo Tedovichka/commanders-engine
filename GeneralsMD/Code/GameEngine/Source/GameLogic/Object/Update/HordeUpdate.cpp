@@ -35,6 +35,7 @@
 #include "Common/ThingTemplate.h"
 #include "Common/Upgrade.h"
 #include "Common/Xfer.h"
+#include "Common/GameRules.h"
 #include "Common/BitFlagsIO.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/Weapon.h"
@@ -265,10 +266,24 @@ UpdateSleepTime HordeUpdate::update()
 
 		PartitionFilterHordeMember hmFilter(getObject(), md);
 		PartitionFilter *filters[] = { &hmFilter, nullptr };
-		SimpleObjectIterator *iter = ThePartitionManager->iterateObjectsInRange(getObject(), md->m_minDist, FROM_BOUNDINGSPHERE_3D, filters);
+		// TheSuperHackers @bugfix tedovichka 30/12/2026 The rule BattleRules: a true member rubs off as far as RubOffRadius says.
+		// Zero Hour looks no further than Radius, which is half of it.
+		const Bool wholeRubOff = GameRules::has(GameRules::BATTLE_RULES) && md->m_rubOffRadius > md->m_minDist;
+		SimpleObjectIterator *iter = ThePartitionManager->iterateObjectsInRange(getObject(), wholeRubOff ? md->m_rubOffRadius : md->m_minDist, FROM_BOUNDINGSPHERE_3D, filters);
 		MemoryPoolObjectHolder hold(iter);
 
-		if ((iter->getCount() >= md->m_minCount - 1) )//we really are in the thick part of the horde
+		Int inside = iter->getCount();
+		if (wholeRubOff)
+		{
+			inside = 0;
+			for (Object* other = iter->first(); other; other = iter->next())
+			{
+				if (ThePartitionManager->getDistanceSquared(getObject(), other, FROM_BOUNDINGSPHERE_3D) <= sqr(md->m_minDist))
+					++inside;
+			}
+		}
+
+		if ((inside >= md->m_minCount - 1) )//we really are in the thick part of the horde
 		{
 			m_inHorde = TRUE;
 			m_trueHordeMember = TRUE;

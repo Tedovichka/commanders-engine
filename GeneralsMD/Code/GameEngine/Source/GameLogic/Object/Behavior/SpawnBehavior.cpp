@@ -317,6 +317,12 @@ Object* SpawnBehavior::getClosestSlave( const Coord3D *pos )
 }
 
 // ------------------------------------------------------------------------------------------------
+Int SpawnBehavior::getSlaveIndex( ObjectID slave ) const
+{
+	return static_cast<Int>( std::distance( m_spawnIDs.begin(), std::find( m_spawnIDs.begin(), m_spawnIDs.end(), slave ) ) );
+}
+
+// ------------------------------------------------------------------------------------------------
 void SpawnBehavior::orderSlavesToAttackTarget( Object *target, Int maxShotsToFire, CommandSourceType cmdSource )
 {
 	for( objectIDListIterator it = m_spawnIDs.begin(); it != m_spawnIDs.end(); ++it )

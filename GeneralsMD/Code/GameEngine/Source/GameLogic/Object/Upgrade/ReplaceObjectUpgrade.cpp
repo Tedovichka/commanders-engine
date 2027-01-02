@@ -38,7 +38,11 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/CreateModule.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/Squad.h"
 #include "GameClient/InGameUI.h"
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+#include "GameNetwork/AuthoritativeServer.h"
+#endif
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
@@ -92,6 +96,12 @@ void ReplaceObjectUpgrade::upgradeImplementation()
 
 		Drawable* selectedDrawable = TheInGameUI->getFirstSelectedDrawable();
 		oldObjectSelected = selectedDrawable && selectedDrawable->getID() == me->getDrawable()->getID();
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		// TheSuperHackers @bugfix tedovichka 30/12/2026 Nothing is selected on the screen of the server, but it knows what its
+		// player selected. The client of the player selects the new building and gets the group with it.
+		if (AuthoritativeServer::isRequested())
+			oldObjectSelected = me->getControllingPlayer()->hasSelected(me);
+#endif
 		oldObjectSquadNumber = me->getControllingPlayer()->getSquadNumberForObject(me);
 
 		// Remove us first since occupation of cells is apparently not a refcount, but a flag.  If I don't remove, then the new
@@ -117,6 +127,21 @@ void ReplaceObjectUpgrade::upgradeImplementation()
 	if( replacementObject->getControllingPlayer() )
 	{
 		replacementObject->getControllingPlayer()->onStructureConstructionComplete(nullptr, replacementObject, FALSE);
+
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		if (AuthoritativeServer::isRequested())
+		{
+			Player* player = replacementObject->getControllingPlayer();
+			if (oldObjectSelected)
+				AuthoritativeServer::recordSelection(*replacementObject);
+			if (oldObjectSquadNumber != NO_HOTKEY_SQUAD && player->getHotkeySquad(oldObjectSquadNumber) != nullptr)
+			{
+				player->getHotkeySquad(oldObjectSquadNumber)->addObject(replacementObject);
+				AuthoritativeServer::recordGroupsChanged(*player);
+			}
+			return;
+		}
+#endif
 
 		// TheSuperHackers @bugfix Stubbjax 26/05/2025 If the old object was selected, select the new one.
 		if (oldObjectSelected)

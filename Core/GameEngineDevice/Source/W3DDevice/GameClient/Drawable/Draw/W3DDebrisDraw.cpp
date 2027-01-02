@@ -60,6 +60,13 @@ W3DDebrisDraw::W3DDebrisDraw(Thing *thing, const ModuleData* moduleData) : DrawM
 	m_frames = 0;
 	m_shadow = nullptr;
 	m_finalStop = false;
+	m_lookKey = 0;
+}
+
+//-------------------------------------------------------------------------------------------------
+void W3DDebrisDraw::updateLookKey()
+{
+	m_lookKey = m_modelName.isEmpty() ? 0u : lookKeyOf(m_modelName, m_animInitial, m_animFlying, m_finalStop ? AsciiString("STOP") : m_animFinal);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -143,6 +150,7 @@ void W3DDebrisDraw::setModelName(AsciiString name, Color color, ShadowType t)
 		// save the model name and color
 		m_modelName = name;
 		m_modelColor = color;
+		updateLookKey();
 
 	}
 }
@@ -176,7 +184,7 @@ void W3DDebrisDraw::setAnimNames(AsciiString initial, AsciiString flying, AsciiS
 	m_animInitial = initial;
 	m_animFlying = flying;
 	m_animFinal = finalAnim;
-
+	updateLookKey();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -319,6 +327,7 @@ void W3DDebrisDraw::xfer( Xfer *xfer )
 
 	// final stop
 	xfer->xferBool( &m_finalStop );
+	updateLookKey();
 
 }
 

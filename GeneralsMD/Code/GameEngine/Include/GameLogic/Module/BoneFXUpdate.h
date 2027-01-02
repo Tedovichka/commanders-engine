@@ -247,6 +247,8 @@ public:
 	/// On a client of the authoritative server, which runs no logic, once a frame: the particle systems
 	/// at the bones, which are for the eyes only. The server plays the effects and makes the objects.
 	void friend_updateParticlesOnClient();
+	/// The same for a new state of the body. One that comes into sight in that state does not play what plays only once.
+	void friend_showStateOnClient( BodyDamageType oldState, BodyDamageType newState, Bool cameIntoSight );
 #endif
 
 protected:

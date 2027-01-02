@@ -168,7 +168,9 @@ void SpecialPowerStore::parseSpecialPowerDefinition( INI *ini )
 	{
 		if (specialPower)
 		{
-			throw INI_INVALID_DATA;
+			// A patch (INI::addAfter) edits the power in place.
+			if (ini->getLoadType() != INI_LOAD_MULTIFILE)
+				throw INI_INVALID_DATA;
 		}
 		else
 		{
@@ -202,11 +204,46 @@ void SpecialPowerStore::parseSpecialPowerDefinition( INI *ini )
 	{ "ViewObjectDuration",				INI::parseDurationUnsignedInt,		nullptr,	offsetof( SpecialPowerTemplate, m_viewObjectDuration ) },
 	{ "ViewObjectRange",					INI::parseReal,										nullptr,	offsetof( SpecialPowerTemplate, m_viewObjectRange ) },
 	{ "RadiusCursorRadius",				INI::parseReal,										nullptr,	offsetof( SpecialPowerTemplate, m_radiusCursorRadius ) },
+	{ "UpgradeRadiusCursorRadius",	SpecialPowerTemplate::parseUpgradeRadiusCursorRadius,	nullptr,	offsetof( SpecialPowerTemplate, m_upgradeRadiusCursorRadius ) },
 	{ "ShortcutPower",						INI::parseBool,										nullptr, offsetof( SpecialPowerTemplate, m_shortcutPower ) },
+	{ "AIFiresWhenReady",					INI::parseBool,										nullptr, offsetof( SpecialPowerTemplate, m_aiFiresWhenReady ) },
 	{ "AcademyClassify",					INI::parseIndexList,			TheAcademyClassificationTypeNames, offsetof( SpecialPowerTemplate, m_academyClassificationType ) },
 	{ nullptr,	nullptr, nullptr,	0 }
 
 };
+
+//-------------------------------------------------------------------------------------------------
+// TheSuperHackers @feature tedovichka 29/12/2026 A power whose area a talent widens shows the wider circle: the player who has
+// all the sciences of an entry sees its radius, the first such entry of the file. From Zero Hour Reforged
+// (github.com/olcayseygan/CnCGeneralsZH-Reforged, GPL-3.0).
+void SpecialPowerTemplate::parseUpgradeRadiusCursorRadius( INI *ini, void *instance, void *store, const void *userData )
+{
+	std::vector<AsciiString> tokens;
+	for( const char *token = ini->getNextTokenOrNull(); token != nullptr; token = ini->getNextTokenOrNull() )
+		tokens.push_back( token );
+	if( tokens.size() < 2 )
+		throw INI_INVALID_DATA;
+	UpgradeRadius upgrade;
+	for( size_t i = 0; i + 1 < tokens.size(); ++i )
+		upgrade.m_sciences.push_back( INI::scanScience( tokens[ i ].str() ) );
+	upgrade.m_radius = INI::scanReal( tokens.back().str() );
+	static_cast<std::vector<UpgradeRadius> *>( store )->push_back( upgrade );
+}
+
+//-------------------------------------------------------------------------------------------------
+Real SpecialPowerTemplate::getRadiusCursorRadius( const Player *player ) const
+{
+	const std::vector<UpgradeRadius>& upgrades = getFO()->m_upgradeRadiusCursorRadius;
+	for( size_t i = 0; player != nullptr && i < upgrades.size(); ++i )
+	{
+		Bool all = TRUE;
+		for( size_t s = 0; s < upgrades[ i ].m_sciences.size(); ++s )
+			all = all && player->hasScience( upgrades[ i ].m_sciences[ s ] );
+		if( all )
+			return upgrades[ i ].m_radius;
+	}
+	return getRadiusCursorRadius();
+}
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
@@ -223,6 +260,7 @@ SpecialPowerTemplate::SpecialPowerTemplate()
 	m_viewObjectRange = 0;
 	m_radiusCursorRadius = 0;
 	m_shortcutPower = FALSE;
+	m_aiFiresWhenReady = FALSE;
 
 }
 
@@ -307,6 +345,15 @@ const SpecialPowerTemplate *SpecialPowerStore::getSpecialPowerTemplateByIndex( U
 
 //-------------------------------------------------------------------------------------------------
 /** Return the size of the store (WB) */
+//-------------------------------------------------------------------------------------------------
+Bool SpecialPowerStore::isAnyFiredByAIWhenReady() const
+{
+	for( size_t i = 0; i < m_specialPowerTemplates.size(); ++i )
+		if( m_specialPowerTemplates[ i ]->isFiredByAIWhenReady() )
+			return TRUE;
+	return FALSE;
+}
+
 //-------------------------------------------------------------------------------------------------
 Int SpecialPowerStore::getNumSpecialPowers()
 {

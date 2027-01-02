@@ -111,6 +111,7 @@ public:
 	virtual Bool maySpawnSelfTaskAI( Real maxSelfTaskersRatio ) = 0;
 	virtual void onSpawnDeath( ObjectID deadSpawn, DamageInfo *damageInfo ) = 0;
 	virtual Object* getClosestSlave( const Coord3D *pos ) = 0;
+	virtual Int getSlaveIndex( ObjectID slave ) const = 0;	///< its place among the slaves, oldest first
 	virtual void orderSlavesToAttackTarget( Object *target, Int maxShotsToFire, CommandSourceType cmdSource ) = 0;
 	virtual void orderSlavesToAttackPosition( const Coord3D *pos, Int maxShotsToFire, CommandSourceType cmdSource ) = 0;
 	virtual CanAttackResult getCanAnySlavesAttackSpecificTarget( AbleToAttackType attackType, const Object *target, CommandSourceType cmdSource ) = 0;
@@ -167,6 +168,7 @@ public:
 	virtual Bool maySpawnSelfTaskAI( Real maxSelfTaskersRatio ) override;
 	virtual void onSpawnDeath( ObjectID deadSpawn, DamageInfo *damageInfo ) override;	///< Something we spawned and set up to tell us it died just died.
 	virtual Object* getClosestSlave( const Coord3D *pos ) override;
+	virtual Int getSlaveIndex( ObjectID slave ) const override;
 	virtual void orderSlavesToAttackTarget( Object *target, Int maxShotsToFire, CommandSourceType cmdSource ) override;
 	virtual void orderSlavesToAttackPosition( const Coord3D *pos, Int maxShotsToFire, CommandSourceType cmdSource ) override;
 	virtual CanAttackResult getCanAnySlavesAttackSpecificTarget( AbleToAttackType attackType, const Object *target, CommandSourceType cmdSource ) override;
@@ -187,6 +189,12 @@ public:
 	void startSpawning();	///< Whoever owns this module may want to turn it on
 
 	void computeAggregateStates();
+	/// TheSuperHackers @bugfix tedovichka 30/12/2026 For the client of a server, whose logic makes no slaves: those that came.
+	void friend_setSlavesOnClient( const std::vector<ObjectID>& slaves )
+	{
+		m_spawnIDs.assign( slaves.begin(), slaves.end() );
+		m_spawnCount = static_cast<Int>( slaves.size() );
+	}
 //	void notifySelfTasking( Bool isSelfTasking );
 
 private:

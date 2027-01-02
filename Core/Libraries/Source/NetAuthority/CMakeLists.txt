@@ -23,6 +23,7 @@ set(NETAUTHORITY_SRC
     InterestManager.h
     LatencySimulator.cpp
     LatencySimulator.h
+    MatchRecord.h
     MatchWaits.cpp
     MatchWaits.h
     MotionTracker.cpp

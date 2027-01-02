@@ -399,6 +399,10 @@ private:
 	bool onBoardEvenly(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
 	bool onSetQueueLock(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
 	bool onGarrisonEvenly(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
+	bool onSetStance(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
+	bool onSetRepeatUnit(GameMessage *msg);
+	bool onTransferMoney(GameMessage *msg);
+	bool onPlaceSignal(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
 #ifdef ALLOW_SURRENDER
 	bool onDoSurrender(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
 	bool onPickUpPrisoner(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);

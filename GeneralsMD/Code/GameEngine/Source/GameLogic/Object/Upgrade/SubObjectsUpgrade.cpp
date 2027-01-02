@@ -101,6 +101,13 @@ void SubObjectsUpgrade::upgradeImplementation()
 		return;
 	}
 
+	friend_showParts();
+}
+
+//-------------------------------------------------------------------------------------------------
+void SubObjectsUpgrade::friend_showParts()
+{
+	const SubObjectsUpgradeModuleData *data = getSubObjectsUpgradeModuleData();
 	Object *obj = getObject();
 	Drawable *draw = obj->getDrawable();
 	if( draw )

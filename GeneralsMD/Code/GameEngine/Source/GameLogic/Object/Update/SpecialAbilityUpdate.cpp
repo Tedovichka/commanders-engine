@@ -30,6 +30,7 @@
 #include "PreRTS.h" // This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/GameAudio.h"
+#include "Common/GameRules.h"
 #include "Common/GlobalData.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
@@ -63,6 +64,20 @@
 #include "GameLogic/Module/StickyBombUpdate.h"
 #include "GameLogic/Module/StealthUpdate.h"
 #include "GameLogic/Module/ContainModule.h"
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+#include "GameNetwork/AuthoritativeServer.h"
+#include "GameNetwork/NetAuthorityEngine.h"
+#endif
+
+/// With the rule CapturesShow: a stealthed building that cloaked again in the middle of its capture broke the capture off.
+static void keepRevealed( Object *target )
+{
+  StealthUpdate *stealth = target != nullptr && GameRules::has(GameRules::CAPTURES_SHOW) ? target->getStealth() : nullptr;
+  if( stealth == nullptr )
+    return;
+  stealth->keepDetected( 3 );
+  target->setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_DETECTED ) );
+}
 
 
 
@@ -592,6 +607,14 @@ Bool SpecialAbilityUpdate::isPowerCurrentlyInUse( const CommandButton *command )
 }
 
 //-------------------------------------------------------------------------------------------------
+ObjectID SpecialAbilityUpdate::getCaptureTarget() const
+{
+	const SpecialPowerType type = getSpecialAbilityUpdateModuleData()->m_specialPowerTemplate->getSpecialPowerType();
+	const Bool captures = type == SPECIAL_INFANTRY_CAPTURE_BUILDING || type == SPECIAL_BLACKLOTUS_CAPTURE_BUILDING;
+	return m_active && captures ? m_targetID : INVALID_ID;
+}
+
+//-------------------------------------------------------------------------------------------------
 void SpecialAbilityUpdate::onExit( Bool cleanup )
 {
   const SpecialAbilityUpdateModuleData* data = getSpecialAbilityUpdateModuleData();
@@ -1029,11 +1052,9 @@ void SpecialAbilityUpdate::startPreparation()
       if (draw)
         draw->setAnimationCompletionTime(data->m_preparationFrames);
 
+      keepRevealed( target );
       //Warn the victim so he might have a chance to react!
-      if( target && target->isLocallyViewed() )
-      {
-        TheEva->setShouldPlay( EVA_BuildingBeingStolen );
-      }
+      Eva::tellOwner( target, EVA_BuildingBeingStolen );
       TheRadar->tryInfiltrationEvent( target );
 
       break;
@@ -1064,11 +1085,11 @@ void SpecialAbilityUpdate::startPreparation()
                                                        MAKE_MODELCONDITION_MASK( MODELCONDITION_FIRING_A ) );
         }
 
+        if( spTemplate->getSpecialPowerType() == SPECIAL_BLACKLOTUS_CAPTURE_BUILDING )
+          keepRevealed( target );
         //Warn the victim so he might have a chance to react!
-        if( spTemplate->getSpecialPowerType() == SPECIAL_BLACKLOTUS_CAPTURE_BUILDING && target && target->isLocallyViewed() )
-        {
-          TheEva->setShouldPlay( EVA_BuildingBeingStolen );
-        }
+        if( spTemplate->getSpecialPowerType() == SPECIAL_BLACKLOTUS_CAPTURE_BUILDING )
+        	Eva::tellOwner( target, EVA_BuildingBeingStolen );
         TheRadar->tryInfiltrationEvent( target );
 
       }
@@ -1173,6 +1194,7 @@ Bool SpecialAbilityUpdate::continuePreparation()
         //It's been captured by a colleague, so cancel!
         return false;
       }
+      keepRevealed( target );
 
       //Specialized code that specifically creates and looks up a laser update.
       for( std::list<ObjectID>::iterator it = m_specialObjectIDList.begin(); it != m_specialObjectIDList.end(); ++it )
@@ -1207,6 +1229,7 @@ Bool SpecialAbilityUpdate::continuePreparation()
         //It's been captured by a colleague, so cancel!
         return false;
       }
+      keepRevealed( target );
 
       if (data->m_doCaptureFX)
       {
@@ -1219,6 +1242,10 @@ Bool SpecialAbilityUpdate::continuePreparation()
           Real denominator = MAX(1, data->m_preparationFrames);
           Real increment = 1.0f - ((Real)m_prepFrames / denominator );
           m_captureFlashPhase += increment / 3.0f;
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+          if (GameRules::has(GameRules::CAPTURES_SHOW) && m_prepFrames % CAPTURE_REPORT_FRAMES == 0)
+            AuthoritativeServer::recordCapture(*target, *getObject(), increment, 1.0f / denominator, FALSE);
+#endif
 
           Bool thisPhase = ( ((Int)m_captureFlashPhase) & 1 );// are we in a flashy phase this frame?
 
@@ -1409,7 +1436,7 @@ void SpecialAbilityUpdate::triggerAbilityEffect()
           }
 #endif
 
-          ParticleSystem *sys = TheParticleSystemManager->createParticleSystem(tmp);
+          ParticleSystem *sys = TheParticleSystemManager->createLogicParticleSystem(tmp);
           if (sys)
           {
             Coord3D offs = {0,0,0};
@@ -1460,12 +1487,13 @@ void SpecialAbilityUpdate::triggerAbilityEffect()
       }
 
       //Play the "building stolen" EVA event if the local player is the victim!
-      if( target && target->isLocallyViewed() )
-      {
-        TheEva->setShouldPlay( EVA_BuildingStolen );
-      }
+      Eva::tellOwner( target, EVA_BuildingStolen );
 
       target->defect( object->getControllingPlayer()->getDefaultTeam(), 1); // one frame of flash!
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+      if (GameRules::has(GameRules::CAPTURES_SHOW))
+        AuthoritativeServer::recordCapture(*target, *object, 1.0f, 0.0f, TRUE);
+#endif
 
       SpecialPowerModuleInterface *spmInterface = getMySPM();
       if (spmInterface && spTemplate->getSpecialPowerType() == SPECIAL_BLACKLOTUS_CAPTURE_BUILDING )
@@ -1510,10 +1538,7 @@ void SpecialAbilityUpdate::triggerAbilityEffect()
             controller->getScoreKeeper()->addMoneyEarned( cash );
 
           //Play the "cash stolen" EVA event if the local player is the victim!
-          if( target && target->isLocallyViewed() )
-          {
-            TheEva->setShouldPlay( EVA_CashStolen );
-          }
+          Eva::tellOwner( target, EVA_CashStolen );
 
           //Display cash income floating over the blacklotus
           UnicodeString moneyString;
@@ -1521,12 +1546,20 @@ void SpecialAbilityUpdate::triggerAbilityEffect()
           Coord3D pos;
           pos.set( *object->getPosition() );
           pos.z += 20.0f; //add a little z to make it show up above the unit.
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+          if( TheMoneyTextRecorder != nullptr )
+          	TheMoneyTextRecorder( static_cast<Int>( cash ), object->getControllingPlayer(), FALSE );
+#endif
           TheInGameUI->addFloatingText( moneyString, &pos, GameMakeColor( 0, 255, 0, 255 ) );
 
           //Display cash lost floating over the target
           moneyString.format( TheGameText->fetch( "GUI:LoseCash" ), cash );
           pos.set( *target->getPosition() );
           pos.z += 30.0f; //add a little z to make it show up above the unit.
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+          if( TheMoneyTextRecorder != nullptr )
+          	TheMoneyTextRecorder( -static_cast<Int>( cash ), target->getControllingPlayer(), FALSE );
+#endif
           TheInGameUI->addFloatingText( moneyString, &pos, GameMakeColor( 255, 0, 0, 255 ) );
         }
       }

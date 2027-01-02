@@ -389,7 +389,7 @@ uint32_t InterestManager::hashViews() const
 			hashValue(hash, state.pitch);
 			hashValue(hash, state.roll);
 			hashValue(hash, state.shot);
-			hashValue(hash, state.supply);
+			hashValue(hash, state.detail);
 			hashValue(hash, state.visionSpiedBy);
 		}
 	}

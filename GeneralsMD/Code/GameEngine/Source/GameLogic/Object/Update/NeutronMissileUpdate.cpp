@@ -43,6 +43,7 @@
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 
+#include "GameClient/ClientRandomValue.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/FXList.h"
 #include "GameClient/InGameUI.h"
@@ -462,6 +463,10 @@ void NeutronMissileUpdate::detonate()
 {
 	m_deliveryDecal.clear();
 	Object* obj = getObject();
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	if( TheSuperweaponHitRecorder != nullptr )
+		TheSuperweaponHitRecorder( obj->getControllingPlayer(), *obj->getPosition(), FALSE );
+#endif
 	// kill it (vs destroying it) so that its Die modules are called
 	obj->kill();
 	m_state = DEAD;
@@ -531,6 +536,32 @@ UpdateSleepTime NeutronMissileUpdate::update()
 		getObject()->onCollide(nullptr, getObject()->getPosition(), &normal);
 	}
 	return UPDATE_SLEEP_NONE;
+}
+
+//-------------------------------------------------------------------------------------------------
+void NeutronMissileUpdate::friend_shakeOnClient()
+{
+	const NeutronMissileUpdateModuleData* d = getNeutronMissileUpdateModuleData();
+	Drawable* draw = getObject()->getDrawable();
+	if (draw == nullptr || d->m_specialSpeedTime == 0 || d->m_specialJitterDistance <= 0.0f)
+		return;
+	const UnsignedInt now = TheGameLogic->getFrame();
+	if (m_frameAtLaunch == 0)
+		m_frameAtLaunch = now;
+	const UnsignedInt elapsed = now - m_frameAtLaunch;
+	if (elapsed > d->m_specialSpeedTime)
+		return;
+	if (elapsed == d->m_specialSpeedTime)
+	{
+		draw->setInstanceMatrix(nullptr);
+		return;
+	}
+	const Real amplitude = (1.0f - INT_TO_REAL(elapsed) / INT_TO_REAL(d->m_specialSpeedTime)) * d->m_specialJitterDistance;
+	const Vector3 across = getObject()->getTransformMatrix()->Rotate_Vector(
+		Vector3(0.0f, GameClientRandomValueReal(-1.0f, 1.0f) * amplitude, GameClientRandomValueReal(-1.0f, 1.0f) * amplitude));
+	Matrix3D shake(1);
+	shake.Translate(across);
+	draw->setInstanceMatrix(&shake);
 }
 
 // ------------------------------------------------------------------------------------------------

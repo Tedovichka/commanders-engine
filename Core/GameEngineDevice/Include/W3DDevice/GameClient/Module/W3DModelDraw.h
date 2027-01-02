@@ -300,6 +300,8 @@ public:
 	StaticGameLODLevel								m_minLODRequired;				///< minumum game LOD level necessary to use this module.
 	ModelConditionFlags								m_ignoreConditionStates;
 	Bool															m_okToChangeModelColor;
+	Bool															m_stabilizedTurretPitch;	///< StabilizedTurretPitch: the pitch of the logic against level ground, whatever the tilt of the drawn hull
+	Real															m_barrelArtPitch;					///< BarrelArtPitch, with it: how far above level the mesh of the barrel is modelled
 	Bool															m_animationsRequirePower;///< Should UnderPowered disable type pause animations in this draw module?
 #ifdef CACHE_ATTACH_BONE
 	mutable Bool											m_attachToDrawableBoneOffsetValid;

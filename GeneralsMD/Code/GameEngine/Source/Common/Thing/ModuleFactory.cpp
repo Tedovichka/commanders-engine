@@ -127,6 +127,7 @@
 #include "GameLogic/Module/DeployStyleAIUpdate.h"
 #include "GameLogic/Module/AssaultTransportAIUpdate.h"
 #include "GameLogic/Module/HeightDieUpdate.h"
+#include "GameLogic/Module/IdleHackerUpdate.h"
 #include "GameLogic/Module/HordeUpdate.h"
 #include "GameLogic/Module/JetAIUpdate.h"
 #include "GameLogic/Module/LaserUpdate.h"
@@ -409,6 +410,7 @@ void ModuleFactory::init()
 	addModule( FloatUpdate );
 	addModule( TensileFormationUpdate );
 	addModule( HeightDieUpdate );
+	addModule( IdleHackerUpdate );
 	addModule( ChinookAIUpdate );
 	addModule( JetAIUpdate );
 	addModule( AIUpdateInterface );

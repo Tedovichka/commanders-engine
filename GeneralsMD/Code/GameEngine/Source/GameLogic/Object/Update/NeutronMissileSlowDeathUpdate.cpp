@@ -72,6 +72,7 @@ NeutronMissileSlowDeathBehaviorModuleData::NeutronMissileSlowDeathBehaviorModule
 	}
 	m_scorchSize = 0.0f;
 	m_fxList		 = nullptr;
+	m_blastFrontSpeed = 0.0f;
 
 }
 
@@ -86,6 +87,7 @@ NeutronMissileSlowDeathBehaviorModuleData::NeutronMissileSlowDeathBehaviorModule
 	{
 		{ "ScorchMarkSize", INI::parseReal, nullptr, offsetof( NeutronMissileSlowDeathBehaviorModuleData, m_scorchSize ) },
 		{ "FXList",					INI::parseFXList, nullptr, offsetof( NeutronMissileSlowDeathBehaviorModuleData, m_fxList ) },
+		{ "BlastFrontSpeed", INI::parseVelocityReal, nullptr, offsetof( NeutronMissileSlowDeathBehaviorModuleData, m_blastFrontSpeed ) },
 
 		{ "Blast1Enabled", INI::parseBool, nullptr, offsetof( NeutronMissileSlowDeathBehaviorModuleData, m_blastInfo[ NEUTRON_BLAST_1 ].enabled ) },
 		{ "Blast1Delay", INI::parseDurationReal, nullptr, offsetof( NeutronMissileSlowDeathBehaviorModuleData, m_blastInfo[ NEUTRON_BLAST_1 ].delay ) },
@@ -262,11 +264,28 @@ UpdateSleepTime NeutronMissileSlowDeathBehavior::update()
 				(currFrame - m_activationFrame > modData->m_blastInfo[ i ].delay) )
 		{
 
-			// do the blast
-			doBlast( &modData->m_blastInfo[ i ] );
+			// TheSuperHackers @feature tedovichka 29/12/2026 With BlastFrontSpeed the ring of the blast travels out from the middle and
+			// hits each thing once, as it gets there. The last frame takes all that is left, a big structure whose middle lies past the
+			// outer radius among it. From Zero Hour Reforged (github.com/olcayseygan/CnCGeneralsZH-Reforged, GPL-3.0).
+			if( modData->m_blastFrontSpeed > 0.0f )
+			{
+				Real ringOuter = modData->m_blastFrontSpeed * ( currFrame - m_activationFrame - modData->m_blastInfo[ i ].delay );
+				const Bool finished = ringOuter >= modData->m_blastInfo[ i ].outerRadius;
+				if( finished )
+					ringOuter = 1.0e9f;
+				doBlast( &modData->m_blastInfo[ i ], ringOuter, &m_hitObjects[ i ] );
+				m_completedBlasts[ i ] = finished;
+				if( finished )
+					m_hitObjects[ i ].clear();
+			}
+			else
+			{
+				// do the blast
+				doBlast( &modData->m_blastInfo[ i ] );
 
-			// mark this blast as complete now
-			m_completedBlasts[ i ] = TRUE;
+				// mark this blast as complete now
+				m_completedBlasts[ i ] = TRUE;
+			}
 
 		}
 
@@ -328,7 +347,7 @@ static void debugDrawBlastRadii( Object *missile, const BlastInfo *blastInfo, Re
 // ------------------------------------------------------------------------------------------------
 /** Do a single blast for the bomb */
 // ------------------------------------------------------------------------------------------------
-void NeutronMissileSlowDeathBehavior::doBlast( const BlastInfo *blastInfo )
+void NeutronMissileSlowDeathBehavior::doBlast( const BlastInfo *blastInfo, Real ringOuter, std::vector<ObjectID> *hit )
 {
 
 	// sanity
@@ -353,6 +372,15 @@ void NeutronMissileSlowDeathBehavior::doBlast( const BlastInfo *blastInfo )
 	// TheSuperHackers @todo Optimize this function. Iterates through the blasts even if they apply zero damage.
 	if( blastInfo->outerRadius )
 	{
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		if( TheFoliageHitRecorder != nullptr )
+		{
+			const Real reach = min( ringOuter, blastInfo->outerRadius );
+			TheFoliageHitRecorder( *missilePos, reach, FALSE );
+			if( blastInfo->innerRadius > 0.0f )
+				TheFoliageHitRecorder( *missilePos, min( reach, blastInfo->innerRadius ), TRUE );
+		}
+#endif
 #if defined(RTS_DEBUG)
 		if( TheGlobalData->m_debugProjectilePath && (blastInfo->maxDamage > 0.0f || blastInfo->minDamage > 0.0f) )
 		{
@@ -405,6 +433,17 @@ void NeutronMissileSlowDeathBehavior::doBlast( const BlastInfo *blastInfo )
 			forceVector.scale(0.5f);
 #endif
 
+			// Only what the ring has reached and has not hit yet.
+			if( hit != nullptr )
+			{
+				if( forceVector.length() > ringOuter )
+					continue;
+				const std::vector<ObjectID>::iterator slot = std::lower_bound( hit->begin(), hit->end(), other->getID() );
+				if( slot != hit->end() && *slot == other->getID() )
+					continue;
+				hit->insert( slot, other->getID() );
+			}
+
 			// try to topple other object
 			other->topple( &forceVector, blastInfo->toppleSpeed, TOPPLE_OPTIONS_NO_BOUNCE |
 																													 TOPPLE_OPTIONS_NO_FX );
@@ -440,6 +479,10 @@ void NeutronMissileSlowDeathBehavior::doBlast( const BlastInfo *blastInfo )
 				if( m_scorchPlaced == FALSE )
 				{
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+					if( TheScorchRecorder != nullptr )
+						TheScorchRecorder( *missilePos, modData->m_scorchSize, SCORCH_1 );
+#endif
 					TheGameClient->addScorch( missilePos, modData->m_scorchSize, SCORCH_1 );
 					m_scorchPlaced = TRUE;
 
@@ -552,7 +595,7 @@ void NeutronMissileSlowDeathBehavior::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 1;
+	XferVersion currentVersion = 2;	// 2: what the travelling rings have hit
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -584,6 +627,12 @@ void NeutronMissileSlowDeathBehavior::xfer( Xfer *xfer )
 
 	// scorch placed
 	xfer->xferBool( &m_scorchPlaced );
+
+	if( version >= 2 )
+	{
+		for( i = 0; i < maxNeutronBlasts; ++i )
+			xfer->xferSTLObjectIDVector( &m_hitObjects[ i ] );
+	}
 
 }
 

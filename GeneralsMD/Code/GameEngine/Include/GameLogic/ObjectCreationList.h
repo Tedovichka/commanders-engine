@@ -41,6 +41,8 @@ class ObjectCreationList;
 class ObjectCreationListStore;
 class INI;
 class Object;
+class FXList;
+enum ShadowType CPP_11(: Int);
 
 //-------------------------------------------------------------------------------------------------
 /**
@@ -94,6 +96,15 @@ public:
 		object, or using the existing one.
 	*/
 	virtual Object* create( const Object* primaryObj, const Coord3D *primary, const Coord3D *secondary, Bool createOwner, UnsignedInt lifetimeFrames = 0 ) const;
+
+	/// True if this nugget throws the primary object itself around instead of creating something.
+	virtual Bool movesPrimary() const { return FALSE; }
+
+	/// True if all it leaves is wreckage, debris or a hulk, that lies where it is run and has not the primary's speed.
+	virtual Bool isWreckage() const { return FALSE; }
+
+	/// True if it launches a created object hard, as a debris copy of a whole vehicle is thrown.
+	virtual Bool launchesBody() const { return FALSE; }
 };
 EMPTY_DTOR(ObjectCreationNugget)
 
@@ -131,6 +142,10 @@ public:
 	void clear();
 
 	void addObjectCreationNugget(ObjectCreationNugget* nugget);
+
+	Bool movesPrimary() const;		///< True if some nugget throws the primary object itself.
+	Bool isWreckageOnly() const;	///< True if every nugget leaves wreckage only, so that the list may run later and elsewhere.
+	Bool launchesBody() const;		///< True if some nugget launches a created object hard.
 
 	// Kris: August 23, 2003
 	// All OCLs return the first object that is created (or null if not applicable).
@@ -213,6 +228,23 @@ private:
 	ObjectCreationNuggetVector m_nuggets;
 
 };
+
+//-------------------------------------------------------------------------------------------------
+/// TheSuperHackers @bugfix tedovichka 30/12/2026 How a piece of debris looks. The logic gives the object, GenericDebris for
+/// every one, the model and the animations that a list names, on its drawable only: a client of the server, which gets the
+/// object, knew neither and drew nothing. The server sends the key of the names (DebrisDrawInterface::getLookKey), and the
+/// client finds here what the lists of its data have under it.
+struct DebrisLook
+{
+	AsciiString model;
+	AsciiString initialAnim;
+	AsciiString flyingAnim;
+	AsciiString finalAnim;
+	const FXList* finalFX;
+	ShadowType shadow;
+	Bool ownersColor;
+};
+const DebrisLook* FindDebrisLook(UnsignedInt key);
 
 // EXTERNALS //////////////////////////////////////////////////////////////////////////////////////
 extern ObjectCreationListStore *TheObjectCreationListStore;

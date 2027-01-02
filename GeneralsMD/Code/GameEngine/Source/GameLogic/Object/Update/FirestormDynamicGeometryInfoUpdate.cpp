@@ -233,6 +233,10 @@ void FirestormDynamicGeometryInfoUpdate::updateParticleSystems()
 	if( m_switchedDirections == TRUE && m_scorchPlaced == FALSE )
 	{
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		if( TheScorchRecorder != nullptr )
+			TheScorchRecorder( *getObject()->getPosition(), modData->m_scorchSize, SCORCH_1 );
+#endif
 		TheGameClient->addScorch( getObject()->getPosition(), modData->m_scorchSize, SCORCH_1 );
 		m_scorchPlaced = TRUE;
 

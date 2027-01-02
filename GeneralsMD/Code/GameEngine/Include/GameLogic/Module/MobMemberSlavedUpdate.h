@@ -105,6 +105,7 @@ public:
 	virtual void onSlaverDamage( const DamageInfo *info ) override;
 	virtual void onObjectCreated() override;
 	virtual Bool isSelfTasking() const override { return m_isSelfTasking; };
+	virtual void onSlaverOrdered() override { m_followOrder = TRUE; }
 
 	void doCatchUpLogic( Coord3D *pinnedPosition );
 
@@ -117,6 +118,9 @@ public:
 private:
 	void startSlavedEffects( const Object *slaver );	///< We have been marked as Slaved, so we can't be selected or move too far or other stuff
 	void stopSlavedEffects();		///< We are no longer slaved.
+	void updateInFormation( Object *master );	///< The rule MobFormation: the look at the mob every 16 frames
+	void findPlaceInFormation( Object *master, Coord3D *place, Real *ahead, Coord2D *marchDirection );
+	void keepBusy( Object *master, Object *victim, Object *primaryVictim );	///< something to do while standing
 
 	ObjectID m_slaver;			///< To whom we are enslaved
 	Int m_framesToWait;
@@ -125,6 +129,7 @@ private:
 	ObjectID m_primaryVictimID;
 	Real m_squirrellinessRatio;
 	Bool m_isSelfTasking;
+	Bool m_followOrder;	///< The rule MobFormation: the nexus got an order, and I follow it as soon as it walks
 	UnsignedInt m_catchUpCrisisTimer;// how many consecutive frames have I remained outside the catchup radius
 	//This is a failsafe to make sure that an individual mobmember does not get isolated from his buddies
 	// thus causing the mob to become invincible, since they will continue to bud around the nexus

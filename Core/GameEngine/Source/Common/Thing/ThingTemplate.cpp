@@ -593,6 +593,11 @@ void ThingTemplate::parseModuleName(INI* ini, void *instance, void* store, const
 			throw INI_INVALID_DATA;
 		}
 	}
+	else if (ini->getLoadType() == INI_LOAD_MULTIFILE && self->m_moduleParsingMode == MODULEPARSE_ADD_REMOVE_REPLACE)
+	{
+		// TheSuperHackers @feature tedovichka 29/12/2026 A patch (INI::addAfter) names the module that it replaces, as an override
+		// does: the modules that an ObjectReskin copied from its original stay.
+	}
 	else
 	{
 
@@ -699,7 +704,8 @@ void ThingTemplate::parsePrerequisites( INI* ini, void *instance, void *store, c
 		{ nullptr, nullptr, nullptr, 0 }
 	};
 
-	if (ini->getLoadType() == INI_LOAD_CREATE_OVERRIDES)
+	// A patch (INI::addAfter) states the whole list too.
+	if (ini->getLoadType() == INI_LOAD_CREATE_OVERRIDES || ini->getLoadType() == INI_LOAD_MULTIFILE)
 	{
 		self->m_prereqInfo.clear();
 	}
@@ -822,6 +828,12 @@ void ThingTemplate::parseReplaceModule(INI *ini, void *instance, void *store, co
 
 	self->m_moduleParsingMode = MODULEPARSE_ADD_REMOVE_REPLACE;
 
+	// TheSuperHackers @feature tedovichka 29/12/2026 The Locomotor lines of an object are kept in the data of its AI module, so
+	// an AI module that a patch (INI::addAfter) puts in the place of another takes them along (Zero Hour Reforged's
+	// ThingTemplate::parseReplaceModule): the patch does not state them again.
+	const AIUpdateModuleData *aiBefore = ini->getLoadType() == INI_LOAD_MULTIFILE ? self->friend_getAIModuleInfo() : nullptr;
+	const LocomotorTemplateMap locomotorsBefore = aiBefore != nullptr ? aiBefore->m_locomotorTemplates : LocomotorTemplateMap();
+
 	const char *modToRemove = ini->getNextToken();
 	AsciiString removedModuleName;
 	Bool removed = self->removeModuleInfo(modToRemove, removedModuleName);
@@ -837,6 +849,8 @@ void ThingTemplate::parseReplaceModule(INI *ini, void *instance, void *store, co
 	ini->initFromINI(self, self->getFieldParse());
 	self->m_moduleBeingReplacedName.clear();
 	self->m_moduleBeingReplacedTag.clear();
+	if (aiBefore != nullptr && self->friend_getAIModuleInfo() != nullptr && self->friend_getAIModuleInfo()->m_locomotorTemplates.empty())
+		self->friend_getAIModuleInfo()->m_locomotorTemplates = locomotorsBefore;
 
 	self->m_moduleParsingMode = oldMode;
 }
@@ -940,6 +954,19 @@ void ThingTemplate::parseArmorTemplateSet( INI* ini, void *instance, void * /*st
 
 	ArmorTemplateSet ws;
 	ws.parseArmorTemplateSet(ini);
+	if (ini->getLoadType() == INI_LOAD_MULTIFILE)
+	{
+		// A patch (INI::addAfter): its set takes the place of the one with the same conditions.
+		for (ArmorTemplateSetVector::iterator it = self->m_armorTemplateSets.begin(); it != self->m_armorTemplateSets.end(); ++it)
+		{
+			if (it->getNthConditionsYes(0) == ws.getNthConditionsYes(0))
+			{
+				*it = ws;
+				self->m_armorTemplateSetFinder.clear();
+				return;
+			}
+		}
+	}
 #if defined(RTS_DEBUG)
 	if (ini->getLoadType() != INI_LOAD_CREATE_OVERRIDES)
 	{
@@ -968,6 +995,19 @@ void ThingTemplate::parseWeaponTemplateSet( INI* ini, void *instance, void * /*s
 
 	WeaponTemplateSet ws;
 	ws.parseWeaponTemplateSet(ini, self);
+	if (ini->getLoadType() == INI_LOAD_MULTIFILE)
+	{
+		// A patch (INI::addAfter): its set takes the place of the one with the same conditions.
+		for (WeaponTemplateSetVector::iterator it = self->m_weaponTemplateSets.begin(); it != self->m_weaponTemplateSets.end(); ++it)
+		{
+			if (it->getNthConditionsYes(0) == ws.getNthConditionsYes(0))
+			{
+				*it = ws;
+				self->m_weaponTemplateSetFinder.clear();
+				return;
+			}
+		}
+	}
 #if defined(RTS_DEBUG)
 	if (ini->getLoadType() != INI_LOAD_CREATE_OVERRIDES)
 	{

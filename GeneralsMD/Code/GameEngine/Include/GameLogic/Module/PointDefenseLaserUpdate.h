@@ -83,4 +83,5 @@ protected:
 	Bool m_inRange;
 	Int m_nextScanFrames;
 	Int m_nextShotAvailableInFrames;
+	Int m_shotsFiredFromClip;	///< The rule BattleRules
 };

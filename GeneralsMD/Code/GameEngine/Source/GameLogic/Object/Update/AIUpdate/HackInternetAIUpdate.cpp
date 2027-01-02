@@ -32,6 +32,7 @@
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
 #include "GameClient/Drawable.h"
+#include "GameClient/FXList.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/GameText.h"
 #include "GameLogic/ExperienceTracker.h"
@@ -60,6 +61,7 @@ AIStateMachine* HackInternetAIUpdate::makeStateMachine()
 HackInternetAIUpdate::HackInternetAIUpdate( Thing *thing, const ModuleData* moduleData ) : AIUpdateInterface( thing, moduleData )
 {
 	m_hasPendingCommand = false;
+	m_heldByPlayer = false;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -128,6 +130,14 @@ void HackInternetAIUpdate::aiDoCommand(const AICommandParms* parms)
 {
 	if (!isAllowedToRespondToAiCommands(parms))
 		return;
+
+	// TheSuperHackers @feature tedovichka 29/12/2026 A hacker the player stops or calls out of a building is meant to stand there:
+	// IdleHackerUpdate waits for the player's next order. The AI's own orders, the walk out of the door among them, change nothing.
+	if( parms->m_cmdSource == CMD_FROM_PLAYER &&
+			( parms->m_cmd == AICMD_IDLE || parms->m_cmd == AICMD_EXIT || parms->m_cmd == AICMD_EXIT_INSTANTLY ) )
+		m_heldByPlayer = true;
+	else if( parms->m_cmdSource != CMD_FROM_AI )
+		m_heldByPlayer = false;
 
 	const StateID currentState = getStateMachine()->getCurrentStateID();
 
@@ -223,12 +233,13 @@ void HackInternetAIUpdate::crc( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Xfer method
 	* Version Info:
-	* 1: Initial version */
+	* 1: Initial version
+	* 2: whether the player holds it */
 // ------------------------------------------------------------------------------------------------
 void HackInternetAIUpdate::xfer( Xfer *xfer )
 {
   // version
-  XferVersion currentVersion = 1;
+  XferVersion currentVersion = 2;
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 
@@ -238,6 +249,8 @@ void HackInternetAIUpdate::xfer( Xfer *xfer )
 	if (m_hasPendingCommand) {
 		m_pendingCommand.doXfer(xfer);
 	}
+	if (version >= 2)
+		xfer->xferBool(&m_heldByPlayer);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -585,6 +598,8 @@ StateReturnType HackInternetState::update()
 
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 					AuthoritativeServer::setFloatingTextSource( owner );
+					if( TheMoneyTextRecorder != nullptr )
+						TheMoneyTextRecorder( static_cast<Int>( amount ), owner->getControllingPlayer(), FALSE );
 #endif
 					TheInGameUI->addFloatingText( moneyString, &pos, GameMakeColor( 0, 255, 0, 255 ) );
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER

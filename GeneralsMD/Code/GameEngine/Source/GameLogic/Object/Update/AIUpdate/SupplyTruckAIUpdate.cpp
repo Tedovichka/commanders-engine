@@ -28,6 +28,7 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/GameRules.h"
 #include "Common/Player.h"
 #include "Common/ResourceGatheringManager.h"
 #include "Common/ThingTemplate.h"
@@ -78,6 +79,7 @@ SupplyTruckAIUpdate::SupplyTruckAIUpdate( Thing *thing, const ModuleData* module
 	m_supplyTruckStateMachine = nullptr;
 	m_preferredDock = INVALID_ID;
 	m_numberBoxes = 0;
+	m_loadEndFrame = 0;
 	m_forcePending = FALSE;
 	m_forcedBusyPending = FALSE;
 	m_supplyTruckStateMachine = newInstance(SupplyTruckStateMachine)( getObject() );
@@ -191,6 +193,16 @@ Bool SupplyTruckAIUpdate::gainOneBox( Int remainingStock )
 }
 
 //----------------------------------------------------------------------------------------
+void SupplyTruckAIUpdate::aiDoCommand(const AICommandParms* parms)
+{
+	// The rule SupplyLines: an order of the player ends the trip to the supplies that a supply center sends a new truck on.
+	if( GameRules::has(GameRules::SUPPLY_LINES) && parms->m_cmdSource == CMD_FROM_PLAYER )
+		setForceWantingState( FALSE );
+
+	AIUpdateInterface::aiDoCommand( parms );
+}
+
+//----------------------------------------------------------------------------------------
 void SupplyTruckAIUpdate::privateIdle(CommandSourceType cmdSource)
 {
 	// If the user gives a stop command, I have to turn off autopilot
@@ -217,18 +229,34 @@ void SupplyTruckAIUpdate::privateDock( Object *dock, CommandSourceType cmdSource
 }
 
 //----------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+UnsignedInt SupplyLoad_delay( UnsignedInt dockDelay, Int boxes, UnsignedInt& loadEndFrame )
+{
+	if( !GameRules::has(GameRules::SUPPLY_LINES) )
+		return dockDelay;
+
+	const UnsignedInt SHORTEST_WAY = 37 * LOGICFRAMES_PER_SECOND / 30;
+	const UnsignedInt now = TheGameLogic->getFrame();
+	UnsignedInt delay = dockDelay * max( 1, boxes );
+	if( loadEndFrame != 0 && loadEndFrame + SHORTEST_WAY > now + delay )
+		delay = loadEndFrame + SHORTEST_WAY - now;
+	loadEndFrame = now + delay;
+	return delay;
+}
+
 UnsignedInt SupplyTruckAIUpdate::getActionDelayForDock( Object *dock )
 {
 	// Decide whether to use my Center or Warehouse delay time
 	static const NameKeyType key_warehouseUpdate = NAMEKEY("SupplyWarehouseDockUpdate");
 	SupplyWarehouseDockUpdate *warehouseModule = (SupplyWarehouseDockUpdate*) dock->findUpdateModule( key_warehouseUpdate );
 	if (warehouseModule) {
-		return getSupplyTruckAIUpdateModuleData()->m_warehouseDelay;
+		const Int boxes = min<Int>( warehouseModule->getBoxesStored(), getMaxBoxes() - m_numberBoxes );
+		return SupplyLoad_delay( getSupplyTruckAIUpdateModuleData()->m_warehouseDelay, boxes, m_loadEndFrame );
 	}
 	static const NameKeyType key_centerUpdate = NAMEKEY("SupplyCenterDockUpdate");
 	SupplyCenterDockUpdate *centerModule = (SupplyCenterDockUpdate*) dock->findUpdateModule( key_centerUpdate );
 	if (centerModule) {
-		return getSupplyTruckAIUpdateModuleData()->m_centerDelay;
+		return SupplyLoad_delay( getSupplyTruckAIUpdateModuleData()->m_centerDelay, 1, m_loadEndFrame );
 	}
 
 	return 0;
@@ -239,7 +267,7 @@ UnsignedInt SupplyTruckAIUpdate::getActionDelayForDock( Object *dock )
 Real SupplyTruckAIUpdate::getWarehouseScanDistance() const
 {
 	// Ai players get larger scan range.  jba.
-	if (getObject()->getControllingPlayer()->getPlayerType() == PLAYER_COMPUTER) {
+	if (GameRules::has(GameRules::SUPPLY_LINES) || getObject()->getControllingPlayer()->getPlayerType() == PLAYER_COMPUTER) {
 		return 2 * getSupplyTruckAIUpdateModuleData()->m_warehouseScanDistance;
 	}
 	return getSupplyTruckAIUpdateModuleData()->m_warehouseScanDistance;

@@ -24,6 +24,7 @@ set(COREI_GOOGLETEST_SRC
     Libraries/NetAuthority/NetAuthorityBroadcastTest.cpp
     Libraries/NetAuthority/NetAuthorityContainerSyncTest.cpp
     Libraries/NetAuthority/NetAuthorityExploredTest.cpp
+    Libraries/NetAuthority/NetAuthorityMatchRecordTest.cpp
     Libraries/NetAuthority/NetAuthorityMatchWaitsTest.cpp
     Libraries/NetAuthority/NetAuthorityPlayoutTest.cpp
     Libraries/NetAuthority/NetAuthorityProgressTest.cpp

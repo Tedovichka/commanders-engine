@@ -28,6 +28,7 @@
 #include <cstring>
 #include <vector>
 
+#include "Common/GameRules.h"
 #include "Common/GameState.h"
 #include "Common/GlobalData.h"
 #include "Common/Radar.h"
@@ -218,7 +219,7 @@ protected:
 /** What decides the order of the logic, which a save game does not keep. Saved last; a load reads it, and puts it back
 	* after the post process of the load (apply()), which rebuilds these lists in the order of the objects. */
 //-------------------------------------------------------------------------------------------------
-void xferSightings( Xfer *xfer, std::vector<PartitionManager::SavedSighting>& sightings )
+void xferSightings( Xfer *xfer, std::vector<PartitionManager::SavedSighting>& sightings, Bool withRules )
 {
 	UnsignedInt count = static_cast<UnsignedInt>( sightings.size() );
 	xfer->xferUnsignedInt( &count );
@@ -230,6 +231,17 @@ void xferSightings( Xfer *xfer, std::vector<PartitionManager::SavedSighting>& si
 		xfer->xferReal( &sightings[ i ].howFar );
 		xfer->xferUser( &sightings[ i ].forWhom, sizeof( PlayerMaskType ) );
 		xfer->xferUnsignedInt( &sightings[ i ].data );
+		if( xfer->getXferMode() == XFER_LOAD )
+			sightings[ i ].timed = FALSE;
+		if( !withRules )
+			continue;
+		xfer->xferBool( &sightings[ i ].timed );
+		UnsignedInt cells = static_cast<UnsignedInt>( sightings[ i ].cells.size() );
+		xfer->xferUnsignedInt( &cells );
+		if( xfer->getXferMode() == XFER_LOAD )
+			sightings[ i ].cells.assign( cells, 0 );
+		if( cells > 0 )
+			xfer->xferUser( &sightings[ i ].cells[ 0 ], static_cast<Int>( cells ) );
 	}
 }
 
@@ -317,6 +329,8 @@ void OrderBlock::gather()
 			saved.howFar = info->m_howFar;
 			saved.forWhom = info->m_forWhom;
 			saved.data = info->m_data;
+			saved.cells = info->m_revealedCells;
+			saved.timed = info->m_isTimed;
 			m_sightings.push_back( saved );
 		}
 	}
@@ -369,7 +383,8 @@ void OrderBlock::xfer( Xfer *xfer )
 	// Version 3: the victory conditions. Version 4: the map of the pathfinder. Version 5: since when containers hold their objects.
 	// Version 6: the cells with an info; of the players whether their units strike back and when they were last attacked; the
 	// angles and heights that the objects keep beside their matrices.
-	XferVersion currentVersion = 6;
+	// Version 7: the cells of the looks and which of them have an end, only with the rules that make them.
+	XferVersion currentVersion = GameRules::has( GameRules::BLOCKED_SIGHT ) || GameRules::has( GameRules::REVEAL_ATTACKERS ) ? 7 : 6;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -419,9 +434,9 @@ void OrderBlock::xfer( Xfer *xfer )
 		m_cellState.assign( cellBytes, 0 );
 	if( cellBytes > 0 )
 		xfer->xferUser( &m_cellState[ 0 ], static_cast<Int>( cellBytes ) );
-	xferSightings( xfer, m_undoSightings );
+	xferSightings( xfer, m_undoSightings, version >= 7 );
 	xferObjectIDs( xfer, m_sightingObjects );
-	xferSightings( xfer, m_sightings );
+	xferSightings( xfer, m_sightings, version >= 7 );
 	xferUnsignedInts( xfer, m_sightCells );
 	xferInts( xfer, m_sightPlaces );
 
@@ -599,8 +614,10 @@ void OrderBlock::apply( std::string& notes )
 			info->m_howFar = saved.howFar;
 			info->m_forWhom = saved.forWhom;
 			info->m_data = saved.data;
+			info->m_revealedCells = saved.cells;
 		}
 	}
+	ThePartitionManager->friend_recountLookers();
 	if( missingSightings > 0 )
 	{
 		std::snprintf( line, sizeof( line ), "%d objects of the sightings not found; ", missingSightings );

@@ -173,6 +173,9 @@ struct Program
 
 // The program of a key: made and linked the first time. Null if it fails, which it logs.
 Program* getProgram(const Key& key);
+// A line in the log for a key whose stage after the first takes its texture and has none: what it draws comes out black,
+// as a stage left on by what was drawn before (WebGL and WebGPU, once for each program made).
+void noteBlackStage(const Key& key);
 
 // The shaders of a key in WGSL, for WebGPU: the vertex stage vs and the fragment stage fs in one module
 // (WebGpuShaders.cpp).

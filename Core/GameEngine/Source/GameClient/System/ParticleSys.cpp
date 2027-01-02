@@ -64,7 +64,17 @@
 ParticleSystemManager *TheParticleSystemManager = nullptr;
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 AttachedParticleRecorder TheAttachedParticleRecorder = nullptr;
+LogicParticleRecorder TheLogicParticleRecorder = nullptr;
 #endif
+
+Bool AreLogicParticlesReplicated()
+{
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	return TheLogicParticleRecorder != nullptr;
+#else
+	return FALSE;
+#endif
+}
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -333,6 +343,24 @@ Particle::Particle( ParticleSystem *system, const ParticleInfo *info )
 	m_createTimestamp = TheGameClient->getFrame();
 	m_personality = 0;
 
+	m_flipbookVariant = 0;
+	m_flipbookStart = 0;
+	m_flipbookMirrored = FALSE;
+	const ParticleSystemTemplate *flipbook = system->getTemplate();
+	if (flipbook->getFlipbookGridLog2() != 0)
+	{
+		const UnsignedInt run = flipbook->getFlipbookRun();
+		const UnsignedInt runs = (1u << (2 * flipbook->getFlipbookGridLog2())) / run;
+		if (runs > 1)
+			m_flipbookVariant = static_cast<UnsignedByte>(GameClientRandomValue(0, runs - 1));
+		if (flipbook->isFlipbookRandomStart())
+			m_flipbookStart = static_cast<UnsignedByte>(GameClientRandomValue(0, run - 1));
+		if (flipbook->isFlipbookMirror())
+			m_flipbookMirrored = GameClientRandomValue(0, 1) != 0;
+		else if (flipbook->isFlipbookSunSide())
+			m_flipbookMirrored = s_sunOnRight;
+	}
+
 	m_size = info->m_size;
 	m_sizeRate = info->m_sizeRate;
 	m_sizeRateDamping = info->m_sizeRateDamping;
@@ -441,6 +469,29 @@ Bool Particle::update()
 	// integrates them, because a rate that stays constant over a logic frame splits into any number of render
 	// steps without changing the result.
 
+	// TheSuperHackers @feature tedovichka 29/12/2026 GroundCollision: a particle that came down on the terrain since the last
+	// update is put on it. Of its speed, GroundBounce of the part into the slope comes back and GroundFriction of the part
+	// along the slope is left, so that it rolls down a hill.
+	const ParticleSystemTemplate *collides = m_system->getTemplate();
+	if (collides->isGroundCollision() && TheTerrainLogic != nullptr && m_vel.z + m_system->getDriftVelocity()->z < 0.0f)
+	{
+		Coord3D normal;
+		const Real ground = TheTerrainLogic->getGroundHeight(m_pos.x, m_pos.y, &normal);
+		if (m_pos.z < ground)
+		{
+			m_pos.z = ground;
+			const Real into = m_vel.x * normal.x + m_vel.y * normal.y + m_vel.z * normal.z;
+			if (into < 0.0f)
+			{
+				const Real friction = collides->getGroundFriction();
+				const Real back = into * (friction + collides->getGroundBounce());
+				m_vel.x = m_vel.x * friction - normal.x * back;
+				m_vel.y = m_vel.y * friction - normal.y * back;
+				m_vel.z = m_vel.z * friction - normal.z * back;
+			}
+		}
+	}
+
 	// integrate acceleration into velocity
 	m_vel.x += m_accel.x;
 	m_vel.y += m_accel.y;
@@ -530,6 +581,40 @@ Bool Particle::update()
 		return false;
 
 	return true;
+}
+
+// ------------------------------------------------------------------------------------------------
+Bool Particle::s_sunOnRight = FALSE;
+
+// ------------------------------------------------------------------------------------------------
+Particle::FlipbookMoment Particle::getFlipbookMoment() const
+{
+	const ParticleSystemTemplate *flipbook = m_system->getTemplate();
+	const UnsignedInt run = flipbook->getFlipbookRun();
+	const UnsignedInt first = m_flipbookVariant * run;
+	const UnsignedInt start = min<UnsignedInt>(m_flipbookStart, run - 1);
+	FlipbookMoment moment;
+	moment.frame = moment.next = static_cast<UnsignedByte>(first + start);
+	moment.turned = 0.0f;
+	if (run == 1 || m_lifetime == 0)
+		return moment;
+
+	const Bool loops = flipbook->getFlipbookRate() > 0.0f;
+	const Real age = static_cast<Real>(m_lifetime - m_lifetimeLeft);
+	const Real played = loops ? age * flipbook->getFlipbookRate() / LOGICFRAMES_PER_SECOND : age / m_lifetime * (run - start);
+	const UnsignedInt whole = static_cast<UnsignedInt>(played);
+	UnsignedInt frame = start + whole;
+	if (loops)
+		frame %= run;
+	else if (frame >= run - 1)
+	{
+		moment.frame = moment.next = static_cast<UnsignedByte>(first + run - 1);
+		return moment;
+	}
+	moment.frame = static_cast<UnsignedByte>(first + frame);
+	moment.next = static_cast<UnsignedByte>(first + (frame + 1) % run);
+	moment.turned = played - whole;
+	return moment;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -2234,9 +2319,18 @@ Bool ParticleSystem::update( Int localPlayerIndex  )
 		if (m_systemLifetimeLeft == 0)
 		{
 			if (m_slaveSystem && !m_slaveSystem->isSystemForever())
+			{
 				m_isDestroyed = true;
+			}
 			else
+			{
+				// TheSuperHackers @bugfix tedovichka 29/12/2026 A slave that never ends goes with its master. It was left behind
+				// without one, and gave off its particles at the origin of the world until the end of the match.
+				if (m_slaveSystem)
+					m_slaveSystem->destroy();
+
 				return false;
+			}
 		}
 	}
 
@@ -2952,6 +3046,15 @@ const FieldParse ParticleSystemTemplate::m_fieldParseTable[] =
 
 	{ "VelocityDamping",				INI::parseGameClientRandomVariable,	nullptr,		offsetof( ParticleSystemTemplate, m_velDamping ) },
 	{ "Gravity",								INI::parseReal,																nullptr,		offsetof( ParticleSystemTemplate, m_gravity ) },
+	{ "GroundCollision",				INI::parseBool,																nullptr,		offsetof( ParticleSystemTemplate, m_groundCollision ) },
+	{ "GroundBounce",						INI::parseReal,																nullptr,		offsetof( ParticleSystemTemplate, m_groundBounce ) },
+	{ "GroundFriction",					INI::parseReal,																nullptr,		offsetof( ParticleSystemTemplate, m_groundFriction ) },
+	{ "FlipbookGrid",						ParticleSystemTemplate::parseFlipbookGrid,		nullptr,		offsetof( ParticleSystemTemplate, m_flipbookGridLog2 ) },
+	{ "FlipbookRate",						INI::parseReal,																nullptr,		offsetof( ParticleSystemTemplate, m_flipbookRate ) },
+	{ "FlipbookRandomStart",		INI::parseBool,																nullptr,		offsetof( ParticleSystemTemplate, m_flipbookRandomStart ) },
+	{ "FlipbookVariants",				INI::parseUnsignedByte,												nullptr,		offsetof( ParticleSystemTemplate, m_flipbookVariants ) },
+	{ "FlipbookMirror",					INI::parseBool,																nullptr,		offsetof( ParticleSystemTemplate, m_flipbookMirror ) },
+	{ "FlipbookSunSide",				INI::parseBool,																nullptr,		offsetof( ParticleSystemTemplate, m_flipbookSunSide ) },
 	{ "SlaveSystem",						INI::parseAsciiString,												nullptr,		offsetof( ParticleSystemTemplate, m_slaveSystemName ) },
 	{ "SlavePosOffset",					INI::parseCoord3D,														nullptr,		offsetof( ParticleSystemTemplate, m_slavePosOffset ) },
 	{ "PerParticleAttachedSystem",		INI::parseAsciiString,								nullptr,		offsetof( ParticleSystemTemplate, m_attachedSystemName ) },
@@ -3126,6 +3229,34 @@ ParticleSystemTemplate::ParticleSystemTemplate( const AsciiString &name ) :
 	m_name(name)
 {
 	m_slaveTemplate = nullptr;
+	m_flipbookGridLog2 = 0;
+	m_flipbookVariants = 1;
+	m_flipbookRandomStart = FALSE;
+	m_flipbookMirror = FALSE;
+	m_flipbookSunSide = FALSE;
+	m_groundCollision = FALSE;
+	m_flipbookRate = 0.0f;
+	m_groundBounce = 0.0f;
+	m_groundFriction = 1.0f;
+}
+
+// ------------------------------------------------------------------------------------------------
+UnsignedInt ParticleSystemTemplate::getFlipbookRun() const
+{
+	const UnsignedInt frames = 1u << (2 * m_flipbookGridLog2);
+	return m_flipbookVariants > 1 && m_flipbookVariants <= frames ? frames / m_flipbookVariants : frames;
+}
+
+// ------------------------------------------------------------------------------------------------
+/*static*/ void ParticleSystemTemplate::parseFlipbookGrid( INI* ini, void * /*instance*/, void *store, const void * /*userData*/ )
+{
+	const UnsignedInt side = INI::scanUnsignedInt(ini->getNextToken());
+	UnsignedByte log2 = 0;
+	while (log2 < 4 && (1u << log2) < side)
+		++log2;
+	if ((1u << log2) != side)
+		throw INI_INVALID_DATA;
+	*static_cast<UnsignedByte *>(store) = log2;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -3422,6 +3553,21 @@ ParticleSystem *ParticleSystemManager::createParticleSystem( const ParticleSyste
 	ParticleSystem *sys = newInstance(ParticleSystem)( sysTemplate, m_uniqueSystemID, createSlaves );
 	CLIENT_TRACE(("PSYS name=%s", sysTemplate->getName().str()));
 	return sys;
+}
+
+// ------------------------------------------------------------------------------------------------
+ParticleSystem *ParticleSystemManager::createLogicParticleSystem( const ParticleSystemTemplate *sysTemplate )
+{
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	if (TheLogicParticleRecorder != nullptr && sysTemplate != nullptr)
+	{
+		m_uniqueSystemID = (ParticleSystemID)((UnsignedInt)m_uniqueSystemID + 1);
+		ParticleSystem *sys = newInstance(ParticleSystem)( sysTemplate, m_uniqueSystemID, FALSE );
+		TheLogicParticleRecorder( *sys );
+		return sys;
+	}
+#endif
+	return createParticleSystem( sysTemplate );
 }
 
 // ------------------------------------------------------------------------------------------------

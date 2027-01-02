@@ -129,6 +129,8 @@ public:
 	Bool lookForInnerTarget();
 
 	static Real getStdGuardRange(const Object* obj);
+	/// The radius that the player's order gave, or the standard one.
+	static Real getGuardRange(const Object* obj);
 };
 
 //--------------------------------------------------------------------------------------

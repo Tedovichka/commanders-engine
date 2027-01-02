@@ -52,7 +52,7 @@ struct EntityState
 	int32_t z = 0;
 	uint32_t publicStatus = 0;    ///< Object status bits that every observer may know
 	EntityId container = 0;       ///< The transport, building or tunnel the object is inside, or 0
-	uint32_t supply = 0;          ///< The boxes a supply dock still has to give, which its tooltip shows as money
+	uint32_t detail = 0;          ///< What only some objects have, by their kind: the boxes of a supply dock, the model of a piece of debris, see ReadEntityDetail()
 	/// The track of the object's motion: x, y, z, orientation and turretAngle are its values in motionFrame,
 	/// and these how fast they change, in sixteenths of a position or angle step a frame. stateAt() gives
 	/// them in any frame, the same on the server and the client. All zero for what stands still.
@@ -182,7 +182,7 @@ enum EntityField
 	ENTITY_FIELD_VETERANCY       = 1 << 11,
 	ENTITY_FIELD_CONSTRUCTION    = 1 << 12,
 	ENTITY_FIELD_CONTAINER       = 1 << 13,
-	ENTITY_FIELD_SUPPLY          = 1 << 14,
+	ENTITY_FIELD_DETAIL          = 1 << 14,
 	ENTITY_FIELD_VISION_SPIED    = 1 << 15,
 	ENTITY_FIELD_SHROUD_RANGE    = 1 << 16,
 	ENTITY_FIELD_TEMPLATE        = 1 << 17,

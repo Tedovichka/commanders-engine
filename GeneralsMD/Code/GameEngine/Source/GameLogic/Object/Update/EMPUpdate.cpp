@@ -82,6 +82,7 @@ EMPUpdate::EMPUpdate( Thing *thing, const ModuleData* moduleData ) : UpdateModul
 
 	//s_lastInstanceSpunPositive = !s_lastInstanceSpunPositive; //TOGGLES STATIC BOOL
 
+	m_fadesOnClient = FALSE;
 	const EMPUpdateModuleData *data = getEMPUpdateModuleData();
 	if ( data )
 	{
@@ -132,24 +133,15 @@ UpdateSleepTime EMPUpdate::update()
 
 	Object *obj = getObject();
 
-	const EMPUpdateModuleData *data = getEMPUpdateModuleData();
-	Drawable *dr = obj->getDrawable();
 	UnsignedInt now = TheGameLogic->getFrame();
 
-	m_currentScale += ( m_targetScale - m_currentScale ) * 0.05f;
-	dr->setInstanceScale( m_currentScale );
+	growPulse();
 
 	if ( now < m_tintEnvPlayFrame)
-	{
-		RGBColor start = data->m_startColor;
-		saturateRGB( start, 2 );
-		dr->colorTint( &start );
-	}
+		tintPulse();
 	if ( now == m_tintEnvPlayFrame)
 	{
-		RGBColor end = data->m_endColor;
-		saturateRGB( end, 5 );
-		dr->colorFlash( &end, 0, m_tintEnvFadeFrames, ~0u );
+		fadePulse();
 		doDisableAttack();
 	}
 
@@ -162,6 +154,45 @@ UpdateSleepTime EMPUpdate::update()
 		obj->kill();
 
 	return UPDATE_SLEEP_NONE;
+}
+
+//-------------------------------------------------------------------------------------------------
+void EMPUpdate::growPulse()
+{
+	m_currentScale += ( m_targetScale - m_currentScale ) * 0.05f;
+	getObject()->getDrawable()->setInstanceScale( m_currentScale );
+}
+
+//-------------------------------------------------------------------------------------------------
+void EMPUpdate::tintPulse()
+{
+	RGBColor start = getEMPUpdateModuleData()->m_startColor;
+	saturateRGB( start, 2 );
+	getObject()->getDrawable()->colorTint( &start );
+}
+
+//-------------------------------------------------------------------------------------------------
+void EMPUpdate::fadePulse()
+{
+	RGBColor end = getEMPUpdateModuleData()->m_endColor;
+	saturateRGB( end, 5 );
+	getObject()->getDrawable()->colorFlash( &end, 0, m_tintEnvFadeFrames, ~0u );
+}
+
+//-------------------------------------------------------------------------------------------------
+void EMPUpdate::friend_pulseOnClient()
+{
+	// a sphere has no body, and the engine calls such an object effectively dead from its birth
+	if( getObject()->getDrawable() == nullptr )
+		return;
+	growPulse();
+	if( TheGameLogic->getFrame() < m_tintEnvPlayFrame )
+		tintPulse();
+	else if( !m_fadesOnClient )
+	{
+		m_fadesOnClient = TRUE;
+		fadePulse();
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -315,7 +346,7 @@ void EMPUpdate::doDisableAttack()
 						}
 #endif
 
-						ParticleSystem *sys = TheParticleSystemManager->createParticleSystem(tmp);
+						ParticleSystem *sys = TheParticleSystemManager->createLogicParticleSystem(tmp);
 
 						if (sys)
 						{
@@ -474,7 +505,7 @@ UpdateSleepTime LeafletDropBehavior::update()
     // start shoveling out those leaflets, boys.
 	  const LeafletDropBehaviorModuleData *data = getLeafletDropBehaviorModuleData();
 	  const ParticleSystemTemplate *tmp = data->m_leafletFXParticleSystem;
-	  ParticleSystem *sys = TheParticleSystemManager->createParticleSystem(tmp);
+	  ParticleSystem *sys = TheParticleSystemManager->createLogicParticleSystem(tmp);
 	  if (sys)
 	  {
 		  sys->attachToObject(getObject());

@@ -46,6 +46,7 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/Eva.h"
 #include "GameClient/GameText.h"
+#include "GameClient/FXList.h"
 #include "GameClient/InGameUI.h"  // useful for printing quick debug strings when we need to
 
 #include "GameLogic/ExperienceTracker.h"
@@ -152,10 +153,7 @@ Bool SabotageSupplyCenterCrateCollide::executeCrateBehavior( Object *other )
 				controller->getScoreKeeper()->addMoneyEarned( cash );
 
 			//Play the "cash stolen" EVA event if the local player is the victim!
-			if( other->isLocallyViewed() )
-			{
-				TheEva->setShouldPlay( EVA_CashStolen );
-			}
+			Eva::tellOwner( other, EVA_CashStolen );
 
 			//Display cash income floating over the about to be deleted saboteur.
 			UnicodeString moneyString;
@@ -163,20 +161,25 @@ Bool SabotageSupplyCenterCrateCollide::executeCrateBehavior( Object *other )
 			Coord3D pos;
 			pos.set( *obj->getPosition() );
 			pos.z += 20.0f; //add a little z to make it show up above the unit.
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+			if( TheMoneyTextRecorder != nullptr )
+				TheMoneyTextRecorder( static_cast<Int>( cash ), obj->getControllingPlayer(), FALSE );
+#endif
 			TheInGameUI->addFloatingText( moneyString, &pos, GameMakeColor( 0, 255, 0, 255 ) );
 
 			//Display cash lost floating over the target
 			moneyString.format( TheGameText->fetch( "GUI:LoseCash" ), cash );
 			pos.set( *other->getPosition() );
 			pos.z += 30.0f; //add a little z to make it show up above the unit.
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+			if( TheMoneyTextRecorder != nullptr )
+				TheMoneyTextRecorder( -static_cast<Int>( cash ), other->getControllingPlayer(), FALSE );
+#endif
 			TheInGameUI->addFloatingText( moneyString, &pos, GameMakeColor( 255, 0, 0, 255 ) );
 		}
 		else
 		{
-			if( other->isLocallyViewed() )
-			{
-				TheEva->setShouldPlay( EVA_BuildingSabotaged );
-			}
+			Eva::tellOwner( other, EVA_BuildingSabotaged );
 		}
 	}
 

@@ -57,10 +57,10 @@ public:
 
 	struct Upgrades
 	{
-		ScienceType									m_science;
+		ScienceVec									m_sciences;		///< The player needs all of them
 		const ObjectCreationList*		m_ocl;
 
-		Upgrades() : m_science(SCIENCE_INVALID), m_ocl(nullptr)
+		Upgrades() : m_ocl(nullptr)
 		{
 		}
 	};

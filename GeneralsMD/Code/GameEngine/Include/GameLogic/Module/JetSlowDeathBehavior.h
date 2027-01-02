@@ -91,6 +91,7 @@ public:
 	virtual void onDie( const DamageInfo *damageInfo ) override;
 	virtual void beginSlowDeath( const DamageInfo *damageInfo ) override;
 	virtual UpdateSleepTime update() override;
+	virtual Bool isDownWithoutHulk() const override { return m_timerOnGroundFrame != 0 && getJetSlowDeathBehaviorModuleData()->m_oclFinalBlowUp == nullptr; }
 
 protected:
 
@@ -98,6 +99,10 @@ protected:
 	UnsignedInt m_timerOnGroundFrame;				///< frame we landed on the ground on
 
 	Real m_rollRate;												///< our roll rate
+
+	// With the rule BodiesKeepMomentum (GameRules.h).
+	UnsignedInt m_fallDeadlineFrame;				///< The latest that the fall holds the explosion back to
+	Real m_glideSupport;										///< Share of its weight that the wings carried at the speed it died at, 1 at top speed
 
 	AudioEventRTS m_deathLoopSound;					///< death loop sound
 

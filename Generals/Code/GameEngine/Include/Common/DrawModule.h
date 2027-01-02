@@ -124,6 +124,20 @@ class DebrisDrawInterface
 public:
 	virtual void setModelName(AsciiString name, Color color, ShadowType t) = 0;
 	virtual void setAnimNames(AsciiString initial, AsciiString flying, AsciiString finalAnim, const FXList* finalFX) = 0;
+	/// A number of the model and its animations, the same in every program that has these names; 0 without a model.
+	virtual UnsignedInt getLookKey() const = 0;
+	static UnsignedInt lookKeyOf(const AsciiString& model, const AsciiString& initial, const AsciiString& flying, const AsciiString& finalAnim)
+	{
+		const AsciiString* const names[] = { &model, &initial, &flying, &finalAnim };
+		UnsignedInt key = 2166136261u;
+		for (Int i = 0; i < 4; ++i)
+		{
+			for (const char* c = names[i]->str(); *c != 0; ++c)
+				key = (key ^ static_cast<UnsignedInt>(*c >= 'A' && *c <= 'Z' ? *c - 'A' + 'a' : *c)) * 16777619u;
+			key = (key ^ 0xffu) * 16777619u;
+		}
+		return key != 0 ? key : 1u;
+	}
 };
 
 //-------------------------------------------------------------------------------------------------

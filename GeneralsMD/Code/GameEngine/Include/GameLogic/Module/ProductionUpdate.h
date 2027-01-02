@@ -105,6 +105,7 @@ protected:
 	Int m_productionQuantityTotal;										///< it is now possible to construct multiple units simultaneously.
 	Int m_productionQuantityProduced;									///< And we need to allow pausing within an entry, so we keep track of number of sub-successes
 	ExitDoorType m_exitDoor;
+	UnsignedInt m_costPaid;														///< what this took from the player, for the rule Factories: a cancel gives back that
 
 	ProductionEntry *m_next;													///< next in list
 	ProductionEntry *m_prev;													///< prev in list
@@ -194,6 +195,11 @@ public:
 	virtual Bool isQueueLocked() const { return FALSE; }
 	virtual void setQueueLocked( Bool locked ) {}
 
+	/** The unit on repeat (the order MSG_SET_REPEAT_UNIT of the rule ExtraOrders), or null: the producer queues it whenever
+		its queue is empty. */
+	virtual const ThingTemplate *getRepeatUnit() const { return nullptr; }
+	virtual void setRepeatUnit( const ThingTemplate *unitType ) {}
+
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	/** Replaces the queue with the one the authoritative server sent, without costs or any other
 		side effects. Returns TRUE when entries were added or removed, FALSE when only progress changed. */
@@ -261,6 +267,8 @@ public:
 
 	virtual Bool isQueueLocked() const override { return m_queueLocked; }
 	virtual void setQueueLocked( Bool locked ) override;
+	virtual const ThingTemplate *getRepeatUnit() const override { return m_repeatUnit; }
+	virtual void setRepeatUnit( const ThingTemplate *unitType ) override { m_repeatUnit = unitType; }
 
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	virtual Bool friend_setReplicatedQueue( const ReplicatedProductionEntry *entries, Int count ) override;
@@ -277,10 +285,16 @@ protected:
 	Bool cancelUpgrade( ProductionEntry *production );
 	Bool cancelUnitCreate( ProductionEntry *production );
 
+	Int getMaxQueueEntries() const;
+	Bool canResearch() const;
+	Bool isNextUnitDue() const;
+	void openDoorEarly( ProductionEntry *production, Int totalProductionFrames );
+
 	void updateDoors();														///< update the door behavior
 
 	void queueAgain( const ThingTemplate *unitType );						///< queue a finished unit again, for the lock of the queue
 	void queueWaitingAgain();														///< queue the units of the lock that waited, as money allows
+	void queueRepeatUnit();															///< queue the unit on repeat into the empty queue
 
 	struct DoorInfo
 	{
@@ -303,5 +317,6 @@ protected:
 	Bool								m_queueLocked;									///< every unit that comes out is queued again
 	std::vector<const ThingTemplate*> m_lockWaiting;		///< units of the lock that could not be queued again yet, as for money, in order
 	UnsignedInt					m_lockRetryFrame;								///< when the waiting units of the lock are tried again
+	const ThingTemplate*	m_repeatUnit;									///< the unit on repeat, or null
 
 };

@@ -43,6 +43,7 @@
 #include "Common/ThingTemplate.h"
 #include "Common/ThingFactory.h"
 #include "Common/Xfer.h"
+#include "Common/GameRules.h"
 
 #include "GameClient/ControlBar.h"
 #include "GameClient/Drawable.h"
@@ -60,6 +61,9 @@
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/SpawnBehavior.h"
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+#include "GameNetwork/AuthoritativeServer.h"
+#endif
 
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 #include <algorithm>
@@ -88,6 +92,7 @@ StealthUpdateModuleData::StealthUpdateModuleData()
     m_enemyDetectionEvaEvent = EVA_Invalid;
     m_ownDetectionEvaEvent = EVA_Invalid;
     m_grantedBySpecialPower = FALSE;
+    m_useRiderStealth = FALSE;
 }
 
 
@@ -283,6 +288,13 @@ Bool StealthUpdate::allowedToStealth( Object *stealthOwner ) const
 				return FALSE;
 			}
 		}
+	}
+
+	// TheSuperHackers @bugfix tedovichka 30/12/2026 The rule BattleRules: a vehicle without a crew belongs to nobody, and
+	// who detects stealth reveals enemies only, so nobody ever saw it again.
+	if( GameRules::has(GameRules::BATTLE_RULES) && self->isDisabledByType( DISABLED_UNMANNED ) )
+	{
+		return FALSE;
 	}
 
 	if( flags & STEALTH_NOT_WHILE_ATTACKING && self->getStatusBits().test( OBJECT_STATUS_IS_FIRING_WEAPON ) )
@@ -799,6 +811,11 @@ UpdateSleepTime StealthUpdate::update()
 		if( self->getStatusBits().test( OBJECT_STATUS_DETECTED ) )
 		{
 			detectedStatusChangedThisFrame = TRUE;
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+			// TheSuperHackers @bugfix tedovichka 30/12/2026 The object is of no local player on the server: its owner's client plays it.
+			if( AuthoritativeServer::isRequested() )
+				AuthoritativeServer::recordNotice( *self, NOTICE_SOUND, self->getTemplate()->getSoundStealthOn()->getEventName().str() );
+#endif
 			//Only play sound effect if the selected object is controllable.
 			if( self->isLocallyControlled() )
 			{
@@ -974,6 +991,12 @@ StealthUpdate::WakeStats StealthUpdate::takeWakeStats()
 	return stats;
 }
 #endif
+
+//-------------------------------------------------------------------------------------------------
+void StealthUpdate::keepDetected( UnsignedInt numFrames )
+{
+	m_detectionExpiresFrame = max( m_detectionExpiresFrame, TheGameLogic->getFrame() + numFrames );
+}
 
 //-------------------------------------------------------------------------------------------------
 void StealthUpdate::markAsDetected(UnsignedInt numFrames)
@@ -1238,6 +1261,178 @@ void StealthUpdate::changeVisualDisguise()
 	m_xferRestoreDisguise = FALSE;
 
 }
+
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+//-------------------------------------------------------------------------------------------------
+// TheSuperHackers @bugfix tedovichka 09/11/2026 The client of the authoritative server: the state of the disguise as
+// disguiseAsObject() sets it, from what the server says the unit poses as. The swap of the drawable waits for the half
+// of the transition, as in update().
+//-------------------------------------------------------------------------------------------------
+Bool StealthUpdate::friend_setReplicatedDisguise( const ThingTemplate *disguiseAs, Int playerIndex, Bool instantly )
+{
+	const StealthUpdateModuleData *data = getStealthUpdateModuleData();
+	Object *self = getObject();
+
+	if( disguiseAs )
+	{
+		if( disguiseAs == m_disguiseAsTemplate && playerIndex == m_disguiseAsPlayerIndex )
+			return m_disguiseTransitionFrames != 0;
+		m_disguiseAsTemplate				= disguiseAs;
+		m_disguiseAsPlayerIndex			= playerIndex;
+		m_transitioningToDisguise		= true; //Means we are gaining disguise over time.
+		m_disguiseTransitionFrames	= data->m_disguiseTransitionFrames;
+		m_disguiseHalfpointReached  = false;
+	}
+	else if( m_disguised )
+	{
+		if( m_disguiseAsTemplate == nullptr )
+			return m_disguiseTransitionFrames != 0;
+		m_disguiseAsTemplate				= nullptr;
+		m_disguiseAsPlayerIndex			= 0;
+		m_disguiseTransitionFrames	= data->m_disguiseRevealTransitionFrames;
+		m_transitioningToDisguise		= false; //Means we are losing the disguise over time.
+		m_disguiseHalfpointReached  = false;
+	}
+	else
+	{
+		// The server dropped a disguise whose look this client did not take yet: the unit keeps its own.
+		if( m_disguiseAsTemplate == nullptr )
+			return FALSE;
+		m_disguiseAsTemplate				= nullptr;
+		m_disguiseAsPlayerIndex			= -1;
+		m_disguiseTransitionFrames	= 0;
+		m_disguiseHalfpointReached  = true;
+		Drawable *draw = self->getDrawable();
+		if( draw )
+			draw->setEffectiveOpacity( 1.0f, 1.0f );
+	}
+
+	if( (instantly || m_disguiseTransitionFrames == 0) && !m_disguiseHalfpointReached )
+	{
+		m_disguiseTransitionFrames = 0;
+		m_disguiseHalfpointReached = true;
+		showReplicatedDisguise();
+		Drawable *draw = self->getDrawable();
+		if( draw )
+			draw->setEffectiveOpacity( 1.0f, 1.0f );
+	}
+
+	Drawable *draw = self->getDrawable();
+	if( draw )
+	{
+		draw->setStealthLook( calcStealthedStatusForPlayer( self, rts::getObservedOrLocalPlayer() ) );
+		if( draw->isSelected() )
+			TheControlBar->markUIDirty();
+	}
+	return m_disguiseTransitionFrames != 0;
+}
+
+//-------------------------------------------------------------------------------------------------
+// The transition of the look of update(): the drawable fades out, is swapped at the half, and fades in.
+//-------------------------------------------------------------------------------------------------
+Bool StealthUpdate::friend_stepReplicatedDisguise()
+{
+	const StealthUpdateModuleData *data = getStealthUpdateModuleData();
+	Drawable *draw = getObject()->getDrawable();
+	if( m_disguiseTransitionFrames == 0 || draw == nullptr )
+		return FALSE;
+
+	m_disguiseTransitionFrames--;
+	const UnsignedInt total = m_transitioningToDisguise ? data->m_disguiseTransitionFrames : data->m_disguiseRevealTransitionFrames;
+	const Real factor = total > 0 ? 1.0f - ( (Real)m_disguiseTransitionFrames / (Real)total ) : 1.0f;
+	if( factor >= 0.5f && !m_disguiseHalfpointReached )
+	{
+		//Switch models at the halfway point
+		showReplicatedDisguise();
+		draw = getObject()->getDrawable();
+		m_disguiseHalfpointReached = true;
+	}
+	if( draw )
+	{
+		//Opacity ranges from full to none at midpoint and full again at the end
+		Real opacity = WWMath::Fabs( 1.0f - (factor * 2.0f) );
+		Real overrideOpacity = opacity < 1.0f ? 0.0f : 1.0f;
+		draw->setEffectiveOpacity( opacity, overrideOpacity );
+	}
+	return m_disguiseTransitionFrames != 0;
+}
+
+//-------------------------------------------------------------------------------------------------
+StealthLookType StealthUpdate::friend_calcReplicatedStealthLook()
+{
+	return calcStealthedStatusForPlayer( getObject(), rts::getObservedOrLocalPlayer() );
+}
+
+//-------------------------------------------------------------------------------------------------
+// The drawable part of changeVisualDisguise(): the sound, the effect, the stats and the model condition are the
+// server's, which come as its events and its state.
+//-------------------------------------------------------------------------------------------------
+void StealthUpdate::showReplicatedDisguise()
+{
+	Object *self = getObject();
+	Drawable *draw = self->getDrawable();
+	const Bool disguised = m_disguiseAsTemplate != nullptr;
+	if( draw == nullptr || ( !disguised && m_disguiseAsPlayerIndex == -1 ) )
+		return;
+
+	// We need to maintain our selection across the un/disguise, so pull selected out here.
+	const Bool selected = draw->isSelected();
+	ModelConditionFlags flags = draw->getModelConditionFlags();
+
+	//Get rid of the old instance!
+	TheGameClient->destroyDrawable( draw );
+
+	draw = TheThingFactory->newDrawable( disguised ? m_disguiseAsTemplate : self->getTemplate() );
+	if( draw )
+	{
+		TheGameLogic->bindObjectAndDrawable( self, draw );
+		draw->setPosition( self->getPosition() );
+		draw->setOrientation( self->getOrientation() );
+		draw->setModelConditionFlags( flags );
+		draw->updateDrawable( TheFramePacer->getActualLogicTimeScaleOverFpsRatio() );
+		if( selected )
+		{
+			TheInGameUI->selectDrawable( draw );
+		}
+		const Bool night = TheGlobalData->m_timeOfDay == TIME_OF_DAY_NIGHT;
+		const Player *disguisedPlayer = disguised ? ThePlayerList->getNthPlayer( m_disguiseAsPlayerIndex ) : nullptr;
+		const Player *clientPlayer = ThePlayerList->getLocalPlayer();
+		if( disguisedPlayer && clientPlayer && self->getControllingPlayer()->getRelationship( clientPlayer->getDefaultTeam() ) != ALLIES
+			&& clientPlayer->isPlayerActive() )
+		{
+			//Neutrals and enemies will see this disguised unit as the team it's disguised as.
+			draw->setIndicatorColor( night ? disguisedPlayer->getPlayerNightColor() : disguisedPlayer->getPlayerColor() );
+		}
+		else
+		{
+			//If it's on our team or our ally's team, then show it's true colors.
+			draw->setIndicatorColor( night ? self->getNightIndicatorColor() : self->getIndicatorColor() );
+		}
+		if( !disguised )
+		{
+			// The payload of the bomb truck, which its upgrades show (see changeVisualDisguise).
+			self->forceRefreshSubObjectUpgradeStatus();
+		}
+		draw->setStealthLook( calcStealthedStatusForPlayer( self, rts::getObservedOrLocalPlayer() ) );
+	}
+
+	if( disguised )
+	{
+		m_disguised = true;
+		self->setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_DISGUISED ) );
+	}
+	else
+	{
+		m_disguiseAsPlayerIndex = -1;
+		m_disguised = false;
+		self->clearStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_DISGUISED ) );
+	}
+
+	//Reset the radar (determines color on add)
+	TheRadar->removeObject( self );
+	TheRadar->addObject( self );
+}
+#endif
 
 // ------------------------------------------------------------------------------------------------
 /** CRC */

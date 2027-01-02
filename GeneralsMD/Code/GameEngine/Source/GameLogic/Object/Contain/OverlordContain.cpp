@@ -311,6 +311,17 @@ void OverlordContain::addToContain( Object *obj )
 //-------------------------------------------------------------------------------------------------
 void OverlordContain::removeFromContain( Object *obj, Bool exposeStealthUnits )
 {
+	// TheSuperHackers @bugfix tedovichka 01/01/2027 The bunker, cannon or tower that I carry leaves my own list: redirected, it
+	// was asked to let go of itself, and stayed on my list after it was deleted. When an Overlord dies, its rider goes at once
+	// and the tank some frames later: a client of the authoritative server runs no onDie, which ends the redirection, and
+	// crashed in redeployOccupants or onDelete of the tank. Found in Zero Hour Reforged too.
+	if( m_containListSize > 0 && obj == m_containList.front() )
+	{
+		deactivateRedirectedContain();
+		TransportContain::removeFromContain( obj, exposeStealthUnits );
+		return;
+	}
+
 	// Do you mean me the Overlord, or my behavior of passing stuff on to my passengers?
 	if( getRedirectedContain() == nullptr )
 	{
@@ -489,6 +500,18 @@ const ContainedItemsList* OverlordContain::getContainedItemsList() const
 		return TransportContain::getContainedItemsList();
 
 	return getRedirectedContain()->getContainedItemsList();
+}
+
+//-------------------------------------------------------------------------------------------------
+// TheSuperHackers @bugfix tedovichka 29/12/2026 The men in a battle bunker are in the bunker, not in the tank that carries it, but
+// their orders to get out name the tank: AIUpdateInterface::privateExit() turned them all down. From Zero Hour Reforged.
+Bool OverlordContain::isContained( const Object *obj ) const
+{
+	if( TransportContain::isContained( obj ) )
+		return TRUE;
+
+	const ContainModuleInterface *redirect = getRedirectedContain();
+	return redirect != nullptr && redirect->isContained( obj );
 }
 
 //-------------------------------------------------------------------------------------------------

@@ -88,6 +88,7 @@ public:
 
 	virtual void setRallyPoint( const Coord3D *pos ) override;				///< define a "rally point" for units to move towards
 	virtual const Coord3D *getRallyPoint() const override;			///< define a "rally point" for units to move towards
+	virtual void setRallyPointTarget( ObjectID target ) override { m_rallyTargetID = target; }
 	virtual Bool useSpawnRallyPoint() const override;
 	virtual Bool getNaturalRallyPoint( Coord3D& rallyPoint, Bool offset = TRUE ) const override;			///< get the natural "rally point" for units to move towards
 	virtual Bool getExitPosition( Coord3D& exitPosition ) const override;					///< access to the "Door" position of the production object
@@ -97,6 +98,7 @@ protected:
 
 	Coord3D m_rallyPoint;						///< Where units should move to after they have reached the "natural" rally point
 	Bool m_rallyPointExists;				///< Only move to the rally point if this is true
+	ObjectID m_rallyTargetID;				///< The rule RallyOrders: what units get into at the rally point, INVALID_ID for nothing
 
 };
 
@@ -104,6 +106,7 @@ protected:
 inline void DefaultProductionExitUpdate::setRallyPoint( const Coord3D *pos )
 {
 	m_rallyPoint = *pos;
+	m_rallyTargetID = INVALID_ID;
 	m_rallyPointExists = true;
 }
 

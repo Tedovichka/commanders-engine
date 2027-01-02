@@ -113,6 +113,7 @@ public:
 	void applyShock( const Coord3D *force );					///< apply a shockwave force against the object's CG
 	void applyRandomRotation();											  ///< apply a random rotation at the object's CG
 	void addVelocityTo(const Coord3D* vel) ;
+	void changeVelocity(const Coord3D& change);		///< Like addVelocityTo, and a body that sleeps wakes up for it.
 
 	/**
 		identical to applyForce, except that no forward friction will be applied to the physics
@@ -137,6 +138,7 @@ public:
 	ProjectileUpdateInterface* getProjectileUpdateInterface() const { return m_pui; }	///< the projectile part of the object, whose collisions it handles first, or null
 	void setMass( Real mass ) { m_mass = mass; }
 	Real getCenterOfMassOffset() const { return getPhysicsBehaviorModuleData()->m_centerOfMassOffset; }
+	Real getPitchRollYawFactor() const { return getPhysicsBehaviorModuleData()->m_pitchRollYawFactor; }	///< What the pitch, roll and yaw rates are multiplied with
 
 	const Coord3D *getAcceleration() const { return &m_prevAccel; }		///< get last frame's acceleration
 	const Coord3D *getVelocity() const { return &m_vel; }			///< get current velocity
@@ -150,6 +152,9 @@ public:
 #endif
 	Real getVelocityMagnitude() const;																		///< return velocity magnitude (speed)
 	Real getForwardSpeed2D() const;															///< compute speed along object's 2d direction vector
+	Real getRetailForwardSpeed2D() const;	///< The measure that Zero Hour's tanks and cars drive by: less than the true speed on a diagonal
+	/// The velocity after the nose swung from the unit direction before to after and took the forward speed along.
+	static Coord3D calcTurnedVelocity(const Coord3D& vel, const Coord3D& before, const Coord3D& after);
 	Real getForwardSpeed3D() const;															///< compute speed along object's 3d direction vector
 
 #if USE_RETAIL_PHYSICS_FORWARD_SPEED_DISCREPANCY_IN_CINEMATICS()
@@ -200,11 +205,13 @@ public:
 	*/
 	void setAllowToFall(Bool allow) { setFlag(ALLOW_TO_FALL, allow); }
 	void setStickToGround(Bool allow) { setFlag(STICK_TO_GROUND, allow); }
+	void setMotiveSteersSideways(Bool steers) { setFlag(MOTIVE_STEERS_SIDEWAYS, steers); }	///< Its locomotor means the sideways speed, which is no skid
 	void setAllowBouncing(Bool allow) { setFlag(ALLOW_BOUNCE, allow); }
 	void setAllowCollideForce(Bool allow) { setFlag(ALLOW_COLLIDE_FORCE, allow); }
 	void setAllowAirborneFriction(Bool allow) { setFlag(APPLY_FRICTION2D_WHEN_AIRBORNE, allow); }
 	void setImmuneToFallingDamage(Bool allow) { setFlag(IMMUNE_TO_FALLING_DAMAGE, allow); }
 	void setStunned(Bool allow) { setFlag(IS_STUNNED, allow); }
+	void setNoStructureCrash(Bool allow) { setFlag(NO_STRUCTURE_CRASH, allow); }	///< It is not destroyed by a fall onto a building: its death sees to that
 
 	Bool getAllowToFall() const { return getFlag(ALLOW_TO_FALL); }
 
@@ -259,6 +266,8 @@ protected:
 	void doBounceSound(const Coord3D& prevPos);
 
 	Bool checkForOverlapCollision(Object *other);
+	void meetSolid(Object *other, const Coord3D& delta);				///< The answer to a wall or to a unit in the way of a wreck, with the rule BodiesKeepMomentum
+	void partFrom(Object *other, const Coord3D& delta, Real dist, Real overlap);	///< The push apart of two bodies that move, with the same rule
 
 	void testStunnedUnitForDestruction();
 
@@ -279,6 +288,8 @@ private:
 		IS_IN_FREEFALL									= 0x0200,
 		IS_IN_UPDATE										= 0x0400,
 		IS_STUNNED											= 0x0800, // Added in Zero Hour
+		MOTIVE_STEERS_SIDEWAYS					= 0x1000, // Only with the rule UnitMotion (GameRules.h)
+		NO_STRUCTURE_CRASH							= 0x2000, // Only with the rule BodiesKeepMomentum (GameRules.h)
 	};
 
 	/*

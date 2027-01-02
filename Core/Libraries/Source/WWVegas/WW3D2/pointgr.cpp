@@ -157,6 +157,7 @@ PointGroupClass::PointGroupClass() :
 	PointFrame(nullptr),
 	PointCount(0),
 	FrameRowColumnCountLog2(0),
+	FrameMirror(false),
 	Texture(nullptr),
 	Flags(0),
 	Shader(ShaderClass::_PresetAdditiveSpriteShader),
@@ -1390,10 +1391,12 @@ void PointGroupClass::Update_Arrays(
 			int vert = 0;
 			for (int i = 0; i < active_points; i++) {
 				int uv_idx = (point_frame[i] & frame_mask) * 4;
-				vertex_uv[vert++] = uv_ptr[uv_idx + 0];
-				vertex_uv[vert++] = uv_ptr[uv_idx + 1];
-				vertex_uv[vert++] = uv_ptr[uv_idx + 2];
-				vertex_uv[vert++] = uv_ptr[uv_idx + 3];
+				// Of the corners, 0 and 3 are at the top and 1 and 2 at the bottom: the other side of each is 3 less it.
+				const int flip = (FrameMirror && FrameRowColumnCountLog2 < 4 && (point_frame[i] & FRAME_MIRRORED)) ? 3 : 0;
+				vertex_uv[vert++] = uv_ptr[uv_idx + (0 ^ flip)];
+				vertex_uv[vert++] = uv_ptr[uv_idx + (1 ^ flip)];
+				vertex_uv[vert++] = uv_ptr[uv_idx + (2 ^ flip)];
+				vertex_uv[vert++] = uv_ptr[uv_idx + (3 ^ flip)];
 			}
 		}
 

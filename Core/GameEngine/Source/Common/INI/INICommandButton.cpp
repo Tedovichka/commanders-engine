@@ -62,6 +62,10 @@ void ControlBar::parseCommandButtonDefinition( INI *ini )
 			button->markAsOverride();
 		}
 	}
+	else if( ini->getLoadType() == INI_LOAD_MULTIFILE )
+	{
+		// A patch (INI::addAfter) edits the button in place.
+	}
 	else if( ini->getLoadType() != INI_LOAD_CREATE_OVERRIDES )
 	{
 		DEBUG_CRASH(( "[LINE: %d in '%s'] Duplicate commandbutton %s found!", ini->getLineNum(), ini->getFilename().str(), name.str() ));

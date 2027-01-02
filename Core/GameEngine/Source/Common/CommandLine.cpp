@@ -1169,8 +1169,52 @@ Int parseUpdateImages(char *args[], int num)
 // the code of Zero Hour does otherwise (GameRules.h), for the mod of Generals' own data. TheSuperHackers @feature tedovichka
 // 23/12/2026 HideInArchive = <archive> <path>: the files under the path of the archives of that name are absent
 // (FileSystem::hideInArchives); Over = <path> [<files>]: an archive of the game folders put over the others, or only its
-// files that match (putArchiveOver).
+// files that match (putArchiveOver). TheSuperHackers @feature tedovichka 29/12/2026 Patch = <INI file of the game> <file> and
+// Add = <INI file of the game> <file>: a file of the mod read after the game's, whose blocks edit those of the game or are
+// new (INI::addAfter): a mod that ships its changes rather than whole files of the game. Strings = <file>: a string file whose
+// labels go over the game's (GameTextInterface::addStrings). Rule = <name>: a single rule that the mod's own engine has
+// (GameRules.h).
 Bool GameRules::s_generals = FALSE;
+UnsignedInt GameRules::s_rules = 0;
+
+Bool GameRules::turnOn(const char* name)
+{
+	static const char* const names[] =
+	{
+		"BuildOnExploredGround",
+		"MoneySounds",
+		"ExtraOrders",
+		"BattleRules",
+		"BlockedSight",
+		"HighGroundRange",
+		"RevealAttackers",
+		"OrdersInFog",
+		"GuardInSight",
+		"Factories",
+		"BuildersKeepJobs",
+		"SupplyLines",
+		"RallyOrders",
+		"NeutralBuildingsMend",
+		"SalvageForAll",
+		"UnitMotion",
+		"ShotFlight",
+		"BodiesKeepMomentum",
+		"CapturesShow",
+		"ShowsMore",
+		"MobFormation",
+		"HazardCleaners",
+	};
+	static_assert(ARRAY_SIZE(names) == RULE_COUNT, "a name for each rule");
+	for (Int i = 0; i < RULE_COUNT; ++i)
+	{
+		if (stricmp(name, names[i]) == 0)
+		{
+			s_rules |= 1u << i;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
 
 static void applyModConfig(const std::string& text, const AsciiString& modDir)
 {
@@ -1224,6 +1268,19 @@ static void applyModConfig(const std::string& text, const AsciiString& modDir)
 			file->close();
 			INI::addEdits(value.c_str(), edits.data(), edits.size());
 		}
+		else if ((stricmp(key.c_str(), "Patch") == 0 || stricmp(key.c_str(), "Add") == 0) && !value.empty())
+		{
+			const size_t space = value.find_first_of(" \t");
+			if (space != std::string::npos)
+				INI::addAfter(value.substr(0, space).c_str(), trimmed(value.substr(space + 1)).c_str(),
+					stricmp(key.c_str(), "Patch") == 0 ? INI_LOAD_MULTIFILE : INI_LOAD_OVERWRITE);
+			else
+				printf("mod.ini: '%s = %s' wants <file of the game> <file>\n", key.c_str(), value.c_str());
+		}
+		else if (stricmp(key.c_str(), "Strings") == 0 && !value.empty())
+		{
+			GameTextInterface::addStrings(value.c_str());
+		}
 		else if (stricmp(key.c_str(), "HideInArchive") == 0 && !value.empty())
 		{
 			const size_t space = value.find_first_of(" \t");
@@ -1247,6 +1304,11 @@ static void applyModConfig(const std::string& text, const AsciiString& modDir)
 				GameRules::setGenerals(TRUE);
 			else
 				printf("mod.ini: 'Rules = %s' is not known here\n", value.c_str());
+		}
+		else if (stricmp(key.c_str(), "Rule") == 0 && !value.empty())
+		{
+			if (!GameRules::turnOn(value.c_str()))
+				printf("mod.ini: 'Rule = %s' is not known here\n", value.c_str());
 		}
 		else if (stricmp(key.c_str(), "Loose") == 0 && !value.empty())
 		{

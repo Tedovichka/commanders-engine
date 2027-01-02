@@ -61,6 +61,7 @@ public:
 
 	SupplyWarehouseDockUpdate( Thing *thing, const ModuleData* moduleData );
 
+	virtual UpdateSleepTime update() override;
 	virtual void setDockCrippled( Bool setting ) override; ///< Game Logic can set me as inoperative.  I get to decide what that means.
 	virtual Bool action( Object* docker, Object *drone = nullptr ) override;	///<For me, this means identifying who is docking and either taking Boxes away or giving them
 
@@ -76,7 +77,9 @@ public:
 	virtual void onObjectCreated() override;
 protected:
 
+	Int countCashBuildingsNear( Real range ) const;
 
 	Int m_boxesStored;
+	UnsignedInt m_nextRegrowFrame;	///< The rule SupplyLines: when it gets a load back, 0 while it is full
 
 };

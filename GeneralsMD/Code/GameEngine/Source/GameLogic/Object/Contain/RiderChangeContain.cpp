@@ -53,6 +53,9 @@
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Module/StealthUpdate.h"
 #include "GameLogic/Module/RiderChangeContain.h"
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+#include "GameNetwork/AuthoritativeServer.h"
+#endif
 
 
 
@@ -191,6 +194,11 @@ void RiderChangeContain::onContaining( Object *rider, Bool wasSelected )
 	{
 		obj->getAI()->aiEvacuateInstantly( TRUE, CMD_FROM_AI );
 	}
+
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	if( AuthoritativeServer::isRequested() )
+		AuthoritativeServer::passSelection( *rider, *getObject() );
+#endif
 
 	//If the rider is currently selected, transfer selection to the container and preserve other units
 	//that may be already selected. Note that containing the rider will automatically cause it to be
@@ -337,6 +345,11 @@ void RiderChangeContain::onRemoving( Object *rider )
 				teamMsg->appendObjectIDArgument( bike->getID() );
 				TheInGameUI->deselectDrawable( containDraw );
 			}
+
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+			if( AuthoritativeServer::isRequested() )
+				AuthoritativeServer::passSelection( *bike, *rider );
+#endif
 
 			//Finally, scuttle the bike so nobody else can use it! <Design Spec>
 			m_scuttledOnFrame = TheGameLogic->getFrame();

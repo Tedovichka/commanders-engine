@@ -30,6 +30,7 @@
 
 #define DEFINE_WEAPONSLOTTYPE_NAMES
 
+#include "Common/GameRules.h"
 #include "Common/GameAudio.h"
 #include "Common/PerfTimer.h"
 #include "Common/RandomValue.h"
@@ -190,6 +191,7 @@ TurretAIData::TurretAIData()
 	m_pitchRate = DEFAULT_PITCH_RATE;
 	m_naturalTurretAngle = 0.0f;
 	m_naturalTurretPitch = 0.0f;
+	m_yawLimit = PI;
 	for( Int slotIndex = 0; slotIndex < WEAPONSLOT_COUNT; ++slotIndex )
 	{
 		m_turretFireAngleSweep[slotIndex] = 0.0f;
@@ -212,6 +214,7 @@ TurretAIData::TurretAIData()
 	m_initiallyDisabled = false;
 	m_firesWhileTurning = FALSE;
 	m_isAllowsPitch = false;
+	m_aimFromMuzzle = false;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -250,6 +253,7 @@ void TurretAIData::buildFieldParse(MultiIniFieldParse& p)
 		{ "TurretPitchRate",				INI::parseAngularVelocityReal,				nullptr, offsetof( TurretAIData, m_pitchRate ) },
 		{ "NaturalTurretAngle",			INI::parseAngleReal,									nullptr, offsetof( TurretAIData, m_naturalTurretAngle ) },
 		{ "NaturalTurretPitch",			INI::parseAngleReal,									nullptr, offsetof( TurretAIData, m_naturalTurretPitch ) },
+		{ "TurretYawLimit",					INI::parseAngleReal,									nullptr, offsetof( TurretAIData, m_yawLimit ) },
 		{ "FirePitch",							INI::parseAngleReal,									nullptr, offsetof( TurretAIData, m_firePitch ) },
 		{ "MinPhysicalPitch",				INI::parseAngleReal,									nullptr, offsetof( TurretAIData, m_minPitch ) },
 		{ "GroundUnitPitch",				INI::parseAngleReal,									nullptr, offsetof( TurretAIData, m_groundUnitPitch ) },
@@ -257,6 +261,7 @@ void TurretAIData::buildFieldParse(MultiIniFieldParse& p)
 		{ "TurretSweepSpeedModifier",TurretAIData::parseTurretSweepSpeed,	nullptr, 0 },
 		{ "ControlledWeaponSlots",	parseTWS,															nullptr, offsetof( TurretAIData, m_turretWeaponSlots ) },
 		{ "AllowsPitch",						INI::parseBool,												nullptr, offsetof( TurretAIData, m_isAllowsPitch ) },
+		{ "AimFromMuzzle",					INI::parseBool,												nullptr, offsetof( TurretAIData, m_aimFromMuzzle ) },
 #ifdef INTER_TURRET_DELAY
 		{ "InterTurretDelay",				INI::parseDurationUnsignedInt,				nullptr, offsetof( TurretAIData, m_interTurretDelay ) },
 #endif
@@ -424,6 +429,29 @@ Bool TurretAI::friend_turnTowardsAngle(Real desiredAngle, Real rateModifier, Rea
 	Real turnRate = getTurnRate() * rateModifier;
 	Real angleDiff = normalizeAngle(desiredAngle - actualAngle);
 
+	// TheSuperHackers @feature tedovichka 29/12/2026 A turret of a limited arc (TurretYawLimit) stops at its edge when the angle
+	// lies outside, and is not aligned there. Both ends are measured from the natural angle, so the turn between them never goes
+	// the short way through the back. From Zero Hour Reforged (github.com/olcayseygan/CnCGeneralsZH-Reforged, GPL-3.0).
+	Bool beyondArc = FALSE;
+	const Real limit = getYawLimit();
+	if (limit < PI)
+	{
+		const Real natural = getNaturalTurretAngle();
+		Real wanted = normalizeAngle(desiredAngle - natural);
+		if (wanted > limit)
+		{
+			wanted = limit;
+			beyondArc = TRUE;
+		}
+		else if (wanted < -limit)
+		{
+			wanted = -limit;
+			beyondArc = TRUE;
+		}
+		desiredAngle = normalizeAngle(natural + wanted);
+		angleDiff = wanted - normalizeAngle(actualAngle - natural);
+	}
+
 	// Are we close enough to the desired angle to just snap there?
 	if (WWMath::Fabs(angleDiff) < turnRate)
 	{
@@ -448,9 +476,25 @@ Bool TurretAI::friend_turnTowardsAngle(Real desiredAngle, Real rateModifier, Rea
 	if( m_angle != origAngle )
 		getOwner()->reactToTurretChange( m_whichTurret, origAngle, m_pitch );
 
-	Bool aligned = WWMath::Fabs(m_angle - desiredAngle) <= relThresh;
+	Bool aligned = WWMath::Fabs(m_angle - desiredAngle) <= relThresh && !beyondArc;
 
 	return aligned;
+}
+
+//----------------------------------------------------------------------------------------------------------
+Real TurretAI::getArcShortfall(Real relAngle) const
+{
+	const Real ARC_MARGIN = 0.17f;	// About 10 degrees in from the edge, not to hang on it.
+	const Real limit = getYawLimit();
+	if (limit >= PI)
+		return 0.0f;
+
+	const Real off = normalizeAngle(relAngle - getNaturalTurretAngle());
+	if (off > limit)
+		return off - (limit - ARC_MARGIN);
+	if (off < -limit)
+		return off + (limit - ARC_MARGIN);
+	return 0.0f;
 }
 
 //----------------------------------------------------------------------------------------------------------
@@ -818,6 +862,18 @@ void TurretAI::stopRotOrPitchSound()
 	}
 }
 
+//----------------------------------------------------------------------------------------------------------
+/** Only updateTurretAI starts and stops the sound of the turn and sets its look, and the AI of an owner that is
+		halted does not update: without this a turret caught in a turn keeps both. */
+//----------------------------------------------------------------------------------------------------------
+void TurretAI::stopTurning()
+{
+	m_playRotSound = false;
+	m_playPitchSound = false;
+	stopRotOrPitchSound();
+	getOwner()->clearModelConditionState(MODELCONDITION_TURRET_ROTATE);
+}
+
 #ifdef INTER_TURRET_DELAY
 //----------------------------------------------------------------------------------------------------------
 void TurretAI::getOtherTurretWeaponInfo(Int& numSelf, Int& numSelfReloading, Int& numSelfReady, Int& numOther, Int& numOtherReloading, Int& numOtherReady) const
@@ -866,6 +922,10 @@ Bool TurretAI::friend_isAnyWeaponInRangeOf(const Object* o) const
 		// ignore empty slots.
 		const Weapon* w = getOwner()->getWeaponInWeaponSlot((WeaponSlotType)i);
 		if (w == nullptr || !isWeaponSlotOnTurret((WeaponSlotType)i))
+			continue;
+
+		// The reach of a gun against aircraft keeps no tank as the target of a turret whose other gun does not reach it.
+		if (GameRules::has(GameRules::BATTLE_RULES) && o != nullptr && (w->getAntiMask() & WeaponSet::getVictimAntiMask(o)) == 0)
 			continue;
 
 		if (w->isWithinAttackRange(getOwner(), o)
@@ -1008,6 +1068,7 @@ StateReturnType TurretAIAimTurretState::update()
 	Bool preventing = false;
 	TurretTargetType targetType =  turret->friend_getTurretTarget(enemy, enemyPosition);
 	Object *enemyForDistanceCheckOnly = enemy;	// Note: Do not use this anywhere except for the range check.
+	Real bodyMiddleHeight = 0.0f;	// A shot at an object goes for the middle of its body.
 
 	Bool nothingInRange = false;
 	switch (targetType)
@@ -1066,6 +1127,8 @@ StateReturnType TurretAIAimTurretState::update()
 			else
 			{
 				enemyPosition = *enemy->getPosition();
+				const GeometryInfo& geometry = enemy->getGeometryInfo();
+				bodyMiddleHeight = (geometry.getMaxHeightAbovePosition() - geometry.getMaxHeightBelowPosition()) / 2;
 			}
 
 			enemyAI = enemy ? enemy->getAI() : nullptr;
@@ -1116,7 +1179,10 @@ StateReturnType TurretAIAimTurretState::update()
 	}
 
 	const Real REL_THRESH = 0.035f;	// about 2 degrees. (getRelativeAngle2D is current only accurate to about 1.25 degrees)
-	Bool turnAlignedToNemesis = turret->friend_turnTowardsAngle(aimAngle, turnSpeedModifier, REL_THRESH);
+	// TheSuperHackers @feature tedovichka 29/12/2026 The rule BattleRules (GameRules.h): a gun that fires while it turns (a Gattling)
+	// opens up 15 degrees out and walks its fire onto the target.
+	const Real relThresh = GameRules::has(GameRules::BATTLE_RULES) && turret->friend_getFiresWhileTurning() ? 0.26f : REL_THRESH;
+	Bool turnAlignedToNemesis = turret->friend_turnTowardsAngle(aimAngle, turnSpeedModifier, relThresh);
 
 	// this section we do even if sweep is "disabled", so that we can start firing
 	// once we get into sweep "range"
@@ -1136,8 +1202,46 @@ StateReturnType TurretAIAimTurretState::update()
 	{
 		Real desiredPitch = 0;
 
+		// TheSuperHackers @feature tedovichka 29/12/2026 The gun of a shell that flies under gravity (Weapon BallisticRange) goes to
+		// the pitch of its arc, and one with AimFromMuzzle to the line from its muzzle to the middle of the target. Both measure
+		// from where the shell leaves, which moves with the barrel: the next frame takes the moved muzzle. The weapon is the one
+		// the turret carries, which with linked turrets need not be the current one. From Zero Hour Reforged.
+		const Weapon* carried = curWeapon;
+		if( !turret->isWeaponSlotOnTurret( slot ) )
+		{
+			for( Int other = PRIMARY_WEAPON; other < WEAPONSLOT_COUNT; ++other )
+			{
+				const Weapon* weapon = obj->getWeaponInWeaponSlot( (WeaponSlotType)other );
+				if( weapon != nullptr && turret->isWeaponSlotOnTurret( (WeaponSlotType)other ) )
+				{
+					carried = weapon;
+					break;
+				}
+			}
+		}
+		const Bool ballistic = carried->getTemplate()->isBallistic();
+		if( ballistic || turret->isAimFromMuzzle() )
+		{
+			Matrix3D launchTransform(true);
+			Coord3D launchPos;
+			Weapon::calcProjectileLaunchPosition( obj, carried->getWeaponSlot(), carried->getCurBarrel(), launchTransform, launchPos );
+			Coord3D landing = enemyPosition;
+			landing.z += bodyMiddleHeight;
+			if( ballistic )
+			{
+				const Vector3 barrel = launchTransform.Get_X_Vector();
+				const Real barrelPitch = WWMath::Atan2( barrel.Z, WWMath::Sqrt( sqr( barrel.X ) + sqr( barrel.Y ) ) );
+				desiredPitch = turret->getTurretPitch() + carried->getTemplate()->getBallisticLaunchPitch( launchPos, landing, obj->getID() ) - barrelPitch;
+			}
+			else
+			{
+				desiredPitch = WWMath::Atan2( landing.z - launchPos.z, WWMath::Sqrt( sqr( landing.x - launchPos.x ) + sqr( landing.y - launchPos.y ) ) );
+			}
+			if( desiredPitch < turret->getMinPitch() )
+				desiredPitch = turret->getMinPitch();
+		}
 		// Some turrets want to fire at a set pitch, and some want to fire straight to the target
-		if( turret->getFirePitch() > 0 )
+		else if( turret->getFirePitch() > 0 )
 		{
 			desiredPitch = turret->getFirePitch();
 		}

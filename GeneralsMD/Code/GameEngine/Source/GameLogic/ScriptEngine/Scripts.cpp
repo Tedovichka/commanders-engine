@@ -982,6 +982,8 @@ void Script::crc( Xfer *xfer )
 	* Version Info:
 	* 1: Initial version
 	* 2: TheSuperHackers @bugfix bobtista 13/08/2026 Save the next evaluation frame of delayed scripts
+	* 3: TheSuperHackers @bugfix tedovichka 29/12/2026 Save what the conditions remember of their last evaluation. A loaded game
+	*    evaluated them anew, and one that holds its answer until an object comes or goes gave another.
 	*/
 // ------------------------------------------------------------------------------------------------
 void Script::xfer( Xfer *xfer )
@@ -991,7 +993,7 @@ void Script::xfer( Xfer *xfer )
 #if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
 #else
-	XferVersion currentVersion = 2;
+	XferVersion currentVersion = 3;
 #endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
@@ -1004,6 +1006,37 @@ void Script::xfer( Xfer *xfer )
 	if( version >= 2 )
 	{
 		xfer->xferUnsignedInt( &m_frameToEvaluateAt );
+	}
+
+	if( version >= 3 )
+	{
+		std::vector<Condition*> conditions;
+		for( OrCondition *either = m_condition; either != nullptr; either = either->getNextOrCondition() )
+			for( Condition *condition = either->getFirstAndCondition(); condition != nullptr; condition = condition->getNext() )
+				conditions.push_back( condition );
+		UnsignedShort count = static_cast<UnsignedShort>( conditions.size() );
+		xfer->xferUnsignedShort( &count );
+		for( UnsignedShort i = 0; i < count; ++i )
+		{
+			// A script that is not as it was when the game was saved: the rest is read past.
+			Condition *condition = i < conditions.size() ? conditions[i] : nullptr;
+			Int data = condition != nullptr ? condition->getCustomData() : 0;
+			Int frame = condition != nullptr ? condition->getCustomFrame() : 0;
+			// "The special power is ready" keeps the frame it looks again in its parameter.
+			Parameter *power = condition != nullptr && condition->getConditionType() == Condition::SKIRMISH_SPECIAL_POWER_READY
+				? condition->getParameter( 1 ) : nullptr;
+			Int nextFrame = power != nullptr ? power->getInt() : 0;
+			xfer->xferInt( &data );
+			xfer->xferInt( &frame );
+			xfer->xferInt( &nextFrame );
+			if( condition != nullptr && xfer->getXferMode() == XFER_LOAD )
+			{
+				condition->setCustomData( data );
+				condition->setCustomFrame( frame );
+				if( power != nullptr )
+					power->friend_setInt( nextFrame );
+			}
+		}
 	}
 
 }

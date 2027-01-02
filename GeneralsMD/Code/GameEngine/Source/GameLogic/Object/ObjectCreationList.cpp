@@ -37,6 +37,7 @@
 
 #include "Common/AudioEventRTS.h"
 #include "Common/DrawModule.h"
+#include "Common/GameRules.h"
 #include "Common/GlobalData.h"
 #include "Common/INI.h"
 #include "Common/Player.h"
@@ -656,6 +657,8 @@ public:
 		return nullptr;
 	}
 
+	virtual Bool movesPrimary() const override { return TRUE; }
+
 	static void parse(INI *ini, void *instance, void* /*store*/, const void* /*userData*/)
 	{
 		static const FieldParse myFieldParse[] =
@@ -725,6 +728,19 @@ static void parseFrictionPerSec( INI* ini, void * /*instance*/, void *store, con
 }
 
 //-------------------------------------------------------------------------------------------------
+static std::map<UnsignedInt, DebrisLook>& debrisLooks()
+{
+	static std::map<UnsignedInt, DebrisLook> looks;
+	return looks;
+}
+
+const DebrisLook* FindDebrisLook(UnsignedInt key)
+{
+	const std::map<UnsignedInt, DebrisLook>::const_iterator it = debrisLooks().find(key);
+	return it != debrisLooks().end() ? &it->second : nullptr;
+}
+
+//-------------------------------------------------------------------------------------------------
 class GenericObjectCreationNugget : public ObjectCreationNugget
 {
 	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(GenericObjectCreationNugget, "GenericObjectCreationNugget")
@@ -776,6 +792,31 @@ public:
 		m_objectCount(0)
 	{
 		m_offset.zero();
+	}
+
+	/// Thrown at 50 or more: the debris copies of a whole Rocket Buggy or Combat Bike go at 100 to 200, a hull or a hulk at none.
+	virtual Bool launchesBody() const override
+	{
+		const Real LAUNCH_FORCE = 50.0f;
+		return m_nameAreObjects && BitIsSet(m_disposition, RANDOM_FORCE) && m_maxMag >= LAUNCH_FORCE;
+	}
+
+	/// Debris or hulks only, neither with the primary's speed nor inside it. A soldier thrown clear is no wreckage.
+	virtual Bool isWreckage() const override
+	{
+		if (BitIsSet(m_disposition, INHERIT_VELOCITY) || m_containInsideSourceObject)
+			return FALSE;
+		if (!m_nameAreObjects)
+			return TRUE;
+		if (m_names.empty())
+			return FALSE;
+		for (std::vector<AsciiString>::const_iterator it = m_names.begin(); it != m_names.end(); ++it)
+		{
+			const ThingTemplate* tmpl = TheThingFactory->findTemplate(*it, FALSE);
+			if (tmpl == nullptr || !tmpl->isKindOf(KINDOF_HULK))
+				return FALSE;
+		}
+		return TRUE;
 	}
 
 	virtual Object* create(const Object* primary, const Object* secondary, UnsignedInt lifetimeFrames = 0 ) const override
@@ -906,6 +947,29 @@ public:
 
 		DEBUG_ASSERTCRASH(nugget->m_mass > 0.0f, ("Zero masses are not allowed for debris!"));
 		((ObjectCreationList*)instance)->addObjectCreationNugget(nugget);
+		nugget->rememberDebrisLooks();
+	}
+
+	/// Every model with every set of animations that doStuffToObj may give a piece, for FindDebrisLook.
+	void rememberDebrisLooks() const
+	{
+		const std::vector<AnimSet> none(1);
+		const std::vector<AnimSet>& sets = m_animSets.empty() ? none : m_animSets;
+		for (size_t m = 0; m < m_names.size(); ++m)
+		{
+			for (size_t a = 0; a < sets.size(); ++a)
+			{
+				DebrisLook look;
+				look.model = m_names[m];
+				look.initialAnim = sets[a].m_animInitial;
+				look.flyingAnim = sets[a].m_animFlying;
+				look.finalAnim = sets[a].m_animFinal;
+				look.finalFX = m_fxFinal;
+				look.shadow = m_shadowType;
+				look.ownersColor = m_okToChangeModelColor;
+				debrisLooks()[DebrisDrawInterface::lookKeyOf(look.model, look.initialAnim, look.flyingAnim, look.finalAnim)] = look;
+			}
+		}
 	}
 
 	static void parseAnimSet(INI *ini, void * /*instance*/, void* store, const void* /*userData*/)
@@ -977,14 +1041,16 @@ protected:
 		if (!m_particleSysName.isEmpty())
 		{
 			const ParticleSystemTemplate *tmp = TheParticleSystemManager->findTemplate(m_particleSysName);
-			ParticleSystem *sys = TheParticleSystemManager->createParticleSystem(tmp);
+			ParticleSystem *sys = TheParticleSystemManager->createLogicParticleSystem(tmp);
 			if (sys)
 			{
 				sys->attachToObject(obj);
 			}
 		}
 
-		if (m_ignorePrimaryObstacle)
+		// With the rule for all debris: a piece starts inside the hull that threw it, and to collide with that hull
+		// shoves it out on top of its own throw.
+		if (m_ignorePrimaryObstacle || (!m_nameAreObjects && GameRules::has(GameRules::BODIES_KEEP_MOMENTUM)))
 		{
 			PhysicsBehavior* p = obj->getPhysics();
 			if (p)
@@ -1034,6 +1100,10 @@ protected:
 			PhysicsBehavior *objectPhysics = obj->getPhysics();
 			if( sourcePhysics && objectPhysics )
 			{
+				// With the rule debris takes its own mass first: with that of the generic template, 1, the pieces of a
+				// crashing jet get all of its speed.
+				if( !m_nameAreObjects && m_mass > 0.0f && GameRules::has(GameRules::BODIES_KEEP_MOMENTUM) )
+					objectPhysics->setMass( m_mass );
 				objectPhysics->applyForce( sourcePhysics->getVelocity() );
 			}
 		}
@@ -1542,6 +1612,39 @@ void ObjectCreationList::addObjectCreationNugget(ObjectCreationNugget* nugget)
 {
 	m_nuggets.push_back(nugget);
 	TheObjectCreationListStore->addObjectCreationNugget(nugget);
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool ObjectCreationList::movesPrimary() const
+{
+	for (ObjectCreationNuggetVector::const_iterator i = m_nuggets.begin(); i != m_nuggets.end(); ++i)
+	{
+		if ((*i)->movesPrimary())
+			return TRUE;
+	}
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool ObjectCreationList::launchesBody() const
+{
+	for (ObjectCreationNuggetVector::const_iterator i = m_nuggets.begin(); i != m_nuggets.end(); ++i)
+	{
+		if ((*i)->launchesBody())
+			return TRUE;
+	}
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool ObjectCreationList::isWreckageOnly() const
+{
+	for (ObjectCreationNuggetVector::const_iterator i = m_nuggets.begin(); i != m_nuggets.end(); ++i)
+	{
+		if (!(*i)->isWreckage())
+			return FALSE;
+	}
+	return !m_nuggets.empty();
 }
 
 //-------------------------------------------------------------------------------------------------

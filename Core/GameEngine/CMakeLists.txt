@@ -161,6 +161,7 @@ set(GAMEENGINE_SRC
     Include/GameClient/ControlBar.h
     Include/GameClient/ControlBarResizer.h
     Include/GameClient/ControlBarScheme.h
+    Include/GameClient/ControlBarTalents.h
     Include/GameClient/Credits.h
     Include/GameClient/DebugDisplay.h
     Include/GameClient/Diplomacy.h
@@ -566,6 +567,7 @@ set(GAMEENGINE_SRC
     Include/GameNetwork/LANAPICallbacks.h
     Include/GameNetwork/LANGameInfo.h
     Include/GameNetwork/LANPlayer.h
+    Include/GameNetwork/MatchRecorder.h
     Include/GameNetwork/NAT.h
     Include/GameNetwork/NetAuthorityEngine.h
     Include/GameNetwork/NetCommandList.h
@@ -765,6 +767,7 @@ set(GAMEENGINE_SRC
     Source/GameClient/GUI/ControlBar/ControlBarResizer.cpp
     Source/GameClient/GUI/ControlBar/ControlBarScheme.cpp
     Source/GameClient/GUI/ControlBar/ControlBarStructureInventory.cpp
+    Source/GameClient/GUI/ControlBar/ControlBarTalents.cpp
     Source/GameClient/GUI/ControlBar/ControlBarUnderConstruction.cpp
 #    Source/GameClient/GUI/DisconnectMenu/DisconnectMenu.cpp
     Source/GameClient/GUI/EstablishConnectionsMenu/EstablishConnectionsMenu.cpp
@@ -1190,6 +1193,7 @@ set(GAMEENGINE_SRC
     Source/GameNetwork/LANAPICallbacks.cpp
     Source/GameNetwork/LANAPIhandlers.cpp
     Source/GameNetwork/LANGameInfo.cpp
+    Source/GameNetwork/MatchRecorder.cpp
     Source/GameNetwork/NAT.cpp
     Source/GameNetwork/NetAuthorityEngine.cpp
     Source/GameNetwork/NetCommandList.cpp

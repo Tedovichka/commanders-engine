@@ -26,6 +26,7 @@
 // Encapsulation of a simple group of AI agents
 // Author: Michael S. Booth, January 2002
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/GameRules.h"
 #include "Common/LogicTrace.h"
 
 
@@ -167,6 +168,53 @@ Bool AIGroup::isMember( Object *obj )
 
 	return true;
 }
+
+// TheSuperHackers @feature tedovichka 30/12/2026 The rule MobFormation: the members of a mob whose nexus is in this
+// group too are out of it while it is told where to go. They got ways of their own to the one goal, and the mob came
+// apart around anything between. Now the nexus walks, and they follow it, see MobMemberSlavedUpdate.
+class AIGroup::NexusFollowers
+{
+public:
+	explicit NexusFollowers( AIGroup *group ) : m_group( group )
+	{
+		if( !GameRules::has(GameRules::MOB_FORMATION) )
+			return;
+		for( std::list<Object *>::iterator i = group->m_memberList.begin(); i != group->m_memberList.end(); )
+		{
+			const std::list<Object *>::iterator member = i++;
+			const SlavedUpdateInterface *slaved = findSlavedUpdate( *member );
+			Object *slaver = slaved != nullptr ? TheGameLogic->findObjectByID( slaved->getSlaverID() ) : nullptr;
+			if( slaver != nullptr && slaver->isKindOf( KINDOF_MOB_NEXUS ) && slaver->getGroup() == group )
+				m_followers.splice( m_followers.end(), group->m_memberList, member );
+		}
+		group->m_memberListSize -= static_cast<UnsignedInt>( m_followers.size() );
+	}
+
+	~NexusFollowers()
+	{
+		if( m_followers.empty() )
+			return;
+		for( std::list<Object *>::iterator i = m_followers.begin(); i != m_followers.end(); ++i )
+			findSlavedUpdate( *i )->onSlaverOrdered();
+		m_group->m_memberListSize += static_cast<UnsignedInt>( m_followers.size() );
+		m_group->m_memberList.splice( m_group->m_memberList.end(), m_followers );
+		m_group->m_dirty = true;
+	}
+
+private:
+	static SlavedUpdateInterface *findSlavedUpdate( Object *obj )
+	{
+		for( BehaviorModule **module = obj->getBehaviorModules(); *module != nullptr; ++module )
+		{
+			if( SlavedUpdateInterface *slaved = (*module)->getSlavedUpdateInterface() )
+				return slaved;
+		}
+		return nullptr;
+	}
+
+	AIGroup *m_group;
+	std::list<Object *> m_followers;
+};
 
 /**
  * Add object to group.
@@ -1632,6 +1680,7 @@ void clampWaypointPosition( Coord3D &position, Int margin )
  */
 void AIGroup::groupMoveToPosition( const Coord3D *p_posIn, Bool addWaypoint, CommandSourceType cmdSource )
 {
+	const NexusFollowers followers( this );
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	if (TheLogicTrace != nullptr)
 	{
@@ -1950,6 +1999,7 @@ void getHelicopterOffset( Coord3D& posOut, Int idx )
  */
 void AIGroup::groupTightenToPosition( const Coord3D *pos, Bool addWaypoint, CommandSourceType cmdSource )
 {
+	const NexusFollowers followers( this );
 	//Kris: Disabled (because its not used to make a logical difference)
 	//Bool outsideOfBounds = true;
 	Coord3D center;
@@ -2037,6 +2087,7 @@ void AIGroup::groupTightenToPosition( const Coord3D *pos, Bool addWaypoint, Comm
  */
 void AIGroup::groupFollowWaypointPath( const Waypoint *way, CommandSourceType cmdSource )
 {
+	const NexusFollowers followers( this );
 	std::list<Object *>::iterator i;
 	for( i = m_memberList.begin(); i != m_memberList.end(); ++i )
 	{
@@ -2053,6 +2104,7 @@ void AIGroup::groupFollowWaypointPath( const Waypoint *way, CommandSourceType cm
  */
 void AIGroup::groupFollowWaypointPathExact( const Waypoint *way, CommandSourceType cmdSource )
 {
+	const NexusFollowers followers( this );
 	std::list<Object *>::iterator i;
 	for( i = m_memberList.begin(); i != m_memberList.end(); ++i )
 	{
@@ -2102,6 +2154,7 @@ void AIGroup::groupMoveToAndEvacuateAndExit( const Coord3D *pos, CommandSourceTy
  */
 void AIGroup::groupFollowWaypointPathAsTeam( const Waypoint *way, CommandSourceType cmdSource )
 {
+	const NexusFollowers followers( this );
 	std::list<Object *>::iterator i;
 	for( i = m_memberList.begin(); i != m_memberList.end(); ++i )
 	{
@@ -2118,6 +2171,7 @@ void AIGroup::groupFollowWaypointPathAsTeam( const Waypoint *way, CommandSourceT
  */
 void AIGroup::groupFollowWaypointPathAsTeamExact( const Waypoint *way, CommandSourceType cmdSource )
 {
+	const NexusFollowers followers( this );
 	std::list<Object *>::iterator i;
 	for( i = m_memberList.begin(); i != m_memberList.end(); ++i )
 	{
@@ -2487,6 +2541,7 @@ void AIGroup::computeSquareSpots( const Coord3D *pos, std::vector<Object *>& uni
 
 void AIGroup::groupAttackMoveToPosition( const Coord3D *pos, Int maxShotsToFire, CommandSourceType cmdSource )
 {
+	const NexusFollowers followers( this );
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	if( s_squareSpots )
 	{
@@ -2665,9 +2720,10 @@ void AIGroup::groupExit( Object *objectToExit,  CommandSourceType cmdSource )
 }
 
 /**
- * Empty its contents
+ * Empty its contents. With a place, a vehicle that carries others and can move goes there and unloads, a flying
+ * one lands there; everything else empties where it stands.
  */
-void AIGroup::groupEvacuate( CommandSourceType cmdSource )
+void AIGroup::groupEvacuate( CommandSourceType cmdSource, const Coord3D *at )
 {
 	std::list<Object *>::iterator i;
 	for( i = m_memberList.begin(); i != m_memberList.end(); ++i )
@@ -2675,10 +2731,12 @@ void AIGroup::groupEvacuate( CommandSourceType cmdSource )
 		AIUpdateInterface *ai = (*i)->getAIUpdateInterface();
 		if (ai)
 		{
-			if( (*i)->isKindOf( KINDOF_AIRCRAFT ) && (*i)->isAirborneTarget() )
+			const Bool goThere = at != nullptr && (*i)->isKindOf( KINDOF_VEHICLE ) && (*i)->isKindOf( KINDOF_TRANSPORT )
+				&& (*i)->getContain() != nullptr && (*i)->isMobile();
+			if( goThere || ( (*i)->isKindOf( KINDOF_AIRCRAFT ) && (*i)->isAirborneTarget() ) )
 			{
 				//Calculate the highest point on the ground to drop off troops (chinook or other air transports)
-				Coord3D pos = *((*i)->getPosition());
+				Coord3D pos = goThere ? *at : *((*i)->getPosition());
 				PathfindLayerEnum layerAtDest = TheTerrainLogic->getHighestLayerForDestination( &pos );
 				pos.z = TheTerrainLogic->getLayerHeight( pos.x, pos.y, layerAtDest );
 				ai->aiMoveToAndEvacuate( &pos, cmdSource );

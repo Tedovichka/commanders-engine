@@ -246,8 +246,18 @@ public:
 
 	void setPhysicsOptions(Object* obj);
 
+	/// How a move goes with the rule UnitMotion (GameRules.h).
+	struct MoveOptions
+	{
+		const Coord3D *faceTarget;	///< Where a helicopter keeps its nose, because its gun shoots along it
+		Bool fighting;							///< Whether a helicopter shoots at something, with its nose or a turret
+		Real bendDist;							///< How far ahead a taxiing jet has its next corner, 0 for none
+		Real bendCos;								///< The cosine of that corner
+		MoveOptions() : faceTarget(nullptr), fighting(FALSE), bendDist(0.0f), bendCos(1.0f) {}
+	};
+
 	void locoUpdate_moveTowardsPosition(Object* obj, const Coord3D& goalPos,
-		Real onPathDistToGoal, Real desiredSpeed, Bool *blocked);
+		Real onPathDistToGoal, Real desiredSpeed, Bool *blocked, const MoveOptions& options = MoveOptions());
 	void locoUpdate_moveTowardsAngle(Object* obj, Real angle);
 	/**
 		Kill any current (2D) velocity (but stay at current position, or as close as possible)
@@ -259,6 +269,7 @@ public:
 
 	Real getMaxSpeedForCondition(BodyDamageType condition) const;  ///< get max speed given condition
 	Real getMaxTurnRate(BodyDamageType condition) const;  ///< get max turning rate given condition
+	Real getMaxTurnRate(BodyDamageType condition, const Object* obj) const;	///< The same for this object: with the rule UnitMotion ground vehicles turn faster
 	Real getMaxAcceleration(BodyDamageType condition) const;  ///< get acceleration given condition
 	Real getMaxLift(BodyDamageType condition) const;  ///< get acceleration given condition
 	Real getBraking() const;  ///< get braking given condition
@@ -267,11 +278,14 @@ public:
 	void restorePreferredHeightFromTemplate() { m_preferredHeight = m_template->m_preferredHeight; };
 	Real getPreferredHeightDamping() const { return m_preferredHeightDamping;}
 	LocomotorAppearance getAppearance() const { return m_template->m_appearance; }
+	LocomotorBehaviorZ getBehaviorZ() const { return m_template->m_behaviorZ; }
 	LocomotorPriority getMovePriority() const { return m_template->m_movePriority; }
 	LocomotorSurfaceTypeMask getLegalSurfaces() const { return m_template->m_surfaces; }
 
 	AsciiString getTemplateName() const { return m_template->m_name;}
 	Real getMinSpeed() const;
+	Real getJetTurnRate(BodyDamageType condition) const;				///< of a jet in the air, with the rule UnitMotion
+	Real getJetCornerSpeed(BodyDamageType condition) const;			///< the speed of its circuit before it lands
 	Real getMinTurnSpeed() const;
 	Real getAccelPitchLimit() const { return m_template->m_accelPitchLimit;}	///< Maximum amount we will pitch up or down under acceleration (including recoil.)
 	Real getDecelPitchLimit() const { return m_template->m_decelPitchLimit;}	///< Maximum amount we will pitch down under deceleration (including recoil.)
@@ -336,6 +350,11 @@ public:
 
 	void setPreferredHeight( Real height ) { m_preferredHeight = height; }
 
+	/// With the rule ShotFlight: where a missile dives by its data, 0 for one that holds its height until it has locked.
+	void setDiveDistance( Real distance ) { m_diveDistance = distance; }
+	/// With the rule ShotFlight: how far beside its goal the next move steers.
+	void setChaseOffset( const Coord3D& offset ) { m_chaseOffset = offset; }
+
 #ifdef CIRCLE_FOR_LANDING
 	/**
 		if we are climbing/diving more than this, circle as needed rather
@@ -379,6 +398,12 @@ public:
 
 	Bool isMovingBackwards() const {return getFlag(MOVING_BACKWARDS);}
 
+	// TheSuperHackers @feature tedovichka 30/12/2026 The motion of Zero Hour Reforged, with the rule UnitMotion (GameRules.h) only.
+	Bool isHelicopter(const Object* obj) const;	///< A live one in the air, which flies the velocity that it wants and not the way it faces
+	Bool isJet(const Object* obj) const;				///< A live one in the air, off the straight lines of its runway
+	Bool isTaxiingJet(const Object* obj) const;	///< One on its wheels that rolls round corners
+	Real getTaxiTurnRadius(const Object* obj) const;
+
 	void startMove(); ///< Indicates that a move is starting, primarily to reset the donut timer. jba.
 
 protected:
@@ -389,9 +414,30 @@ protected:
 	void moveTowardsPositionWheels(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed);
 	void moveTowardsPositionTreads(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed);
 	void moveTowardsPositionOther(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed);
-	void moveTowardsPositionHover(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed);
-	void moveTowardsPositionThrust(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed);
+	void moveTowardsPositionHover(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed, const MoveOptions& options);
+	void moveTowardsPositionThrust(Object* obj, PhysicsBehavior *physics, const Coord3D& chasedPos, Real onPathDistToGoal, Real desiredSpeed);
 	void moveTowardsPositionWings(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed);
+
+	// The motion of Zero Hour Reforged, see the end of Locomotor.cpp.
+	Bool isGroundDrive(const Object* obj) const;	///< A tank, car or bike
+	void moveTowardsPositionTaxi(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed, const MoveOptions& options);
+	void moveTowardsPositionEasedLegs(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed);
+	void moveTowardsPositionJet(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed);
+	void moveTowardsPositionHelicopter(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed, const MoveOptions& options);
+	Bool maintainCurrentPositionTaxi(Object* obj, PhysicsBehavior *physics);
+	void maintainCurrentPositionJet(Object* obj, PhysicsBehavior *physics);
+	void driveTaxi(Object* obj, PhysicsBehavior *physics, Real wantSpeed, Real accel, Real decel);
+	Real getTaxiStopDecel(BodyDamageType condition) const;
+	void turnWithVelocity(Object* obj, PhysicsBehavior *physics, Real yaw);
+	void turnObjAroundLocoPivot(Object* obj, Real amount);
+	Bool brakeLegs(Object* obj, PhysicsBehavior *physics);
+	Real getLegsStopDecel(const Object* obj) const;
+	Real getJetBraking(BodyDamageType condition) const;
+	void flyJet(Object* obj, PhysicsBehavior *physics, Real headingError, Real goalSpeed);
+	Real getJetSurfaceHtAhead(const PhysicsBehavior *physics, const Coord3D& pos, Real surfaceHtHere);
+	void steerHelicopter(Object* obj, PhysicsBehavior *physics, Real wantX, Real wantY);
+	PhysicsTurningType turnNose(Object* obj, const Coord3D *toward, Real rateShare);
+	Real easeYaw(Real error, Real maxRate, Real yawAccel);
 
 	void maintainCurrentPositionThrust(Object* obj, PhysicsBehavior *physics);
 	void maintainCurrentPositionOther(Object* obj, PhysicsBehavior *physics);
@@ -456,6 +502,9 @@ private:
 	Bool getFlag(LocoFlag f) const { return (m_flags & (1 << f)) != 0; }
 	void setFlag(LocoFlag f, Bool b) { if (b) m_flags |= (1<<f); else m_flags &= ~(1<<f); }
 
+	/// A missile that stays at its height until it has locked, then goes straight for its goal: its data can count on that.
+	Bool holdsHeightToLock() const { return m_diveDistance > 0.0f && m_preferredHeight != 0.0f; }
+
 	LocomotorTemplateOverride m_template;		///< the kind of Locomotor this is
 	Coord3D			m_maintainPos;
 	Real				m_brakingFactor;
@@ -475,6 +524,17 @@ private:
 	Real				m_angleOffset;
 	Real				m_offsetIncrement;
 	UnsignedInt m_donutTimer;				///< Frame time to keep units from doing the donut. jba.
+
+	// Eased motion, with the rule UnitMotion only.
+	Real				m_yawRate;					///< How fast it turns, radians a frame
+	Real				m_driveAccelX;			///< The pull of the last frame: a helicopter's in the world, a taxiing jet's along its nose
+	Real				m_driveAccelY;
+	Real				m_driveSpeed;				///< The speed that a taxiing jet's drive left it at
+	UnsignedInt	m_driveFrame;				///< The frame of that drive
+
+	// The flight of missiles, with the rule ShotFlight only.
+	Real				m_diveDistance;
+	Coord3D			m_chaseOffset;
 
 
 };

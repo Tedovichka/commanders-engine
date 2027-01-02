@@ -104,7 +104,7 @@ uint64_t hashView(const EntityMap& view)
 		mix(s.pitch, 2);
 		mix(s.roll, 2);
 		mix(s.shot, 2);
-		mix(s.supply, 4);
+		mix(s.detail, 4);
 		mix(s.visionSpiedBy, 8);
 		mix(s.shroudRange, 2);
 		mix(s.look, 2);
@@ -189,8 +189,8 @@ uint32_t getChangedFields(const EntityState& baseline, const EntityState& state)
 		fields |= ENTITY_FIELD_TILT;
 	if (baseline.shot != state.shot)
 		fields |= ENTITY_FIELD_SHOT;
-	if (baseline.supply != state.supply)
-		fields |= ENTITY_FIELD_SUPPLY;
+	if (baseline.detail != state.detail)
+		fields |= ENTITY_FIELD_DETAIL;
 	if (baseline.visionSpiedBy != state.visionSpiedBy)
 		fields |= ENTITY_FIELD_VISION_SPIED;
 	if (baseline.shroudRange != state.shroudRange)
@@ -259,8 +259,8 @@ void writeEntityDelta(ByteWriter& writer, const EntityState& baseline, const Ent
 	if (fields & ENTITY_FIELD_SHOT)
 		writer.writeVarU64(state.shot);
 	// A dock gives one box at a time.
-	if (fields & ENTITY_FIELD_SUPPLY)
-		writer.writeVarS64(static_cast<int64_t>(state.supply) - static_cast<int64_t>(baseline.supply));
+	if (fields & ENTITY_FIELD_DETAIL)
+		writer.writeVarS64(static_cast<int64_t>(state.detail) - static_cast<int64_t>(baseline.detail));
 	if (fields & ENTITY_FIELD_VISION_SPIED)
 		writer.writeVarU64(state.visionSpiedBy);
 	if (fields & ENTITY_FIELD_SHROUD_RANGE)
@@ -279,7 +279,7 @@ bool skipEntityDelta(ByteReader& reader)
 		{ ENTITY_FIELD_MOTION, 6 }, { ENTITY_FIELD_TEMPLATE, 1 }, { ENTITY_FIELD_OWNER, 1 }, { ENTITY_FIELD_POSITION, 3 },
 		{ ENTITY_FIELD_ORIENTATION, 1 }, { ENTITY_FIELD_TURRET, 1 }, { ENTITY_FIELD_HEALTH, 1 }, { ENTITY_FIELD_VETERANCY, 1 },
 		{ ENTITY_FIELD_MODEL_CONDITION, 2 }, { ENTITY_FIELD_STATUS, 1 }, { ENTITY_FIELD_CONSTRUCTION, 1 }, { ENTITY_FIELD_CONTAINER, 1 },
-		{ ENTITY_FIELD_TURRET_PITCH, 1 }, { ENTITY_FIELD_TILT, 2 }, { ENTITY_FIELD_SHOT, 1 }, { ENTITY_FIELD_SUPPLY, 1 },
+		{ ENTITY_FIELD_TURRET_PITCH, 1 }, { ENTITY_FIELD_TILT, 2 }, { ENTITY_FIELD_SHOT, 1 }, { ENTITY_FIELD_DETAIL, 1 },
 		{ ENTITY_FIELD_VISION_SPIED, 1 }, { ENTITY_FIELD_SHROUD_RANGE, 1 }, { ENTITY_FIELD_LOOK, 1 } };
 	for (size_t i = 0; i < sizeof(layout) / sizeof(layout[0]); ++i)
 	{
@@ -396,15 +396,15 @@ bool readEntityDelta(ByteReader& reader, const EntityState& baseline, EntityStat
 			return false;
 		state.shot = static_cast<uint16_t>(shot);
 	}
-	if (fields & ENTITY_FIELD_SUPPLY)
+	if (fields & ENTITY_FIELD_DETAIL)
 	{
 		int64_t delta;
 		if (!reader.readVarS64(delta))
 			return false;
-		const int64_t supply = static_cast<int64_t>(baseline.supply) + delta;
-		if (supply < 0 || supply > UINT32_MAX)
+		const int64_t detail = static_cast<int64_t>(baseline.detail) + delta;
+		if (detail < 0 || detail > UINT32_MAX)
 			return false;
-		state.supply = static_cast<uint32_t>(supply);
+		state.detail = static_cast<uint32_t>(detail);
 	}
 	if (fields & ENTITY_FIELD_VISION_SPIED)
 	{

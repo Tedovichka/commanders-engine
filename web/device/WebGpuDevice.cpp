@@ -2014,6 +2014,7 @@ bool WebDevice::gpuDraw(const WebVertexLayout& layout, UINT stride, const GpuGeo
 		if (module == nullptr)
 		{
 			// What does not compile, the browser reports as an error of the device, which the page logs.
+			noteBlackStage(key);
 			const std::string code = wgslShader(key);
 			WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
 			source.code = { code.data(), code.size() };

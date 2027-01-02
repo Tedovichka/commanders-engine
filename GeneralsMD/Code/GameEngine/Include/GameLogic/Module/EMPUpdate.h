@@ -125,6 +125,16 @@ public:
 	virtual UpdateSleepTime update() override;
 	void doDisableAttack();
 
+	/// TheSuperHackers @bugfix tedovichka 30/12/2026 The sphere that grows and fades, on a client of the server: it is all in
+	/// the drawable, which the logic changes every frame, and the client runs no updates.
+	void friend_pulseOnClient();
+
+private:
+
+	void growPulse();
+	void tintPulse();
+	void fadePulse();
+
 protected:
 
 	UnsignedInt m_dieFrame;			///< frame we die on
@@ -134,6 +144,7 @@ protected:
 	Real				m_targetScale;  ///How big will I get
 	//Real				m_spinRate;			///HowMuch To Spin each frame;
 	Real				m_currentScale; ///< how big I am drawing this frame
+	Bool				m_fadesOnClient; ///< friend_pulseOnClient has begun the fade
 
 	//static Bool s_lastInstanceSpunPositive;/// so that only every other instance spins positive direction
 

@@ -28,6 +28,7 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/LogicTrace.h"
 #include "Common/DataChunk.h"
 #include "Common/file.h"
 #include "Common/FileSystem.h"
@@ -7907,6 +7908,8 @@ void ScriptEngine::executeActions( ScriptAction *pActionHead )
 	ScriptAction *pCurAction;
 	UnicodeString uStr1;
 	for (pCurAction = pActionHead; pCurAction; pCurAction = pCurAction->getNext()) {
+		LOGIC_TRACE(("script %s of player %d, action %d", m_executingScript ? m_executingScript->getName().str() : "-",
+			m_currentPlayer ? m_currentPlayer->getPlayerIndex() : -1, static_cast<Int>(pCurAction->getActionType())));
 		switch (pCurAction->getActionType()) {
 			default: if (TheScriptActions) TheScriptActions->executeAction(pCurAction); break;
 			case ScriptAction::SET_COUNTER: setCounter(pCurAction);	break;
@@ -8441,13 +8444,18 @@ void SequentialScript::crc( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Xfer Method
 	* Version Info:
-	* 1: Initial version */
+	* 1: Initial version
+	* 2: The scripts that wait for this one */
 // ------------------------------------------------------------------------------------------------
 void SequentialScript::xfer( Xfer *xfer )
 {
 
 	// version
+#if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
+#else
+	XferVersion currentVersion = 2;
+#endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -8514,6 +8522,20 @@ void SequentialScript::xfer( Xfer *xfer )
 
 	// don't advance instruction
 	xfer->xferBool( &m_dontAdvanceInstruction );
+
+	// TheSuperHackers @bugfix tedovichka 29/12/2026 Version 2: the scripts that wait for this one to end. A loaded game forgot
+	// them, and the units of its computer players stood where the first script had left them.
+	if( version >= 2 )
+	{
+		Bool hasNext = m_nextScriptInSequence != nullptr;
+		xfer->xferBool( &hasNext );
+		if( hasNext )
+		{
+			if( xfer->getXferMode() == XFER_LOAD )
+				m_nextScriptInSequence = newInstance( SequentialScript );
+			xfer->xferSnapshot( m_nextScriptInSequence );
+		}
+	}
 
 }
 
@@ -9143,6 +9165,8 @@ void ScriptEngine::setGlobalDifficulty( GameDifficulty difficulty )
 	* 4: current music track info
 	* 5: add ChooseVictimAlwaysUsesNormal
 	* 6: TheSuperHackers @tweak Serialize m_letterBoxActive
+	* 7: TheSuperHackers @bugfix tedovichka 29/12/2026 Save m_frameObjectCountChanged, which the conditions compare their frames
+	*    with, and m_objectCounts, the counts that "the player has lost an object of type" compares with
 	*/
 // ------------------------------------------------------------------------------------------------
 void ScriptEngine::xfer( Xfer *xfer )
@@ -9153,7 +9177,7 @@ void ScriptEngine::xfer( Xfer *xfer )
 #if RETAIL_COMPATIBLE_XFER_SAVE
 	const XferVersion currentVersion = 5;
 #else
-	const XferVersion currentVersion = 6;
+	const XferVersion currentVersion = 7;
 #endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
@@ -9629,6 +9653,38 @@ void ScriptEngine::xfer( Xfer *xfer )
 		if (xfer->getXferMode() == XFER_LOAD)
 		{
 			m_letterBoxActive = FALSE;
+		}
+	}
+
+	if (version >= 7)
+	{
+		xfer->xferUnsignedInt(&m_frameObjectCountChanged);
+
+		for (i = 0; i < MAX_PLAYER_COUNT; ++i)
+		{
+			UnsignedShort typeCount = static_cast<UnsignedShort>(m_objectCounts[i].size());
+			xfer->xferUnsignedShort(&typeCount);
+			if (xfer->getXferMode() == XFER_LOAD)
+			{
+				m_objectCounts[i].clear();
+				for (UnsignedShort j = 0; j < typeCount; ++j)
+				{
+					AsciiString type;
+					Int count = 0;
+					xfer->xferAsciiString(&type);
+					xfer->xferInt(&count);
+					m_objectCounts[i][type] = count;
+				}
+			}
+			else
+			{
+				for (ObjectTypeCount::iterator it = m_objectCounts[i].begin(); it != m_objectCounts[i].end(); ++it)
+				{
+					AsciiString type = it->first;
+					xfer->xferAsciiString(&type);
+					xfer->xferInt(&it->second);
+				}
+			}
 		}
 	}
 

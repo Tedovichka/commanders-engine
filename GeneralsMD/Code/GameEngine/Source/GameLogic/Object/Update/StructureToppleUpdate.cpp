@@ -486,7 +486,7 @@ void StructureToppleUpdate::doToppleDelayBurstFX()
 
 		for (std::vector<FXBoneInfo>::const_iterator it = d->fxbones.begin(); it != d->fxbones.end(); ++it)
 		{
-			ParticleSystem *sys = TheParticleSystemManager->createParticleSystem(it->particleSystemTemplate);
+			ParticleSystem *sys = TheParticleSystemManager->createLogicParticleSystem(it->particleSystemTemplate);
 			if (sys != nullptr)
 			{
 				Coord3D pos;

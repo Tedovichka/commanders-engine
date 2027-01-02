@@ -46,6 +46,14 @@ enum ScienceType CPP_11(: Int)
 typedef std::vector<ScienceType> ScienceVec;
 
 //-------------------------------------------------------------------------------------------------
+// TheSuperHackers @feature tedovichka 29/12/2026 The talents of a general (PlayerTemplate TalentSciences), from Zero Hour
+// Reforged (github.com/olcayseygan/CnCGeneralsZH-Reforged, GPL-3.0): none, or ten sciences in the order 6A 6B 7A 7B 8A 8B
+// 9A 9B 10A 10B. The two of a row are partners: the one bought, for no points, loses the other for the match.
+enum { TALENT_SCIENCE_COUNT = 10 };
+/// The place of the science in the list, -1 when it is none of its talents.
+Int findTalentIndex(const ScienceVec& talents, ScienceType science);
+
+//-------------------------------------------------------------------------------------------------
 class ScienceInfo : public Overridable
 {
 	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE( ScienceInfo, "ScienceInfo"  )
@@ -60,6 +68,7 @@ private:
 	ScienceVec						m_prereqSciences;
 	Int										m_sciencePurchasePointCost;
 	Bool									m_grantable;
+	AsciiString						m_grantedUpgradeName;	///< GrantsUpgrade: the player's upgrade that comes with the science, or empty
 
 	ScienceInfo() :
 		m_science(SCIENCE_INVALID),
@@ -102,6 +111,7 @@ public:
 	Bool playerHasRootPrereqsForScience(const Player* player, ScienceType st) const;
 
 	Int getSciencePurchaseCost(ScienceType science) const;
+	AsciiString getGrantedUpgradeName(ScienceType science) const;
 
 	ScienceType getScienceFromInternalName(const AsciiString& name) const;
 	AsciiString getInternalNameForScience(ScienceType science) const;

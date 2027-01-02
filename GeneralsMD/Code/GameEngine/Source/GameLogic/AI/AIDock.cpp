@@ -645,13 +645,16 @@ StateReturnType AIDockProcessDockState::update()
 	// Some dockers can have a delay built in
 	if( TheGameLogic->getFrame() < m_nextDockActionFrame )
 		return STATE_CONTINUE;
-	setNextDockActionFrame();
 
 	Object *drone = findMyDrone();
 
 	// invoke the dock's action until it tells us it is done or the dock becomes closed
 	if( dock->isDockOpen() == false || dock->action( getMachineOwner(), drone ) == false )
 		return STATE_SUCCESS;
+
+	// TheSuperHackers @tweak tedovichka 30/12/2026 Set after the action, for one more to come: the delay of a supply dock
+	// goes by the load that is left, see SupplyLoad_delay.
+	setNextDockActionFrame();
 
 	return STATE_CONTINUE;
 }

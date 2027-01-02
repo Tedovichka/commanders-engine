@@ -40,6 +40,7 @@
 #include "Common/BuildAssistant.h"
 #include "Common/Dict.h"
 #include "Common/GameEngine.h"
+#include "Common/GameRules.h"
 #include "Common/GameState.h"
 #include "Common/GameUtility.h"
 #include "Common/ModuleFactory.h"
@@ -70,6 +71,7 @@
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/FiringTracker.h"
+#include "GameLogic/FogOrder.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Locomotor.h"
 
@@ -102,6 +104,7 @@
 #include "GameLogic/Module/StatusDamageHelper.h"
 #include "GameLogic/Module/StickyBombUpdate.h"
 #include "GameLogic/Module/SubdualDamageHelper.h"
+#include "GameLogic/Module/SupplyWarehouseDockUpdate.h"
 #include "GameLogic/Module/TempWeaponBonusHelper.h"
 #include "GameLogic/Module/ToppleUpdate.h"
 #include "GameLogic/Module/UpdateModule.h"
@@ -1214,6 +1217,10 @@ Bool Object::canCrushOrSquish(Object *otherObj, CrushSquishTestType testType ) c
 		return false;
 	}
 
+	// With the rule a wreck that slides bumps into what is in its way, see PhysicsBehavior::onCollide.
+	if( GameRules::has(GameRules::BODIES_KEEP_MOMENTUM) && isEffectivelyDead() )
+		return false;
+
 	if( isDisabledByType( DISABLED_UNMANNED ) )
 	{
 		//Unmanned vehicles cannot crush troops. This was happening when Jarmen Kell sniped
@@ -1980,6 +1987,44 @@ void Object::reactToTransformChange(const Matrix3D* oldMtx, const Coord3D* oldPo
 }
 
 //-------------------------------------------------------------------------------------------------
+Bool Object::isPlannedStructure() const
+{
+	return GameRules::has(GameRules::BUILDERS_KEEP_JOBS) && m_constructionPercent <= 0.0f && testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION );
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool Object::isPlanHiddenFrom( Int playerIndex ) const
+{
+	return isPlannedStructure() && ThePlayerList->getNthPlayer( playerIndex )->getRelationship( getTeam() ) == ENEMIES;
+}
+
+//-------------------------------------------------------------------------------------------------
+// TheSuperHackers @feature tedovichka 29/12/2026 The rule BuildersKeepJobs: with its first percent a plan becomes a
+// building. Whoever stands on the site leaves it, but for the builder, the building goes into the pathfind map, looks
+// around and shows its scaffold. A sale, which runs the percent down, is not under construction.
+//-------------------------------------------------------------------------------------------------
+void Object::setConstructionPercent( Real percent )
+{
+	const Bool begins = percent > 0.0f && isPlannedStructure();
+	const Bool wasAwaitingBuilder = isAwaitingBuilder();
+	m_constructionPercent = percent;
+	if( !begins )
+	{
+		// The rule BlockedSight: the site looks with the first work on it, for nothing moves that would make it.
+		if( wasAwaitingBuilder && GameRules::has( GameRules::BLOCKED_SIGHT ) && !isAwaitingBuilder() )
+			handleShroud();
+		return;
+	}
+
+	TheBuildAssistant->moveObjectsForConstruction( getTemplate(), getPosition(), getOrientation(), getControllingPlayer(),
+		TheGameLogic->findObjectByID( m_builderID ) );
+	TheAI->pathfinder()->addObjectToPathfindMap( this );
+	handleShroud();
+	clearAndSetModelConditionFlags( MAKE_MODELCONDITION_MASK( MODELCONDITION_AWAITING_CONSTRUCTION ),
+		MAKE_MODELCONDITION_MASK2( MODELCONDITION_PARTIALLY_CONSTRUCTED, MODELCONDITION_ACTIVELY_BEING_CONSTRUCTED ) );
+}
+
+//-------------------------------------------------------------------------------------------------
 ObjectShroudStatus Object::getShroudedStatus(Int playerIndex) const
 {
 	if (getTemplate()->isKindOf( KINDOF_ALWAYS_VISIBLE ))
@@ -1992,6 +2037,29 @@ ObjectShroudStatus Object::getShroudedStatus(Int playerIndex) const
 	// for soldiers that are garrisoned inside a building).
 	return OBJECTSHROUD_CLEAR;
 }
+
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+//-------------------------------------------------------------------------------------------------
+// TheSuperHackers @feature tedovichka 29/12/2026 The rule RevealAttackers, of Zero Hour Reforged: the side of the one that is hit
+// sees a small circle around the shooter for two and a half seconds. A hidden unit stays hidden.
+static void Object_revealAttackerInFog( const Object *victim, ObjectID attackerID )
+{
+	const Object *attacker = TheGameLogic->findObjectByID( attackerID );
+	if( attacker == nullptr || victim->getControllingPlayer() == nullptr || victim->getRelationship( attacker ) != ENEMIES )
+		return;
+	if( attacker->testStatus( OBJECT_STATUS_STEALTHED ) && !attacker->testStatus( OBJECT_STATUS_DETECTED ) &&
+			!attacker->testStatus( OBJECT_STATUS_DISGUISED ) )
+		return;
+
+	const Int victimIndex = victim->getControllingPlayer()->getPlayerIndex();
+	if( ThePartitionManager->getShroudStatusForPlayer( victimIndex, attacker->getPosition() ) == CELLSHROUD_CLEAR )
+		return;
+
+	const PlayerMaskType revealMask = ThePlayerList->getPlayersWithRelationship( victimIndex, ALLOW_SAME_PLAYER | ALLOW_ALLIES );
+	const Real radius = attacker->getGeometryInfo().getBoundingCircleRadius() + 15.0f;
+	ThePartitionManager->doTimedShroudReveal( attacker->getPosition(), radius, revealMask, LOGICFRAMES_PER_SECOND * 5 / 2 );
+}
+#endif
 
 //-------------------------------------------------------------------------------------------------
 /** Something is attempting to damage this object */
@@ -2059,6 +2127,13 @@ void Object::attemptDamage( DamageInfo *damageInfo )
 			!isKindOf( KINDOF_NO_ATTACK_WARNING ) )
 		TheRadar->tryUnderAttackEvent( this );
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	if( GameRules::has( GameRules::REVEAL_ATTACKERS ) &&
+			damageInfo->out.m_actualDamageDealt > 0.0f &&
+			damageInfo->in.m_damageType != DAMAGE_PENALTY &&
+			damageInfo->in.m_damageType != DAMAGE_HEALING )
+		Object_revealAttackerInFog( this, damageInfo->in.m_sourceID );
+#endif
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2299,6 +2374,21 @@ void Object::setDisabledUntil( DisabledType type, UnsignedInt frame )
 		// that frame.
 		if( frame > TheGameLogic->getFrame() )
 			TheGameLogic->friend_noteDisabledExpiry( frame );
+
+		// BattleRules: an AI that is halted does not update, so the attack it was in never ended and kept its look: a
+		// Gattling Cannon spun its barrels through a whole EMP. Not while a save is loading: idling wakes modules that
+		// are not back in the list of updates yet.
+		if( m_ai != nullptr && GameRules::has( GameRules::BATTLE_RULES ) && !TheGameState->isInLoadGame() )
+		{
+			DisabledMaskType halting = m_disabledMask;
+			halting.clear( m_ai->getDisabledTypesToProcess() );
+			if( halting.any() )
+			{
+				m_ai->stopTurretsTurning();
+				if( isKindOf( KINDOF_STRUCTURE ) )
+					m_ai->aiIdle( CMD_FROM_AI );
+			}
+		}
 
 		if( m_drawable )
 		{
@@ -3158,6 +3248,53 @@ Bool Object::isMobile() const
 }
 
 //-------------------------------------------------------------------------------------------------
+// TheSuperHackers @feature tedovichka 29/12/2026 Who takes the experience that an object earns: itself, or the first of those that made
+// it that can. What a bomb leaves behind earns for the one that threw it. nullptr when none can. For BattleRules.
+static Object *findExperienceEarner( Object *source )
+{
+	const Int MAX_PRODUCERS = 4;
+	Object *earner = source;
+	for( Int i = 0; i < MAX_PRODUCERS && !earner->getExperienceTracker()->isAcceptingExperiencePoints(); ++i )
+	{
+		Object *producer = TheGameLogic->findObjectByID( earner->getProducerID() );
+		if( producer == nullptr || producer == earner )
+			break;
+		earner = producer;
+	}
+	return earner->getExperienceTracker()->isAcceptingExperiencePoints() ? earner : nullptr;
+}
+
+static Bool giveKillExperience( Object *source, const Object *victim, Int experience )
+{
+	Object *earner = findExperienceEarner( source );
+	if( earner == nullptr || victim->getExperienceTracker()->getExperienceValue( earner ) == 0 )
+		return FALSE;
+	earner->getExperienceTracker()->addExperiencePoints( experience );
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+void Object::scoreTheHeal( const Object *patient, Real restored, Real maxHealth )
+{
+	if( isKindOf( KINDOF_STRUCTURE ) || patient->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) )
+		return;
+
+	Object *earner = findExperienceEarner( this );
+	if( earner == nullptr )
+		return;
+	if( Object *sink = TheGameLogic->findObjectByID( earner->getExperienceTracker()->getExperienceSink() ) )
+		earner = sink;
+
+	ExperienceTracker *tracker = earner->getExperienceTracker();
+	if( earner == patient || earner->isEffectivelyDead() || !tracker->isTrainable() || earner->getRelationship( patient ) != ALLIES )
+		return;
+
+	const Int points = tracker->accrueHealExperience( patient->getTemplate()->getExperienceValue( patient->getVeterancyLevel() ), restored, maxHealth );
+	if( points > 0 )
+		tracker->addExperiencePoints( points );
+}
+
+//-------------------------------------------------------------------------------------------------
 void Object::scoreTheKill( const Object *victim )
 {
 	// Do stuff that has nothing to do with experience points here, like tell our Player we killed something
@@ -3198,6 +3335,26 @@ void Object::scoreTheKill( const Object *victim )
 		controller->getScoreKeeper()->addObjectDestroyed(victim);
 		controller->addSkillPointsForKill(this, victim);
 		controller->doBountyForKill(this, victim);
+	}
+
+	// the experience by the damage, for the rule BattleRules: a share that nobody can take goes to the killer
+	if (GameRules::has(GameRules::BATTLE_RULES))
+	{
+		if (victim->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION))
+			return;
+		const ExperienceTracker *tracker = victim->getExperienceTracker();
+		Int shares[ExperienceTracker::DAMAGER_COUNT];
+		Int rest = tracker->splitKill( tracker->getExperienceValue( this ), shares );
+		for (Int i = 0; i < ExperienceTracker::DAMAGER_COUNT; ++i)
+		{
+			if (shares[i] == 0)
+				continue;
+			Object *damager = tracker->getDamager( i ) == getID() ? nullptr : TheGameLogic->findObjectByID( tracker->getDamager( i ) );
+			if (damager == nullptr || damager->isEffectivelyDead() || !giveKillExperience( damager, victim, shares[i] ))
+				rest += shares[i];
+		}
+		giveKillExperience( this, victim, rest );
+		return;
 	}
 
 	// Now handle experience, if we can gain any
@@ -4424,6 +4581,13 @@ void Object::xfer( Xfer *xfer )
 
 	// geometry info
 	xfer->xferSnapshot( &m_geometryInfo );
+	// TheSuperHackers @bugfix tedovichka 29/12/2026 The partition has the object since it was made, with the room for the cells
+	// of the shape of its template. The hole of a GLA building has the shape of the building, which stands on more of them.
+	if( xfer->getXferMode() == XFER_LOAD && m_partitionData != nullptr )
+	{
+		ThePartitionManager->unRegisterObject( this );
+		ThePartitionManager->registerObject( this );
+	}
 
 	// sighting info, last look - must be saved cause we save PartitionCell::m_shroudLevel
 	xfer->xferSnapshot( m_partitionLastLook );
@@ -4946,12 +5110,22 @@ void Object::onDie( DamageInfo *damageInfo )
 
 	Bool selfInflicted = (damageInfo->in.m_sourceID == getID());
 
-	// FIRST, call our die modules.
-	for (BehaviorModule** d = m_behaviors; *d; ++d)
+	FogOrder_structureGone( this );
+
+	// A plan (BuildersKeepJobs) goes away in silence: the die modules are the explosion and the rubble of a building.
+	if( isPlannedStructure() )
 	{
-		DieModuleInterface* die = (*d)->getDie();
-		if (die)
-			die->onDie(damageInfo);
+		TheGameLogic->destroyObject( this );
+	}
+	else
+	{
+		// FIRST, call our die modules.
+		for (BehaviorModule** d = m_behaviors; *d; ++d)
+		{
+			DieModuleInterface* die = (*d)->getDie();
+			if (die)
+				die->onDie(damageInfo);
+		}
 	}
 
 	// When objects die we remove from the radar as they're really not interesting anymore
@@ -5363,6 +5537,18 @@ void Object::look()
 			// Otherwise we'd just have enclosingContainer control looking which is the 'correct' answer.
 
 			Real shroudClearingRange = getShroudClearingRange();
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+			// TheSuperHackers @feature tedovichka 29/12/2026 An armed unit sees no further than half again what it hits. A builder
+			// has a weapon against mines, a few feet long, and keeps its sight. The range is a whole number, as its client gets it.
+			const Bool blockedSight = GameRules::has( GameRules::BLOCKED_SIGHT );
+			if( blockedSight )
+			{
+				shroudClearingRange = (Real)REAL_TO_INT_FLOOR( shroudClearingRange + 0.5f );
+				const Real largestWeaponRange = isKindOf( KINDOF_STRUCTURE ) || isKindOf( KINDOF_DOZER ) ? 0.0f : getLargestWeaponRange();
+				if( largestWeaponRange > 0.0f )
+					shroudClearingRange = min( shroudClearingRange, largestWeaponRange * 1.5f );
+			}
+#endif
 			if( shroudClearingRange > 0.0f )
 			{
 				PlayerMaskType lookingMask = 0;
@@ -5390,11 +5576,21 @@ void Object::look()
 				}
 
 				Coord3D pos = *getPosition();
-				ThePartitionManager->doShroudReveal( pos.x, pos.y, shroudClearingRange, lookingMask );
-
-				m_partitionLastLook->m_where = pos;
 				m_partitionLastLook->m_forWhom = lookingMask;
-				m_partitionLastLook->m_howFar = getShroudClearingRange();
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+				// What a special power reveals (a satellite, the scan of a radar van) has no eye: nothing hides from it.
+				if( blockedSight && !isKindOf( KINDOF_INERT ) )
+				{
+					ThePartitionManager->doBlockedShroudReveal( m_partitionLastLook, this, shroudClearingRange );
+				}
+				else
+#endif
+				{
+					ThePartitionManager->doShroudReveal( pos.x, pos.y, shroudClearingRange, lookingMask );
+
+					m_partitionLastLook->m_where = pos;
+					m_partitionLastLook->m_howFar = shroudClearingRange;
+				}
 
 	//			DEBUG_LOG(( "A %s looks at %f, %f for %x at range %f",
 	//									getTemplate()->getName().str(),
@@ -5441,6 +5637,11 @@ void Object::unlook()
 		return;
 	}
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	if( !m_partitionLastLook->m_revealedCells.empty() )
+		ThePartitionManager->queueUndoShroudReveal( m_partitionLastLook );
+	else
+#endif
 	ThePartitionManager->queueUndoShroudReveal(m_partitionLastLook->m_where.x,
 																				m_partitionLastLook->m_where.y,
 																				m_partitionLastLook->m_howFar,
@@ -5736,11 +5937,72 @@ void Object::setVisionRange( Real newVisionRange )
 }
 
 //-------------------------------------------------------------------------------------------------
+const ObjectSeenState *Object::getSeenStateFor( Int playerIndex ) const
+{
+	if( m_seenStates.empty() || m_seenStates[ static_cast<size_t>( playerIndex ) ].teamID == TEAM_ID_INVALID )
+		return nullptr;
+	return &m_seenStates[ static_cast<size_t>( playerIndex ) ];
+}
+
+//-------------------------------------------------------------------------------------------------
+void Object::rememberAsSeenBy( Int playerIndex )
+{
+	if( getSeenStateFor( playerIndex ) != nullptr || getTeam() == nullptr )
+		return;
+	if( m_seenStates.empty() )
+	{
+		ObjectSeenState nothing;
+		memset( &nothing, 0, sizeof( nothing ) );
+		nothing.teamID = TEAM_ID_INVALID;
+		m_seenStates.assign( MAX_PLAYER_COUNT, nothing );
+	}
+
+	ObjectSeenState &seen = m_seenStates[ static_cast<size_t>( playerIndex ) ];
+	seen.teamID = getTeam()->getID();
+	seen.apparentPlayerIndex = ObjectSeenState::NO_APPARENT_PLAYER;
+	seen.nonStealthOccupants = 0;
+	seen.suppliesExhausted = FALSE;
+
+	const BodyModuleInterface *body = getBodyModule();
+	seen.atFullHealth = body->getHealth() == body->getMaxHealth();
+
+	const ContainModuleInterface *contain = getContain();
+	if( contain )
+	{
+		const Player *apparent = contain->getApparentControllingPlayer( ThePlayerList->getNthPlayer( playerIndex ) );
+		if( apparent )
+			seen.apparentPlayerIndex = apparent->getPlayerIndex();
+		seen.nonStealthOccupants = static_cast<Int>( contain->getContainCount() ) - static_cast<Int>( contain->getStealthUnitsContained() );
+	}
+
+	static const NameKeyType key_warehouseUpdate = NAMEKEY( "SupplyWarehouseDockUpdate" );
+	const SupplyWarehouseDockUpdate *warehouse = (const SupplyWarehouseDockUpdate *)findUpdateModule( key_warehouseUpdate );
+	if( warehouse )
+		seen.suppliesExhausted = warehouse->getBoxesStored() == 0;
+}
+
+//-------------------------------------------------------------------------------------------------
+void Object::forgetAsSeenBy( Int playerIndex )
+{
+	if( !m_seenStates.empty() )
+		m_seenStates[ static_cast<size_t>( playerIndex ) ].teamID = TEAM_ID_INVALID;
+}
+
+//-------------------------------------------------------------------------------------------------
 Real Object::getShroudClearingRange() const
 {
 	Real shroudClearingRange=m_shroudClearingRange;
 
-	if( getStatusBits().test( OBJECT_STATUS_UNDER_CONSTRUCTION ) )
+	if( isPlannedStructure() )
+		return 0.0f;
+
+	if( GameRules::has( GameRules::BLOCKED_SIGHT ) )
+	{
+		// TheSuperHackers @feature tedovichka 29/12/2026 Nothing until the builder starts, then as far as it will see finished.
+		if( isAwaitingBuilder() )
+			shroudClearingRange = 0.0f;
+	}
+	else if( getStatusBits().test( OBJECT_STATUS_UNDER_CONSTRUCTION ) )
 	{
 		//structures under construction have limited vision range.  For now, base it
 		//on the geometry extents so the structure can only see itself.

@@ -215,6 +215,8 @@ protected:
 
 public:
 
+	static Int getVictimAntiMask(const Object* victim);	///< the WeaponAntiMaskType bits, one of which a weapon needs to shoot at it
+
 	WeaponSet();
 	~WeaponSet();
 

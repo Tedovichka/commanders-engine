@@ -76,6 +76,16 @@ public:
 
 	void setCleanupAreaParameters( const Coord3D *pos, Real range ); //This allows the unit to cleanup an area until clean, then the AI goes idle.
 
+private:
+
+	// TheSuperHackers @feature tedovichka 30/12/2026 The rule HazardCleaners, as in Zero Hour Reforged: an idle or
+	// guarding cleaner goes to the hazards near it, and gives up those that it cannot reach.
+	void startByItself();
+	Bool givesUp( const Object *hazard );	///< one scan of an area with that hazard in it
+	void finishArea( Bool goHome );
+	void forgetProgress();
+	Object *findClosestHazard( const Coord3D *from, Real range ) const;
+
 protected:
 
 	ObjectID m_bestTargetID;
@@ -87,4 +97,19 @@ protected:
 	//Cleanup area (temporary values).
 	Coord3D m_pos;
 	Real		m_moveRange;
+
+	// The rule HazardCleaners
+	Bool m_returning;				///< the area is clean, and it is on its way back
+	Bool m_resumesGuard;			///< it was guarding before it went, and does again
+	Int m_resumedGuardMode;
+	ObjectID m_resumedGuardObject;	///< what it guarded, INVALID_ID for the place m_pos
+	Bool m_approaching;				///< the fields below are set
+	Coord3D m_approachedPos;		///< the ground with the hazard that it goes for
+	Coord3D m_lastScanPos;
+	Real m_closestApproach;
+	Int m_stalls;					///< scans in a row without getting nearer
+	UnsignedInt m_progressFrame;
+	ObjectID m_lastTargetID;
+	Bool m_hasGivenUp;
+	Coord3D m_givenUpPos;			///< around here it looks for no hazards
 };

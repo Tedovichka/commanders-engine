@@ -47,6 +47,7 @@
 
 #include "Common/AudioSettings.h"
 #include "Common/GameAudio.h"
+#include "Common/GameRules.h"
 #include "Common/MiscAudio.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
@@ -143,7 +144,8 @@ UnsignedInt Money::getCashPerMinute() const
 
 void Money::triggerAudioEvent(const AudioEventRTS& audioEvent)
 {
-	Real volume = TheAudio->getAudioSettings()->m_preferredMoneyTransactionVolume;
+	// A game server only passes the sound on: how loud it is, or whether it is heard, the player's own game decides.
+	Real volume = GameRules::has(GameRules::MONEY_SOUNDS) ? 1.0f : TheAudio->getAudioSettings()->m_preferredMoneyTransactionVolume;
 	volume *= audioEvent.getVolume();
 	if (volume <= 0.0f)
 		return;

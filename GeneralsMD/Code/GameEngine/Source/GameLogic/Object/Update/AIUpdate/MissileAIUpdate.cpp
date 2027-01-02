@@ -32,6 +32,7 @@
 #include "Common/ThingTemplate.h"
 #include "Common/RandomValue.h"
 #include "Common/BitFlagsIO.h"
+#include "Common/GameRules.h"
 
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/ExperienceTracker.h"
@@ -51,6 +52,22 @@
 #include "GameClient/ParticleSys.h"
 
 const Real BIGNUM = 99999.0f;
+
+//-------------------------------------------------------------------------------------------------
+// TheSuperHackers @feature tedovichka 30/12/2026 The rule ShotFlight (GameRules.h), from Zero Hour Reforged: how a missile flies.
+// - It goes for the point on its victim that the weapon chose, follows it as the victim turns, and goes off there.
+// - A small missile whose motor lights at once leaves at its top speed.
+// - The turn after the climb eases in, a cruise missile flies one curve, and a locked one an arc (Locomotor::moveTowardsPositionThrust).
+// - It sways a little on the way.
+// - One whose target is gone in the air coasts down and goes off where it lands, instead of vanishing.
+
+/// How far past DistanceToTravelBeforeTurning the turn eases in: half the climb, and no more than this.
+static const Real MAX_TURN_EASE_DIST = 40.0f;
+
+static Real turnEaseDistance(const MissileAIUpdateModuleData* d)
+{
+	return GameRules::has(GameRules::SHOT_FLIGHT) ? min(d->m_initialDist * 0.5f, MAX_TURN_EASE_DIST) : 0.0f;
+}
 
 
 //-----------------------------------------------------------------------------
@@ -136,6 +153,8 @@ MissileAIUpdate::MissileAIUpdate( Thing *thing, const ModuleData* moduleData ) :
 	m_framesTillDecoyed = 0;
 	m_noDamage = FALSE;
 	m_isJammed = FALSE;
+	m_isSpent = FALSE;
+	m_aimOffset.zero();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -228,6 +247,10 @@ void MissileAIUpdate::projectileFireAtObjectOrPosition( const Object *victim, co
 			curLoco->setMaxAcceleration(m_maxAccel);
 		}
 	}
+	else if (GameRules::has(GameRules::SHOT_FLIGHT) && obj->isKindOf(KINDOF_SMALL_MISSILE) && d->m_ignitionDelay == 0 && getCurLocomotor() != nullptr)
+	{
+		initialVelToUse = max(initialVelToUse, getCurLocomotor()->getMaxSpeedForCondition(BODY_PRISTINE));
+	}
 
 	Real deltaZ = victimPos->z - obj->getPosition()->z;
 	Real dx = victimPos->x - obj->getPosition()->x;
@@ -242,7 +265,18 @@ void MissileAIUpdate::projectileFireAtObjectOrPosition( const Object *victim, co
 
 	Vector3 dir = getObject()->getTransformMatrix()->Get_X_Vector();
 	dir.Normalize();
-	dir.Z += 2*zFactor;
+	if (GameRules::has(GameRules::SHOT_FLIGHT))
+	{
+		// Only the climb that the barrel lacks: a pitched turret already aims up at the target.
+		const Real launchRun = WWMath::Sqrt(sqr(dir.X) + sqr(dir.Y));
+		const Real launchSlope = (launchRun > 0.0f) ? dir.Z / launchRun : zFactor;
+		if (zFactor > launchSlope)
+			dir.Z += 2*(zFactor - max(launchSlope, 0.0f));
+	}
+	else
+	{
+		dir.Z += 2*zFactor;
+	}
 	dir.Normalize();
 	PhysicsBehavior* physics = getObject()->getPhysics();
 	if (physics && initialVelToUse > 0)
@@ -276,6 +310,8 @@ void MissileAIUpdate::projectileFireAtObjectOrPosition( const Object *victim, co
 		m_isTrackingTarget = TRUE;// Remember that I was originally shot at a moving object, so if the
 		// target dies I can do something cool.
 		m_victimID = victim->getID();
+		if (GameRules::has(GameRules::SHOT_FLIGHT) && !victim->isKindOf(KINDOF_BRIDGE))
+			Weapon::bodyOffsetFromPoint(victim, *victimPos, m_aimOffset);
 	}
 	else
 	{
@@ -291,6 +327,50 @@ void MissileAIUpdate::projectileFireAtObjectOrPosition( const Object *victim, co
 
   setCurrentVictim( victim );/// extending access to the victim via the parent class
 	m_prevPos = *getObject()->getPosition();
+}
+
+//-------------------------------------------------------------------------------------------------
+// TheSuperHackers @feature tedovichka 29/12/2026 The rule BattleRules (GameRules.h), from Zero Hour Reforged: a shot at a point flies there
+// and goes off, and a victim that walks across has left it by then. The point moves as far as the victim goes in the flight:
+// the smallest time t > 0 with |toVictim + velocity * t| = speed * t. One that follows its victim needs none.
+void MissileAIUpdate::projectileLeadVictim( const Object *victim )
+{
+	const PhysicsBehavior *physics = victim->getPhysics();
+	const Locomotor *locomotor = getCurLocomotor();
+	if (m_isTrackingTarget || physics == nullptr || locomotor == nullptr || victim->isAboveTerrain())
+		return;
+
+	const Coord3D toVictim = *victim->getPosition() - *getObject()->getPosition();
+	const Coord3D *velocity = physics->getVelocity();
+	const Real speed = locomotor->getMaxSpeedForCondition(BODY_PRISTINE);
+	const Real a = sqr(velocity->x) + sqr(velocity->y) - sqr(speed);
+	const Real b = 2.0f * (toVictim.x * velocity->x + toVictim.y * velocity->y);
+	const Real c = sqr(toVictim.x) + sqr(toVictim.y) + sqr(toVictim.z);
+	Real frames = -1.0f;
+	if (WWMath::Fabs(a) < 0.0001f)
+	{
+		if (b < 0.0f)
+			frames = -c / b;
+	}
+	else if (b * b - 4.0f * a * c >= 0.0f)
+	{
+		const Real root = WWMath::Sqrt(b * b - 4.0f * a * c);
+		const Real one = (-b - root) / (2.0f * a), other = (-b + root) / (2.0f * a);
+		frames = min(one, other) > 0.0f ? min(one, other) : max(one, other);
+	}
+	if (frames <= 0.0f || (velocity->x == 0.0f && velocity->y == 0.0f))
+		return;
+
+	// the point stays as high over the ground as it was
+	const Real groundBefore = TheTerrainLogic->getLayerHeight(m_originalTargetPos.x, m_originalTargetPos.y, victim->getLayer());
+	m_originalTargetPos.x += velocity->x * frames;
+	m_originalTargetPos.y += velocity->y * frames;
+	m_originalTargetPos.z += TheTerrainLogic->getLayerHeight(m_originalTargetPos.x, m_originalTargetPos.y, victim->getLayer()) - groundBefore;
+
+	Coord3D goal = m_originalTargetPos;
+	if (getMissileAIUpdateModuleData()->m_lockDistance > 0.0f)
+		goal.z += APPROACH_HEIGHT;
+	aiMoveToPosition(&goal, CMD_FROM_AI);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -323,7 +403,9 @@ Bool MissileAIUpdate::projectileHandleCollision( Object *other )
 		delta.x = pos.x-goal.x;
 		delta.y = pos.y-goal.y;
 		delta.z = pos.z-goal.z;
-		if (delta.z > PATHFIND_CELL_SIZE_F) {
+		// One without fuel falls and goes off wherever it lands.
+		const Bool falls = GameRules::has(GameRules::SHOT_FLIGHT) && TheGameLogic->getFrame() >= m_fuelExpirationDate;
+		if (delta.z > PATHFIND_CELL_SIZE_F && !falls) {
 			// we're above our target goal.
 			if (delta.length() > 3*PATHFIND_CELL_SIZE_F) {
 				// we're somewhere else.
@@ -398,6 +480,10 @@ Bool MissileAIUpdate::projectileHandleCollision( Object *other )
 void MissileAIUpdate::detonate()
 {
 	Object* obj = getObject();
+
+	// The arrival and a collision with the target can fall into one frame, and the warhead went off twice.
+	if (GameRules::has(GameRules::SHOT_FLIGHT) && obj->testStatus(OBJECT_STATUS_MISSILE_KILLING_SELF))
+		return;
 
 	if (m_detonationWeaponTmpl)
 	{
@@ -519,7 +605,9 @@ void MissileAIUpdate::doAttackState(Bool turnOK)
 	const MissileAIUpdateModuleData* d = getMissileAIUpdateModuleData();
 	if (TheGameLogic->getFrame() >= m_fuelExpirationDate)
 	{
-		if( d->m_detonateOnNoFuel )
+		// One that fell beside its goal goes off on the ground: no later collision would end it.
+		const Bool shotFlight = GameRules::has(GameRules::SHOT_FLIGHT);
+		if( (d->m_detonateOnNoFuel && !m_isSpent) || (shotFlight && !getObject()->isAboveTerrain()) )
 		{
 			detonate();
 			return;
@@ -530,7 +618,27 @@ void MissileAIUpdate::doAttackState(Bool turnOK)
 			curLoco->setMaxAcceleration(0);
 			curLoco->setMaxTurnRate(0);
 		}
-		tossExhaust();
+		if (!shotFlight)
+			tossExhaust();
+
+		// A spent one coasts, and the drag of the air bends its path down. Its nose follows.
+		PhysicsBehavior* physics = getObject()->getPhysics();
+		if (m_isSpent && physics != nullptr && physics->getVelocityMagnitude() > 0.0f)
+		{
+			const Real SPENT_DRAG = 0.25f / LOGICFRAMES_PER_SECOND;	// of the velocity, each frame
+			const Coord3D* velocity = physics->getVelocity();
+			const Real dragMass = -SPENT_DRAG * physics->getMass();
+			Coord3D drag;
+			drag.set(velocity->x * dragMass, velocity->y * dragMass, velocity->z * dragMass);
+			physics->applyMotiveForce(&drag);
+
+			Vector3 dir(velocity->x, velocity->y, velocity->z);
+			dir.Normalize();
+			const Coord3D* pos = getObject()->getPosition();
+			Matrix3D transform;
+			transform.buildTransformMatrix(Vector3(pos->x, pos->y, pos->z), dir);
+			getObject()->setTransformMatrix(&transform);
+		}
 	}
 	else
 	{
@@ -538,10 +646,32 @@ void MissileAIUpdate::doAttackState(Bool turnOK)
 		{
 			curLoco->setMaxAcceleration(m_maxAccel);
 			curLoco->setMaxTurnRate(turnOK ? BIGNUM : 0);
+
+			// The turn after the climb comes in over a short distance: its thrust and its rate together.
+			const Real easeDist = turnEaseDistance(d);
+			if (turnOK && easeDist > 0.0f && -m_noTurnDistLeft < easeDist)
+			{
+				Real share = max(0.0f, -m_noTurnDistLeft / easeDist);
+				share = share * share * (3.0f - 2.0f * share);
+				const BodyDamageType damage = getObject()->getBodyModule()->getDamageState();
+				curLoco->setMaxAcceleration(curLoco->getMaxAcceleration(damage) * share);
+				curLoco->setMaxTurnRate(curLoco->getMaxTurnRate(damage) * share);
+			}
 		}
 	}
 
-	if (d->m_lockDistance > 0)
+	Bool canLock = TRUE;
+	if (GameRules::has(GameRules::SHOT_FLIGHT))
+	{
+		// One that would not dive before its lock holds its height; the others fly the curve.
+		const Real lockDistance = m_isTrackingTarget ? d->m_lockDistance : d->m_lockDistance * 0.5f;
+		if (curLoco)
+			curLoco->setDiveDistance(d->m_diveDistance < lockDistance ? d->m_diveDistance : 0.0f);
+		// Without fuel it only falls.
+		canLock = TheGameLogic->getFrame() < m_fuelExpirationDate;
+	}
+
+	if (d->m_lockDistance > 0 && canLock)
 	{
 		Real lockDistanceSquared = d->m_lockDistance;
 		Real distanceToTargetSquared;
@@ -567,7 +697,7 @@ void MissileAIUpdate::doAttackState(Bool turnOK)
 		}
 	}
 
-	if(curLoco && curLoco->getPreferredHeight() > 0)
+	if(curLoco && curLoco->getPreferredHeight() > 0 && !GameRules::has(GameRules::SHOT_FLIGHT))
 	{
 		// Am I close enough to the target to ignore my preferred height setting?
 #if RETAIL_COMPATIBLE_CRC
@@ -620,6 +750,14 @@ void MissileAIUpdate::doKillState()
 		return;
 	}
 
+	// Before it is found idle below, which set it off in the air.
+	const Bool shotFlight = GameRules::has(GameRules::SHOT_FLIGHT);
+	if (shotFlight && m_isTrackingTarget && getGoalObject() == nullptr)
+	{
+		airborneTargetGone();
+		return;
+	}
+
 	/* Kill state uses the OBJECT_STATUS_BRAKING, which is a flag to the locomotor to
 		"Cheat" and move directly towards the target.  This ensures that the missile will hit.
 		jba. */
@@ -633,6 +771,24 @@ void MissileAIUpdate::doKillState()
 		curLoco->setMaxAcceleration(m_maxAccel);
 		curLoco->setMaxTurnRate(BIGNUM);
 	}
+
+	// At its point on the victim it goes off. Its move is to the position of the victim, which a point up on the body never reaches.
+	// Over the point and on the body: the height that the locomotor holds over a goal is its own.
+	if (shotFlight && getGoalObject() != nullptr)
+	{
+		Coord3D aim;
+		Weapon::pointFromBodyOffset(getGoalObject(), m_aimOffset, aim);
+		const Real closeEnough = curLoco ? curLoco->getMaxSpeedForCondition(BODY_PRISTINE) : 1.0f;
+		const Coord3D* pos = obj->getPosition();
+		if (sqr(aim.x - pos->x) + sqr(aim.y - pos->y) < sqr(closeEnough)
+			&& ThePartitionManager->getDistanceSquared(obj, getGoalObject(), FROM_BOUNDINGSPHERE_3D) < sqr(closeEnough))
+		{
+			obj->setPosition(&aim);
+			detonate();
+			return;
+		}
+	}
+
 	if (isIdle()) {
 		// we finished the move
 		if (getGoalObject()!=nullptr) {
@@ -646,6 +802,8 @@ void MissileAIUpdate::doKillState()
 			//DEBUG_LOG(("Distance to target %f, closeEnough %f", sqrt(distanceToTargetSq), closeEnough));
 			if (distanceToTargetSq < closeEnough*closeEnough) {
 				Coord3D pos = *getGoalObject()->getPosition();
+				if (shotFlight)
+					Weapon::pointFromBodyOffset(getGoalObject(), m_aimOffset, pos);
 				getObject()->setPosition(&pos);
 				detonate();
 			}	else{
@@ -673,13 +831,63 @@ void MissileAIUpdate::doDeadState()
 }
 
 //-------------------------------------------------------------------------------------------------
+// The shot's point on the victim, turned with it, and a light sway that fades in with the attack and out before the goal. Each missile
+// begins the swing at its own point of it, so that a salvo does not sway in step. At what flies it goes straight.
+void MissileAIUpdate::updateChaseOffset()
+{
+	const Real SWAY_ANGLE = 0.08f;																	// radians of aim to each side
+	const Real SWAY_PERIOD = LOGICFRAMES_PER_SECOND;								// frames for one swing and back
+	const Real SWAY_FADE_IN = LOGICFRAMES_PER_SECOND * 0.5f;				// frames from the start of the attack
+	const Real SWAY_FADE_FAR = 150.0f;															// distances to the goal
+	const Real SWAY_FADE_NEAR = 60.0f;
+
+	Locomotor* curLoco = getCurLocomotor();
+	if (curLoco == nullptr)
+		return;
+
+	Coord3D offset;
+	offset.zero();
+	const Object* victim = m_isTrackingTarget ? getGoalObject() : nullptr;
+	const Coord3D goal = victim != nullptr ? *victim->getPosition() : *getGoalPosition();
+	if (victim != nullptr)
+	{
+		Coord3D aim;
+		Weapon::pointFromBodyOffset(victim, m_aimOffset, aim);
+		offset = aim - goal;
+	}
+
+	if (m_state == ATTACK && !(victim != nullptr && victim->isAboveTerrain()))
+	{
+		const Coord3D* pos = getObject()->getPosition();
+		const Real dx = goal.x - pos->x;
+		const Real dy = goal.y - pos->y;
+		const Real dist = WWMath::Sqrt(dx*dx + dy*dy);
+		const Real fadeIn = (Real)(TheGameLogic->getFrame() - m_stateTimestamp) / SWAY_FADE_IN;
+		const Real fadeOut = (dist - SWAY_FADE_NEAR) / (SWAY_FADE_FAR - SWAY_FADE_NEAR);
+		Real fade = clamp(0.0f, fadeIn, 1.0f) * clamp(0.0f, fadeOut, 1.0f);
+		if (fade > 0.0f)
+		{
+			fade = fade * fade * (3.0f - 2.0f * fade);
+			// In turns, the golden angle apart from one object to the next.
+			Real turns = (Real)(TheGameLogic->getFrame() % (UnsignedInt)LOGICFRAMES_PER_SECOND) / SWAY_PERIOD + 0.381966f * (Real)(getObject()->getID() % 1024);
+			turns -= WWMath::Floor(turns);
+			const Real side = SWAY_ANGLE * fade * Sin(2.0f * PI * turns);
+			offset.x -= dy * side;
+			offset.y += dx * side;
+		}
+	}
+	curLoco->setChaseOffset(offset);
+}
+
+//-------------------------------------------------------------------------------------------------
 /**
  * Simulate one frame of a missile's behavior
  */
 UpdateSleepTime MissileAIUpdate::update()
 {
 	Coord3D newPos = *getObject()->getPosition();
-	if (m_noTurnDistLeft > 0.0f && m_state >= IGNITION)
+	// Below zero it counts on while the turn eases in.
+	if (m_noTurnDistLeft > -turnEaseDistance(getMissileAIUpdateModuleData()) && m_state >= IGNITION)
 	{
 		Real distThisTurn = WWMath::Sqrtf(sqr(newPos.x-m_prevPos.x) + sqr(newPos.y-m_prevPos.y) + sqr(newPos.z-m_prevPos.z));
 		m_noTurnDistLeft -= distThisTurn;
@@ -697,9 +905,11 @@ UpdateSleepTime MissileAIUpdate::update()
 		if( victim )
 		{
 			ObjectID targetID = missile->calculateCountermeasureToDivertTo( *victim );
-			if( targetID != INVALID_ID )
+			// TheSuperHackers @bugfix tedovichka 30/12/2026 The flare can have burnt out in this very frame.
+			victim = targetID != INVALID_ID ? TheGameLogic->findObjectByID( targetID ) : nullptr;
+			if( victim != nullptr )
 			{
-				victim = TheGameLogic->findObjectByID( targetID );
+				m_aimOffset.zero();
 				getStateMachine()->setGoalPosition(victim->getPosition());
 				// ick. const-cast is evil. fix. (srj)
  				aiMoveToObject(const_cast<Object*>(victim), CMD_FROM_AI );
@@ -761,6 +971,9 @@ UpdateSleepTime MissileAIUpdate::update()
 			break;
 	}
 
+	if (GameRules::has(GameRules::SHOT_FLIGHT))
+		updateChaseOffset();
+
 	/*UpdateSleepTime ret =*/ AIUpdateInterface::update();
 
 #if 1
@@ -811,6 +1024,38 @@ Also determines whether objects are blocked, and if so, if they are stuck.  jba.
 //-------------------------------------------------------------------------------------------------
 void MissileAIUpdate::airborneTargetGone()
 {
+	if (GameRules::has(GameRules::SHOT_FLIGHT))
+	{
+		// Its fuel is cut, and it falls and goes off where it lands. The goal is a point on the ground ahead, half a second of flight
+		// away or as far as it is high, for what reads one; without thrust nothing steers it there.
+		Object* obj = getObject();
+		const Coord3D* pos = obj->getPosition();
+		const Vector3 nose = obj->getTransformMatrix()->Get_X_Vector();
+		const Real nose2D = WWMath::Sqrt(sqr(nose.X) + sqr(nose.Y));
+		const Real flight = obj->getPhysics() != nullptr ? obj->getPhysics()->getVelocityMagnitude() * (LOGICFRAMES_PER_SECOND * 0.5f) : 0.0f;
+		const Real ahead = max(flight, pos->z - TheTerrainLogic->getGroundHeight(pos->x, pos->y));
+		Coord3D groundPoint = *pos;
+		if (nose2D > 0.001f)
+		{
+			groundPoint.x += nose.X / nose2D * ahead;
+			groundPoint.y += nose.Y / nose2D * ahead;
+		}
+		groundPoint.z = TheTerrainLogic->getLayerHeight(groundPoint.x, groundPoint.y, TheTerrainLogic->getHighestLayerForDestination(&groundPoint));
+
+		// The move of the lock leaves the physics out; from here it is a real flight.
+		obj->clearStatus(MAKE_OBJECT_STATUS_MASK(OBJECT_STATUS_BRAKING));
+		getStateMachine()->setGoalObject(nullptr);
+		aiMoveToPosition(&groundPoint, CMD_FROM_AI);
+		m_isTrackingTarget = FALSE;
+		m_originalTargetPos = groundPoint;
+		m_victimID = INVALID_ID;
+		m_fuelExpirationDate = min(m_fuelExpirationDate, TheGameLogic->getFrame());
+		m_isSpent = TRUE;
+		if (m_state == KILL)
+			switchToState(ATTACK);
+		return;
+	}
+
 	// I would really love it if this could retarget, but all of the targeting and legality is done
 	// by the Weapon that fired me.  The safest thing for me to do in this state is to just run out of gas.
 	m_fuelExpirationDate = TheGameLogic->getFrame();
@@ -859,6 +1104,8 @@ void MissileAIUpdate::projectileNowJammed()
 	m_isTrackingTarget = FALSE;
 	m_originalTargetPos = targetPosition;
 	m_victimID = INVALID_ID;
+	if (GameRules::has(GameRules::SHOT_FLIGHT))
+		m_isJammed = TRUE;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -878,7 +1125,8 @@ void MissileAIUpdate::crc( Xfer *xfer )
 void MissileAIUpdate::xfer( Xfer *xfer )
 {
   // version
-  const XferVersion currentVersion = 6;
+  // Version 7 with the rule ShotFlight: the point on the victim, and whether it is spent.
+  const XferVersion currentVersion = GameRules::has(GameRules::SHOT_FLIGHT) ? 7 : 6;
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 
@@ -943,6 +1191,11 @@ void MissileAIUpdate::xfer( Xfer *xfer )
 	if( version>= 6 )
 		xfer->xferBool( &m_isJammed );
 
+	if( version >= 7 )
+	{
+		xfer->xferCoord3D( &m_aimOffset );
+		xfer->xferBool( &m_isSpent );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------

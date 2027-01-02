@@ -246,6 +246,40 @@ Int INI::finishCheck()
 	return stops ? 3 : 0;
 }
 
+// The files of INI::addAfter, in the order of mod.ini.
+struct AfterFile
+{
+	std::string key;
+	std::string file;
+	INILoadType loadType;
+};
+static std::vector<AfterFile> s_after;
+
+// The name of a file of the game as loadFileDirectory gets it: no extension, one kind of slash, one case.
+static std::string afterKey(const char* name)
+{
+	std::string key = name;
+	for (char& c : key)
+		c = c == '/' ? '\\' : (char)tolower((unsigned char)c);
+	if (key.size() > 4 && key.compare(key.size() - 4, 4, ".ini") == 0)
+		key.resize(key.size() - 4);
+	return key;
+}
+
+void INI::addAfter(const char* gameFile, const char* file, INILoadType loadType)
+{
+	AfterFile after = { afterKey(gameFile), file, loadType };
+	for (char& c : after.file)
+		c = c == '/' ? '\\' : c;
+	// The command line may be read more than once.
+	for (const AfterFile& known : s_after)
+	{
+		if (known.key == after.key && known.file == after.file)
+			return;
+	}
+	s_after.push_back(after);
+}
+
 void INI::addEdits(const char* source, const char* text, size_t size)
 {
 	std::vector<std::string> errors;
@@ -452,6 +486,14 @@ UnsignedInt INI::loadFileDirectory( AsciiString fileDirName, INILoadType loadTyp
 
 	// Load any additional ini files from a "filename" directory and its subdirectories.
 	filesRead += loadDirectory(iniDir, loadType, pXfer, loadFlags & ~LoadFlags_ExpectFileFound);
+
+	// The files of a mod that go after this one.
+	const std::string key = afterKey(fileDirName.str());
+	for (const AfterFile& after : s_after)
+	{
+		if (after.key == key)
+			filesRead += load(after.file.c_str(), after.loadType, pXfer);
+	}
 
 	// Expect to open and load at least one file.
 	const Bool expectFileFound = (loadFlags & LoadFlags_ExpectFileFound) != 0;

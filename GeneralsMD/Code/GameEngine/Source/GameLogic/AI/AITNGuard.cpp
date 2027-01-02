@@ -38,6 +38,7 @@
 /*---------------------------------------------------------------------------*/
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/GameRules.h"
 #include "Common/PerfTimer.h"
 #include "Common/Team.h"
 #include "Common/Player.h"
@@ -382,6 +383,7 @@ static Object *TunnelNetworkScan(Object *owner)
 		PartitionFilterRelationship					f1(owner, PartitionFilterRelationship::ALLOW_ENEMIES);
 		PartitionFilterPossibleToAttack			f2(ATTACK_NEW_TARGET, owner, CMD_FROM_AI);
 		PartitionFilterSameMapStatus				filterMapStatus(owner);
+		PartitionFilterFreeOfFog						filterFogged(owner->getControllingPlayer()->getPlayerIndex());
 
 		PartitionFilter *filters[16];
 		Int count = 0;
@@ -389,6 +391,8 @@ static Object *TunnelNetworkScan(Object *owner)
 		filters[count++] = &f1;
 		filters[count++] = &f2;
 		filters[count++] = &filterMapStatus;
+		if (GameRules::has(GameRules::GUARD_IN_SIGHT))
+			filters[count++] = &filterFogged;
 
 		Real visionRange = AITNGuardMachine::getStdGuardRange(owner);
 

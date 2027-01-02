@@ -79,8 +79,16 @@ static void parseOCLUpgradePair( INI* ini, void * /*instance*/, void *store, con
 {
 	OCLSpecialPowerModuleData::Upgrades up;
 
-	INI::parseScience(ini, nullptr, &up.m_science, nullptr);
-	INI::parseObjectCreationList(ini, nullptr, &up.m_ocl, nullptr);
+	// TheSuperHackers @feature tedovichka 29/12/2026 UpgradeOCL = <science> [<science> ...] <list>: a talent on top of a rank of the
+	// power asks for both. From Zero Hour Reforged (github.com/olcayseygan/CnCGeneralsZH-Reforged, GPL-3.0).
+	std::vector<AsciiString> tokens;
+	for (const char* token = ini->getNextTokenOrNull(); token != nullptr; token = ini->getNextTokenOrNull())
+		tokens.push_back(token);
+	if (tokens.size() < 2)
+		throw INI_INVALID_DATA;
+	for (size_t i = 0; i + 1 < tokens.size(); ++i)
+		up.m_sciences.push_back(INI::scanScience(tokens[i].str()));
+	up.m_ocl = tokens.back().compareNoCase("None") == 0 ? nullptr : TheObjectCreationListStore->findObjectCreationList(tokens.back().str());
 
 	std::vector<OCLSpecialPowerModuleData::Upgrades>* s = (std::vector<OCLSpecialPowerModuleData::Upgrades>*)store;
 	s->push_back(up);
@@ -129,7 +137,10 @@ const ObjectCreationList* OCLSpecialPower::findOCL() const
 					it != d->m_upgradeOCL.end();
 					++it)
 		{
-			if (controller->hasScience(it->m_science))
+			Bool all = !it->m_sciences.empty();
+			for (size_t i = 0; i < it->m_sciences.size(); ++i)
+				all = all && controller->hasScience(it->m_sciences[i]);
+			if (all)
 				return it->m_ocl;
 		}
 	}

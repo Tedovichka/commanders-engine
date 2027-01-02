@@ -1007,7 +1007,8 @@ protected:
 	Bool												m_clientQuiet;         ///< When the user clicks exit,restart, etc. this is set true
 																												///< to skip some client sounds/fx during shutdown
 
-	GameWindow *m_controlBarWindow;
+	// TheSuperHackers @bugfix tedovichka 30/12/2026 All the top windows of ControlBar.wnd: that of Contra X has two.
+	std::list<GameWindow *> m_controlBarWindows;
 	GameWindow *m_replayWindow;
 
 	// World Animation Data

@@ -522,11 +522,20 @@ public:
 		m_createAtGroundHeight = FALSE;
 		m_useCallersRadius = FALSE;
 		m_rotateX = m_rotateY = m_rotateZ = 0;
+		m_atTarget = FALSE;
+		m_footprintBox = 0.0f;
 	}
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, const Real overrideRadius ) const override
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real /*primarySpeed*/, const Coord3D *secondary, const Real overrideRadius ) const override
 	{
-		if (primary)
+		// TheSuperHackers @feature tedovichka 29/12/2026 AtTarget: the system stands where the shot lands, not at the muzzle. The
+		// secondary place of the effect of a shot is its target, and a gun that hits at once has no projectile to bring one there.
+		if (m_atTarget)
+		{
+			if (secondary)
+				reallyDoFX(secondary, nullptr, nullptr, overrideRadius);
+		}
+		else if (primary)
 		{
 			reallyDoFX(primary, primaryMtx, nullptr, overrideRadius);
 		}
@@ -582,6 +591,8 @@ public:
 			{ "AttachToObject",				INI::parseBool,							nullptr, offsetof( ParticleSystemFXNugget, m_attachToObject ) },
 			{ "CreateAtGroundHeight",	INI::parseBool,							nullptr, offsetof( ParticleSystemFXNugget, m_createAtGroundHeight ) },
 			{ "UseCallersRadius",			INI::parseBool,							nullptr, offsetof( ParticleSystemFXNugget, m_useCallersRadius ) },
+			{ "AtTarget",							INI::parseBool,							nullptr, offsetof( ParticleSystemFXNugget, m_atTarget ) },
+			{ "FootprintBox",					INI::parseReal,							nullptr, offsetof( ParticleSystemFXNugget, m_footprintBox ) },
 			{ nullptr, nullptr, nullptr, 0 }
 		};
 
@@ -640,6 +651,20 @@ protected:
 					if (m_rotateZ != 0.0f)
 						sys->rotateLocalTransformZ(m_rotateZ);
 
+					// TheSuperHackers @feature tedovichka 29/12/2026 FootprintBox: the system comes out of a flat box over the object, this
+					// part of its length and width, turned as it is. At a place without an object it keeps its own volume.
+					if (m_footprintBox > 0.0f && thingToAttachTo && mtx)
+					{
+						const GeometryInfo& geom = thingToAttachTo->getGeometryInfo();
+						Coord3D halfSize;
+						halfSize.x = geom.getMajorRadius() * m_footprintBox;
+						halfSize.y = (geom.getGeomType() == GEOMETRY_BOX ? geom.getMinorRadius() : geom.getMajorRadius()) * m_footprintBox;
+						halfSize.z = 0.0f;
+						sys->setEmissionVolumeBox(halfSize);
+						if (!m_orientToObject)
+							sys->rotateLocalTransformZ(mtx->Get_Z_Rotation());
+					}
+
 					if (m_attachToObject && thingToAttachTo)
 						sys->attachToObject(thingToAttachTo);
 					else
@@ -682,10 +707,12 @@ private:
 	GameClientRandomVariable	m_height;
 	GameClientRandomVariable	m_delay;
 	Real						m_rotateX, m_rotateY, m_rotateZ;
+	Real						m_footprintBox;
 	Bool						m_orientToObject;
 	Bool						m_attachToObject;
 	Bool						m_createAtGroundHeight;
 	Bool						m_useCallersRadius;
+	Bool						m_atTarget;
 	Bool						m_ricochet;
 };
 EMPTY_DTOR(ParticleSystemFXNugget)
@@ -813,6 +840,10 @@ void FXList::clear()
 //-------------------------------------------------------------------------------------------------
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 FXListRecorder TheFXListRecorder = nullptr;
+ScorchRecorder TheScorchRecorder = nullptr;
+FoliageHitRecorder TheFoliageHitRecorder = nullptr;
+MoneyTextRecorder TheMoneyTextRecorder = nullptr;
+SuperweaponHitRecorder TheSuperweaponHitRecorder = nullptr;
 #endif
 
 void FXList::doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, const Real overrideRadius ) const

@@ -120,7 +120,10 @@ public:
 	UnsignedInt getViewObjectDuration() const { return getFO()->m_viewObjectDuration; }
 	Real getViewObjectRange() const { return getFO()->m_viewObjectRange; }
 	Real getRadiusCursorRadius() const { return getFO()->m_radiusCursorRadius; }
+	/// The circle of the player: the first UpgradeRadiusCursorRadius whose sciences the player has, or the one of all.
+	Real getRadiusCursorRadius( const Player *player ) const;
 	Bool isShortcutPower() const { return getFO()->m_shortcutPower; }
+	Bool isFiredByAIWhenReady() const { return getFO()->m_aiFiresWhenReady; }
 	AcademyClassificationType getAcademyClassificationType() const { return m_academyClassificationType; }
 
 private:
@@ -140,9 +143,13 @@ private:
 	UnsignedInt				m_viewObjectDuration;	///< Lifetime of a looking object we slap down so you can watch the effect
 	Real							m_viewObjectRange;		///< And how far that object can see.
 	Real							m_radiusCursorRadius;	///< size of radius cursor, if any
+	struct UpgradeRadius { ScienceVec m_sciences; Real m_radius; };
+	std::vector<UpgradeRadius> m_upgradeRadiusCursorRadius;	///< UpgradeRadiusCursorRadius = <science> [<science> ...] <radius>
+	static void parseUpgradeRadiusCursorRadius( INI *ini, void *instance, void *store, const void *userData );
 	Bool							m_publicTimer;				///< display a countdown timer for this special power for all to see
 	Bool							m_sharedNSync;				///< If true, this is a special that is shared between all of a player's command centers
 	Bool							m_shortcutPower;		///< Is this shortcut power capable of being fired by the side panel?
+	Bool							m_aiFiresWhenReady;	///< AIFiresWhenReady: the skirmish AI fires it as soon as it is ready, without a script
 
 	static const FieldParse m_specialPowerFieldParse[];		///< the parse table
 
@@ -170,6 +177,7 @@ public:
 	Bool canUseSpecialPower( Object *obj, const SpecialPowerTemplate *specialPowerTemplate );
 
 	Int getNumSpecialPowers(); // for WorldBuilder
+	Bool isAnyFiredByAIWhenReady() const;	///< False in every game without the field
 
 	static void parseSpecialPowerDefinition( INI *ini );
 

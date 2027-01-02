@@ -45,7 +45,7 @@ addToLibrary({
 		const stream = self.commandersWatches && self.commandersWatches.streams.get(id);
 		if (!stream)
 			return -2;
-		HEAP32[status >> 2] = stream.status;
+		HEAP32[status >>> 2] = stream.status;
 		let copied = 0;
 		while (copied < capacity && stream.chunks.length > 0) {
 			const chunk = stream.chunks[0];
@@ -116,7 +116,7 @@ addToLibrary({
 
 	// A message of LobbyFrontend to the lobby, which is the page around the game: its type and payload.
 	web_frontend_send: function (type, payload, size) {
-		const bytes = HEAPU8.slice(payload, payload + size);
+		const bytes = HEAPU8.slice(payload >>> 0, (payload >>> 0) + size);
 		postMessage({ type: 'frontend', kind: type, payload: bytes.buffer }, [bytes.buffer]);
 	},
 
@@ -175,7 +175,7 @@ addToLibrary({
 			device: device, format: format, alphaMode: 'opaque',
 			usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST,
 		});
-		HEAP32[bgra >> 2] = format === 'bgra8unorm' ? 1 : 0;
+		HEAP32[bgra >>> 2] = format === 'bgra8unorm' ? 1 : 0;
 		postMessage({ type: 'resize', width: width, height: height });
 		return WebGPU.importJsSurface(context);
 	},
@@ -288,14 +288,14 @@ addToLibrary({
 
 	// The cursor of the game, as the cursor of the canvas on the page.
 	web_cursor_set: function (rgba, width, height, hotX, hotY) {
-		var data = HEAPU8.slice(rgba, rgba + width * height * 4);
+		var data = HEAPU8.slice(rgba >>> 0, (rgba >>> 0) + width * height * 4);
 		postMessage({ type: 'cursor', width: width, height: height, hotX: hotX, hotY: hotY, data: data.buffer }, [data.buffer]);
 	},
 
 	// The animated cursors of Windows (.ani) that the mouse of the game loads, and the one it shows:
 	// 0 for none (WebCursor.cpp).
 	web_cursor_file: function (id, bytes, size) {
-		const data = HEAPU8.slice(bytes, bytes + size);
+		const data = HEAPU8.slice(bytes >>> 0, (bytes >>> 0) + size);
 		postMessage({ type: 'cursorFile', id: id, data: data.buffer }, [data.buffer]);
 	},
 
@@ -312,13 +312,13 @@ addToLibrary({
 	// The picture of a frame as rows of RGBA, the top one first, before the gamma (WebD3D8.cpp,
 	// WebGpuDevice.cpp): for commanders.snapshot() of the page.
 	web_snapshot_ready: function (rgba, width, height) {
-		var data = HEAPU8.slice(rgba, rgba + width * height * 4);
+		var data = HEAPU8.slice(rgba >>> 0, (rgba >>> 0) + width * height * 4);
 		postMessage({ type: 'snapshot', width: width, height: height, data: data.buffer }, [data.buffer]);
 	},
 
 	// The gamma ramp of the options of the game, 256 values of red, green and blue each (WebD3D8.cpp).
 	web_gamma_ramp: function (ramp) {
-		const values = HEAPU16.slice(ramp >> 1, (ramp >> 1) + 768);
+		const values = HEAPU16.slice(ramp >>> 1, (ramp >>> 1) + 768);
 		postMessage({ type: 'gamma', ramp: values.buffer }, [values.buffer]);
 	},
 
@@ -329,11 +329,11 @@ addToLibrary({
 	// The sound of WebAudio.cpp, which the page plays: the files once (samples of 16 bits, or the bytes of
 	// an MP3 for the page to decode), then the sounds by their handles.
 	web_audio_load_pcm: function (name, samples, frames, channels, rate) {
-		var data = HEAP16.slice(samples >> 1, (samples >> 1) + frames * channels);
+		var data = HEAP16.slice(samples >>> 1, (samples >>> 1) + frames * channels);
 		postMessage({ type: 'audio-pcm', name: UTF8ToString(name), frames: frames, channels: channels, rate: rate, data: data.buffer }, [data.buffer]);
 	},
 	web_audio_load_encoded: function (name, bytes, length) {
-		var data = HEAPU8.slice(bytes, bytes + length);
+		var data = HEAPU8.slice(bytes >>> 0, (bytes >>> 0) + length);
 		postMessage({ type: 'audio-encoded', name: UTF8ToString(name), data: data.buffer }, [data.buffer]);
 	},
 	web_audio_play: function (handle, name, volume, pan, rate) {
@@ -400,11 +400,11 @@ addToLibrary({
 	web_gdi_font_metrics__deps: ['$webFonts'],
 	web_gdi_font_metrics: function (font, height, ascent, descent, averageWidth, maxWidth) {
 		var f = webFonts.list[font];
-		HEAP32[height >> 2] = f.ascent + f.descent;
-		HEAP32[ascent >> 2] = f.ascent;
-		HEAP32[descent >> 2] = f.descent;
-		HEAP32[averageWidth >> 2] = f.average;
-		HEAP32[maxWidth >> 2] = f.widest;
+		HEAP32[height >>> 2] = f.ascent + f.descent;
+		HEAP32[ascent >>> 2] = f.ascent;
+		HEAP32[descent >>> 2] = f.descent;
+		HEAP32[averageWidth >>> 2] = f.average;
+		HEAP32[maxWidth >>> 2] = f.widest;
 	},
 
 	web_gdi_text_width__deps: ['$webFonts', '$webFontUse'],

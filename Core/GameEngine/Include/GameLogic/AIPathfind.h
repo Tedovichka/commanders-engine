@@ -350,6 +350,7 @@ public:
 	Bool isViewBlockedByObstacle(const Object* obj, const Object* objOther);	///< Return true if the straight line between the given points contains any obstacle, and thus blocks vision
 
 	Bool isAttackViewBlockedByObstacle(const Object* obj, const Coord3D& attackerPos,  const Object* victim, const Coord3D& victimPos);	///< Return true if the straight line between the given points contains any obstacle, and thus blocks vision
+	Bool isGroundViewBlockedByObstacle(const Coord3D& attackerPos, const Coord3D& victimPos, ObjectID shooterID);	///< The same for a shell on the ground's layer: a building between, other than the shooter's own and the target's
 
 	Bool isLinePassable( const Object *obj, LocomotorSurfaceTypeMask acceptableSurfaces,
 		PathfindLayerEnum layer, const Coord3D& startWorld, const Coord3D& endWorld,
@@ -404,6 +405,7 @@ public:
 	void updateLayer(Object *obj, PathfindLayerEnum layer); ///< Updates object's layer.
 
 	static void classifyMapCell( Int x, Int y, PathfindCell *cell);					///< Classify the given map cell
+	Bool isOnRoad( const Coord3D *pos ) const;	///< Whether a road of the map runs under the point. Known with the rule UnitMotion only (GameRules.h)
 	Int clearCellForDiameter( Bool crusher, Int cellX, Int cellY, PathfindLayerEnum layer, Int pathDiameter );		///< Return true if given position is a valid movement location
 
 protected:
@@ -516,6 +518,8 @@ protected:
 
 	bool checkCellOutsideExtents(ICoord2D& cell);
 
+	void markRoads();	///< Finds the cells that the roads of the map cover, for isOnRoad
+
 #if defined(RTS_DEBUG)
 	void doDebugIcons() ;
 #endif
@@ -535,6 +539,7 @@ private:
 	void checkSweepBlocks() const;
 #endif
 	PathfindCell **m_map;		///< Pathfinding map indexes - contains matrix indexing into the map.
+	std::vector<UnsignedByte> m_roadCells;	///< 1 for each cell of the ground on a road, column by column like m_blockOfMapCells
 	IRegion2D m_extent;														///< Grid extent limits
 	IRegion2D m_logicalExtent;										///< Logical grid extent limits
 

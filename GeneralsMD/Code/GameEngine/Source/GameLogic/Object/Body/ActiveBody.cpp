@@ -49,6 +49,7 @@
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/Armor.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Damage.h"
 #include "GameLogic/PartitionManager.h"
@@ -582,6 +583,11 @@ void ActiveBody::attemptDamage( DamageInfo *damageInfo )
 		damageInfo->out.m_actualDamageDealt = amount;
 		damageInfo->out.m_actualDamageClipped = m_prevHealth - m_currentHealth;
 
+		// TheSuperHackers @feature tedovichka 29/12/2026 The rule BattleRules (GameRules.h): who took how much, for the experience.
+		if( GameRules::has( GameRules::BATTLE_RULES ) && damager != nullptr && damager != obj && m_prevHealth > m_currentHealth
+				&& damager->getRelationship( obj ) == ENEMIES )
+			obj->getExperienceTracker()->recordDamage( damager->getID(), REAL_TO_INT_CEIL( m_prevHealth - m_currentHealth ) );
+
 		// then copy the whole DamageInfo struct for easy lookup
 		// (object pointer loses scope as soon as atteptdamage's caller ends)
 		// m_lastDamageTimestamp is initialized to FFFFFFFFFF, so doing a < compare is problematic.
@@ -853,6 +859,14 @@ void ActiveBody::attemptHealing( DamageInfo *damageInfo )
 		// record the actual damage done from this, and when it happened
 		damageInfo->out.m_actualDamageDealt = amount;
 		damageInfo->out.m_actualDamageClipped = m_prevHealth - m_currentHealth;
+
+		// TheSuperHackers @feature tedovichka 29/12/2026 The rule BattleRules (GameRules.h): a heal earns experience.
+		if( GameRules::has( GameRules::BATTLE_RULES ) && m_currentHealth > m_prevHealth )
+		{
+			Object *healer = TheGameLogic->findObjectByID( damageInfo->in.m_sourceID );
+			if( healer != nullptr && healer != obj )
+				healer->scoreTheHeal( obj, m_currentHealth - m_prevHealth, m_maxHealth );
+		}
 
 		//then copy the whole DamageInfo struct for easy lookup
 		//(object pointer loses scope as soon as atteptdamage's caller ends)

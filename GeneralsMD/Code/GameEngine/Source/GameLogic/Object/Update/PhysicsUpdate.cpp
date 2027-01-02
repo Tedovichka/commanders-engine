@@ -31,12 +31,14 @@
 // please talk to MDC (x36804) before taking this out
 #define NO_DEBUG_CRC
 
+#include "Common/GameRules.h"
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
 #include "GameClient/FXList.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
@@ -388,6 +390,17 @@ void PhysicsBehavior::applyShock( const Coord3D *force )
 }
 
 //-------------------------------------------------------------------------------------------------
+/// Each shock adds to a spin rate. With the rule BodiesKeepMomentum shocks take it to two of the strongest and no further, so that
+/// a dozen bombs in a second do not spin a hull up without end. A faster spin of another origin stays.
+static Real addShockSpin(Real rate, Real add, Real maxPerHit)
+{
+	if (!GameRules::has(GameRules::BODIES_KEEP_MOMENTUM))
+		return rate + add;
+	const Real limit = max(2.0f * WWMath::Fabs(maxPerHit), WWMath::Fabs(rate));
+	return clamp(-limit, rate + add, limit);
+}
+
+//-------------------------------------------------------------------------------------------------
 /**
  * Apply a random rotation at the object's CG
  */
@@ -402,13 +415,13 @@ void PhysicsBehavior::applyRandomRotation()
 	Real randomModifier;
 
 	randomModifier = GameLogicRandomValue(-1.0f, 1.0f);
-	m_yawRate += getPhysicsBehaviorModuleData()->m_shockMaxYaw * randomModifier;
+	m_yawRate = addShockSpin(m_yawRate, getPhysicsBehaviorModuleData()->m_shockMaxYaw * randomModifier, getPhysicsBehaviorModuleData()->m_shockMaxYaw);
 
 	randomModifier = GameLogicRandomValue(-1.0f, 1.0f);
-	m_pitchRate += getPhysicsBehaviorModuleData()->m_shockMaxPitch * randomModifier;
+	m_pitchRate = addShockSpin(m_pitchRate, getPhysicsBehaviorModuleData()->m_shockMaxPitch * randomModifier, getPhysicsBehaviorModuleData()->m_shockMaxPitch);
 
 	randomModifier = GameLogicRandomValue(-1.0f, 1.0f);
-	m_rollRate += getPhysicsBehaviorModuleData()->m_shockMaxRoll * randomModifier;
+	m_rollRate = addShockSpin(m_rollRate, getPhysicsBehaviorModuleData()->m_shockMaxRoll * randomModifier, getPhysicsBehaviorModuleData()->m_shockMaxRoll);
 
 #ifdef SLEEPY_PHYSICS
 	if (getFlag(IS_IN_UPDATE))
@@ -483,7 +496,7 @@ void PhysicsBehavior::applyFrictionalForces()
 			Real lateralVel_x = lateralDot * -dir->y;
 			Real lateralVel_y = lateralDot * dir->x;
 
-			Real lf = mass * getLateralFriction();
+			Real lf = (isMotive() && getFlag(MOTIVE_STEERS_SIDEWAYS)) ? 0.0f : mass * getLateralFriction();
 
 			Coord3D accel;
 			accel.x = -(lf * lateralVel_x);
@@ -524,6 +537,9 @@ Bool PhysicsBehavior::handleBounce(Real oldZ, Real newZ, Real groundZ, Coord3D* 
 		const Real MIN_STIFF = 0.01f;
 		const Real MAX_STIFF = 0.99f;
 		Real stiffness = TheGlobalData->m_groundStiffness;
+		// The data says with ExtraBounciness which pieces do not bounce; Zero Hour reads it and never asks.
+		if (GameRules::has(GameRules::BODIES_KEEP_MOMENTUM))
+			stiffness += m_extraBounciness;
 		if (stiffness < MIN_STIFF) stiffness = MIN_STIFF;
 		if (stiffness > MAX_STIFF) stiffness = MAX_STIFF;
 
@@ -558,7 +574,7 @@ Bool PhysicsBehavior::handleBounce(Real oldZ, Real newZ, Real groundZ, Coord3D* 
 		}
 		else
 		{
-			setAllowBouncing(m_originalAllowBounce);
+			setAllowBouncing(m_originalAllowBounce && !GameRules::has(GameRules::BODIES_KEEP_MOMENTUM));
 			return false;
 		}
 	}
@@ -704,7 +720,27 @@ UpdateSleepTime PhysicsBehavior::update()
 		}
 
 		// Check when to clear the stunned status
-		if (getIsStunned())
+		if (getIsStunned() && GameRules::has(GameRules::BODIES_KEEP_MOMENTUM))
+		{
+			// At rest and on the ground, unless its locomotor holds it off the ground. Zero Hour takes one of the two, by the position
+			// before the throw: a unit thrown from where it stood is free again on the next frame and never lands stunned.
+			const AIUpdateInterface* ai = obj->getAI();
+			const Locomotor* locomotor = ai != nullptr ? ai->getCurLocomotor() : nullptr;
+			const Bool heldAloft = locomotor != nullptr && locomotor->getBehaviorZ() != Z_NO_Z_MOTIVE_FORCE;
+			Bool onSurface = !obj->isSignificantlyAboveTerrain();
+			if (!onSurface && obj->testStatus(OBJECT_STATUS_DECK_HEIGHT_OFFSET))
+				onSurface = obj->getHeightAboveTerrain() - obj->getCarrierDeckHeight() <= -9.0f * TheGlobalData->m_gravity;
+			if (WWMath::Fabs(m_vel.x) < STUN_RELIEF_EPSILON &&
+				WWMath::Fabs(m_vel.y) < STUN_RELIEF_EPSILON &&
+				WWMath::Fabs(m_vel.z) < STUN_RELIEF_EPSILON &&
+				(heldAloft || onSurface))
+			{
+				setStunned(false);
+				obj->clearModelConditionState(MODELCONDITION_STUNNED);
+				obj->clearModelConditionState(MODELCONDITION_STUNNED_FLAILING);
+			}
+		}
+		else if (getIsStunned())
 		{
 			if ( (WWMath::Fabs(m_vel.x) < STUN_RELIEF_EPSILON &&
 				    WWMath::Fabs(m_vel.y) < STUN_RELIEF_EPSILON &&
@@ -977,7 +1013,8 @@ Real PhysicsBehavior::getForwardSpeed2D() const
 	Real vy = m_vel.y * dir->y;
 	Real dot = vx + vy;
 
-	if (useLegacyForwardSpeed())
+	// With the rule UnitMotion tanks and cars ask for the measure of Zero Hour by its name, and all others drive by the true one.
+	if (useLegacyForwardSpeed() && !GameRules::has(GameRules::UNIT_MOTION))
 	{
 		Real speed = (Real)WWMath::Sqrtf( vx*vx + vy*vy );
 		if (dot >= 0.0f)
@@ -994,6 +1031,29 @@ Real PhysicsBehavior::getForwardSpeed2D() const
 }
 
 //-------------------------------------------------------------------------------------------------
+Real PhysicsBehavior::getRetailForwardSpeed2D() const
+{
+	const Coord3D *dir = getObject()->getUnitDirectionVector2D();
+	const Real vx = m_vel.x * dir->x;
+	const Real vy = m_vel.y * dir->y;
+	const Real speed = (Real)WWMath::Sqrtf( vx*vx + vy*vy );
+	return vx + vy >= 0.0f ? speed : -speed;
+}
+
+//-------------------------------------------------------------------------------------------------
+Coord3D PhysicsBehavior::calcTurnedVelocity(const Coord3D& vel, const Coord3D& before, const Coord3D& after)
+{
+	const Real forward = vel.x * before.x + vel.y * before.y;
+	// What was sideways stays sideways, less what the swing turned across it, so that a turn never adds speed.
+	const Real sideways = (vel.y * before.x - vel.x * before.y) * (before.x * after.x + before.y * after.y);
+	Coord3D turned;
+	turned.x = forward * after.x - sideways * after.y;
+	turned.y = forward * after.y + sideways * after.x;
+	turned.z = vel.z;
+	return turned;
+}
+
+//-------------------------------------------------------------------------------------------------
 /**
  * Return the current velocity magnitude in the forward direction.
  * If velocity is opposite facing vector, the returned value will be negative.
@@ -1006,7 +1066,7 @@ Real PhysicsBehavior::getForwardSpeed3D() const
 	Real vz = m_vel.z * dir.Z;
 	Real dot = vx + vy + vz;
 
-	if (useLegacyForwardSpeed())
+	if (useLegacyForwardSpeed() && !GameRules::has(GameRules::UNIT_MOTION))
 	{
 		Real speed = (Real)WWMath::Sqrtf( vx*vx + vy*vy + vz*vz );
 		if (dot >= 0.0f)
@@ -1104,6 +1164,15 @@ void PhysicsBehavior::addVelocityTo( const Coord3D *vel)
 {
 	if (vel != nullptr)
 		m_vel.add( *vel );
+}
+
+//-------------------------------------------------------------------------------------------------
+void PhysicsBehavior::changeVelocity(const Coord3D& change)
+{
+	m_vel.add(change);
+	m_velMag = INVALID_VEL_MAG;
+	if (!getFlag(IS_IN_UPDATE))
+		setWakeFrame(getObject(), UPDATE_SLEEP_NONE);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1302,12 +1371,19 @@ void PhysicsBehavior::onCollide( Object *other, const Coord3D *loc, const Coord3
 	// TheSuperHackers @performance tedovichka 28/12/2026 The mass is asked for only where a force needs it, below: it adds up that
 	// of every passenger, for each pair of transports that touch, and most of these collisions end right here.
 
-	if (ai)
+	// With the rule a wreck that slides or tumbles meets units on the ground as it meets a wall, and a unit that a blast threw does not
+	// land inside a building.
+	const Bool bodiesKeepMomentum = GameRules::has(GameRules::BODIES_KEEP_MOMENTUM);
+	const Bool wreckMeetsUnit = bodiesKeepMomentum && ai != nullptr && obj->isEffectivelyDead() && !otherImmobile &&
+		aiOther != nullptr && !other->isEffectivelyDead() && !other->isSignificantlyAboveTerrain();
+	const Bool thrown = bodiesKeepMomentum && getIsStunned();
+
+	if (ai && !wreckMeetsUnit)
 	{
 		// AI objects move under their own initiative, not by getting bounced.  jba.
 		// unless they are dead & colliding with something immobile. (srj)
 		// or parachuting and colliding with something immobile. (srj)
-		if (!((obj->isEffectivelyDead() || obj->testStatus(OBJECT_STATUS_PARACHUTING)) && otherImmobile))
+		if (!((obj->isEffectivelyDead() || obj->testStatus(OBJECT_STATUS_PARACHUTING) || thrown) && otherImmobile))
 		{
 			Bool doForce = ai->processCollision(this, other);
 			if (!doForce)
@@ -1353,6 +1429,15 @@ void PhysicsBehavior::onCollide( Object *other, const Coord3D *loc, const Coord3
 
 	Real dist = WWMath::Sqrtf(distSqr);
 	Real overlap = usRadius + themRadius - dist;
+
+	if (bodiesKeepMomentum && getAllowCollideForce())
+	{
+		if ((otherImmobile || wreckMeetsUnit) && !obj->isDestroyed())
+			meetSolid(other, delta);
+		else if (!obj->isKindOf(KINDOF_IMMOBILE))
+			partFrom(other, delta, dist, overlap);
+		return;
+	}
 
 	// if objects are coincident, dist is zero, so force would be infinite -- clearly
 	// not what we want. so just cap it here for now. (srj)
@@ -1485,6 +1570,121 @@ void PhysicsBehavior::onCollide( Object *other, const Coord3D *loc, const Coord3
 
 		applyForce( &force );
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/// The direction from one body to another. Two whose centres are one part along x, each its own way.
+static Coord3D directionTo(const Coord3D& delta, Bool splitsForward)
+{
+	Coord3D direction = delta;
+	if (direction.length() > 0.01f)
+	{
+		direction.normalize();
+	}
+	else
+	{
+		direction.zero();
+		direction.x = splitsForward ? 1.0f : -1.0f;
+	}
+	return direction;
+}
+
+//-------------------------------------------------------------------------------------------------
+/**
+	A body meets a wall, or a wreck a unit in its way. Zero Hour stops it dead each frame that they touch and pushes it back along the
+	line between the centres, so wrecks and debris hang on walls and crawl down. With the rule only the speed towards the other goes,
+	the fall and the slide along the wall carry on, and what is inside a wall is walked out of it.
+*/
+void PhysicsBehavior::meetSolid(Object *other, const Coord3D& delta)
+{
+	Object *obj = getObject();
+	const Bool otherImmobile = other->isKindOf(KINDOF_IMMOBILE);
+	Coord3D level = delta;
+	level.z = 0.0f;
+	const Coord3D normal = directionTo(level, obj->getID() < other->getID());
+
+	if (otherImmobile && obj->testStatus(OBJECT_STATUS_PARACHUTING))
+	{
+		Object* objToBounce = obj;
+		while (objToBounce->getContainedBy() != nullptr)
+			objToBounce = objToBounce->getContainedBy();
+
+		const Real bounceOutDist = (obj->isAboveTerrain() ? obj->getGeometryInfo().getBoundingSphereRadius() : obj->getGeometryInfo().getBoundingCircleRadius()) * 0.1f;
+		Coord3D pos = *objToBounce->getPosition();
+		pos.x -= bounceOutDist * normal.x;
+		pos.y -= bounceOutDist * normal.y;
+		objToBounce->setPosition(&pos);
+		objToBounce->getPhysics()->scrubVelocity2D(0);
+		return;
+	}
+
+	// A dead vehicle that falls onto something takes it out of it. A wreck with a death of its own waits for that, a unit that a blast
+	// threw keeps its life, and debris slides off the roof.
+	if (otherImmobile && delta.z < 0.0f && !getFlag(NO_STRUCTURE_CRASH) && obj->isKindOf(KINDOF_VEHICLE) &&
+		(obj->getAI() == nullptr || obj->isEffectivelyDead()) &&
+		obj->getPosition()->z >= TheGlobalData->m_defaultStructureRubbleHeight)
+	{
+		const PhysicsBehaviorModuleData* d = getPhysicsBehaviorModuleData();
+		const Bool building = other->isKindOf(KINDOF_STRUCTURE);
+		const WeaponTemplate* weapon = building ? d->m_vehicleCrashesIntoBuildingWeaponTemplate : d->m_vehicleCrashesIntoNonBuildingWeaponTemplate;
+		if (weapon != nullptr)
+		{
+			WeaponBonus nullBonus;
+			DamageInfo damageInfo;
+			damageInfo.in.m_damageType = weapon->getDamageType();
+			damageInfo.in.m_deathType = weapon->getDeathType();
+			damageInfo.in.m_sourceID = obj->getID();
+			damageInfo.in.m_sourcePlayerMask = obj->getControllingPlayer() ? obj->getControllingPlayer()->getPlayerMask() : 0;
+			damageInfo.in.m_amount = weapon->getPrimaryDamage(nullBonus);
+			other->attemptDamage(&damageInfo);
+			FXList::doFXObj(weapon->getFireFX(obj->getVeterancyLevel()), obj);
+		}
+		if (building)
+		{
+			TheGameLogic->destroyObject(obj);
+			return;
+		}
+	}
+
+	const Real MIN_WALL_PUSH_OUT_SPEED = 0.5f;
+	const Real intoSpeed = max(m_vel.x * normal.x + m_vel.y * normal.y, 0.0f);
+	m_vel.x -= intoSpeed * normal.x;
+	m_vel.y -= intoSpeed * normal.y;
+	m_velMag = INVALID_VEL_MAG;
+
+	Real targetOutSpeed = intoSpeed * clamp(0.01f, TheGlobalData->m_structureStiffness, 0.99f);
+	if (otherImmobile)
+		targetOutSpeed = max(targetOutSpeed, MIN_WALL_PUSH_OUT_SPEED);
+	// Topped up to that speed, not added to it: a body that touches for many frames gains none.
+	const Real outSpeed = -((m_vel.x + m_accel.x) * normal.x + (m_vel.y + m_accel.y) * normal.y);
+	if (targetOutSpeed <= outSpeed)
+		return;
+	const Real push = (targetOutSpeed - outSpeed) * getMass();
+	Coord3D force;
+	force.x = -push * normal.x;
+	force.y = -push * normal.y;
+	force.z = 0.0f;
+	applyForce(&force);
+}
+
+//-------------------------------------------------------------------------------------------------
+/// A spring between two that move. With the rule it takes them apart at one unit a frame at most: debris that starts inside a dying
+/// vehicle eases out of it instead of a leap.
+void PhysicsBehavior::partFrom(Object *other, const Coord3D& delta, Real dist, Real overlap)
+{
+	const Real MAX_SPRING_OVERLAP = 5.0f;
+	const Real MAX_SPRING_RATE = 1.0f;
+	const Real MAX_SEPARATION_SPEED = 1.0f;
+
+	const Coord3D normal = directionTo(delta, getObject()->getID() < other->getID());
+	const Real mass = getMass();
+	const Real outSpeed = -((m_vel.x + m_accel.x) * normal.x + (m_vel.y + m_accel.y) * normal.y + (m_vel.z + m_accel.z) * normal.z);
+	const Real pushSpeed = min(min(overlap, MAX_SPRING_OVERLAP) * min(1.0f / mass, MAX_SPRING_RATE), MAX_SEPARATION_SPEED - outSpeed);
+	if (pushSpeed <= 0.0f)
+		return;
+	Coord3D force = normal;
+	force.scale(-pushSpeed * mass);
+	applyForce(&force);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1847,6 +2047,10 @@ void PhysicsBehavior::testStunnedUnitForDestruction()
 	// Grab the object
 	Object *obj = getObject();
 	const Coord3D *pos = obj->getPosition();
+
+	// What a blast throws onto a bridge or a wall is not in the water or on the cliff beneath.
+	if (obj->getLayer() != LAYER_GROUND && GameRules::has(GameRules::BODIES_KEEP_MOMENTUM))
+		return;
 
 	// If a stunned object is upside down when it hits the ground, kill it
 	if(obj->getTransformMatrix()->Get_Z_Vector().Z < 0.0f)

@@ -36,6 +36,16 @@
 
 class Object;
 
+// TheSuperHackers @feature tedovichka 29/12/2026 The rule BattleRules (GameRules.h), from Zero Hour Reforged: a victim remembers its
+// last few attackers. The killing blow takes a quarter of the experience, the rest goes by the health that each took off in
+// the last ten seconds (Object::scoreTheKill). Health given back to an ally earns too (Object::scoreTheHeal).
+struct KillXPDamager
+{
+	ObjectID id;							///< INVALID_ID for an empty place
+	Int damage;								///< health taken off, summed while the attacker keeps hitting
+	UnsignedInt frame;				///< of its last hit
+};
+
 class ExperienceTracker : public MemoryPoolObject, public Snapshot
 {
 	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(ExperienceTracker, "ExperienceTrackerPool" )
@@ -62,6 +72,14 @@ public:
 	Real getExperienceScalar() const { return m_experienceScalar; }
 	void setExperienceScalar( Real scalar ) { m_experienceScalar = scalar; }
 
+	enum { DAMAGER_COUNT = 4 };
+	void recordDamage( ObjectID source, Int damage );									///< an enemy took this much health off me
+	/// shares[i] is what the attacker i gets of the experience; the rest, returned, goes to the killing blow.
+	Int splitKill( Int total, Int shares[DAMAGER_COUNT] ) const;
+	ObjectID getDamager( Int i ) const { return m_damagers[i].id; }
+	/// Health given back to a patient worth that much as a kill: the whole points that it earns by now.
+	Int accrueHealExperience( Int value, Real restored, Real maxHealth );
+
 	// --------------- inherited from Snapshot interface --------------
 	virtual void crc( Xfer *xfer ) override;
 	virtual void xfer( Xfer *xfer ) override;
@@ -74,4 +92,7 @@ private:
 	ObjectID					m_experienceSink;										///< ID of object I have pledged my experience point gains to
 	Real							m_experienceScalar;									///< Scales any experience gained by this multiplier.
 	Bool							m_isTrainable;											///< Can I gain experience?
+	Int liveDamage( Int i ) const;
+	KillXPDamager			m_damagers[DAMAGER_COUNT];					///< who hit me lately
+	Real							m_healCarry;												///< the part of a point that heals earned so far
 };

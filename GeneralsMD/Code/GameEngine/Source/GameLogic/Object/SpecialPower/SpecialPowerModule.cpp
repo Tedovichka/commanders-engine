@@ -608,7 +608,7 @@ void SpecialPowerModule::aboutToDoSpecialPower( const Coord3D *location )
 {
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	if ( TheSpecialPowerLaunchRecorder != nullptr )
-		TheSpecialPowerLaunchRecorder( getObject(), getSpecialPowerModuleData()->m_specialPowerTemplate );
+		TheSpecialPowerLaunchRecorder( getObject(), getSpecialPowerModuleData()->m_specialPowerTemplate, location );
 #endif
 
 	// Tell the scripting engine!

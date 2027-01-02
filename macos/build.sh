@@ -6,7 +6,7 @@
 # the lowest priority and with four jobs by default, so that the Mac stays of use meanwhile. Through the ~/work path of the
 # worktree: the real path of that folder has a space and an ampersand, which break command lines of the build.
 #   DAWN_DIR   the tree of macos/tools/build-dawn.sh (~/work/toolchain/dawn)
-#   DEPS_DIR   the sources that the build of the game fetches (those of the kit's build on this Mac)
+#   DEPS_DIR   the sources that the build of the game fetches (toolchain/deps)
 #   JSON_DIR   the folder of json.hpp of nlohmann/json 3.11.3, for the shell (~/work/toolchain/shell-third-party)
 #   BUILD_TYPE Release or Debug; MACOS_CMAKE_ARGS for more
 #   MACOS_BUILD the engine's build folder (build/macos); SHELL_BUILD the shell's (<MACOS_BUILD>-shell); APP the app
@@ -31,7 +31,7 @@ TREE="$HOME/work/$(basename "$(dirname "$HERE")")"
 [ -d "$TREE/macos" ] || TREE="$(dirname "$HERE")"
 BUILD="${MACOS_BUILD:-$TREE/build/macos}"
 DAWN="${DAWN_DIR:-$T/dawn}"
-DEPS="${DEPS_DIR:-$HOME/work/GeneralsGameCode/build/llvm-mingw-i686-kit/_deps}"
+DEPS="${DEPS_DIR:-$T/deps}"
 JSON="${JSON_DIR:-$T/shell-third-party/json-3.11.3}"
 JOBS=4
 [ "${1:-}" = -j ] && JOBS="$2"

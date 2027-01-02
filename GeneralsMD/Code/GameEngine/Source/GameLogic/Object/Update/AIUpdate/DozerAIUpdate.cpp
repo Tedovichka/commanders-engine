@@ -40,6 +40,7 @@
 #include "Common/Money.h"
 #include "Common/Radar.h"
 #include "Common/RandomValue.h"
+#include "Common/GameRules.h"
 #include "Common/GameState.h"
 #include "Common/GlobalData.h"
 #include "Common/Xfer.h"
@@ -61,6 +62,16 @@ class DozerPrimaryStateMachine;
 class DozerActionStateMachine;
 
 static const Real MIN_ACTION_TOLERANCE = 70.0f;
+
+//-------------------------------------------------------------------------------------------------
+/** Is the builder near enough to its place at the site to work from where it stands? The move there ends by this. */
+//-------------------------------------------------------------------------------------------------
+static Bool hasArrivedAt( const Object *dozer, const Coord3D *place )
+{
+	const Real SLOP = 15.0f;
+	const Real reach = max( MIN_ACTION_TOLERANCE, dozer->getGeometryInfo().getBoundingSphereRadius() + SLOP );
+	return ThePartitionManager->getDistanceSquared( dozer, place, FROM_BOUNDINGSPHERE_2D ) <= sqr( reach );
+}
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -335,15 +346,9 @@ StateReturnType DozerActionMoveToActionPosState::update()
 	}
 
 	// if distance between us and our goal position is close enough
-	const Coord3D *goalPos = getMachine()->getGoalPosition();
-	Real distSqr = ThePartitionManager->getDistanceSquared( dozer, goalPos, FROM_BOUNDINGSPHERE_2D );
-	const Real SLOP = 15.0f;
-	Real allowableDistanceSqr = sqr(max( MIN_ACTION_TOLERANCE, dozer->getGeometryInfo().getBoundingSphereRadius() + SLOP ));
-
-
-	if( distSqr <= allowableDistanceSqr )
+	if( hasArrivedAt( dozer, getMachine()->getGoalPosition() ) )
 	{
-		if( m_task == DOZER_TASK_BUILD )
+		if( m_task == DOZER_TASK_BUILD && !goalObject->isPlannedStructure() )	// a plan: Object::setConstructionPercent does it
 		{
 
 			//
@@ -500,11 +505,21 @@ StateReturnType DozerActionDoActionState::update()
 			if( dozerAI->getBuildSubTask() == DOZER_SELECT_BUILD_DOCK_LOCATION )
 			{
 				const Coord3D *dockLocation = dozerAI->getDockPoint( m_task, DOZER_DOCK_POINT_ACTION );
-				if( dockLocation )
-					ai->aiMoveToPosition( dockLocation, CMD_FROM_AI );
+				// TheSuperHackers @feature tedovichka 30/12/2026 The rule BuildersKeepJobs: a builder that is there begins at once.
+				// It was sent to this very place before, and a second approach only left the site at zero percent for a while.
+				if( GameRules::has(GameRules::BUILDERS_KEEP_JOBS) && ( dockLocation == nullptr || hasArrivedAt( dozer, dockLocation ) ) )
+				{
+					dozerAI->setBuildSubTask( DOZER_DO_BUILD_AT_DOCK );
+					dozerAI->startBuildingSound( goalObject->getTemplate()->getPerUnitSound( "UnderConstruction" ), goalObject->getID() );
+				}
+				else
+				{
+					if( dockLocation )
+						ai->aiMoveToPosition( dockLocation, CMD_FROM_AI );
 
-				// we're now moving to the dock location
-				dozerAI->setBuildSubTask( DOZER_MOVING_TO_BUILD_DOCK_LOCATION );
+					// we're now moving to the dock location
+					dozerAI->setBuildSubTask( DOZER_MOVING_TO_BUILD_DOCK_LOCATION );
+				}
 
 			}
 
@@ -961,6 +976,56 @@ static Object *findMine( Object *dozer )
 }
 
 //-------------------------------------------------------------------------------------------------
+/** TheSuperHackers @feature tedovichka 29/12/2026 The rule BuildersKeepJobs: what an idle builder goes on with. First the
+	* plans it was given while it was busy, in the order they were placed, then the nearest building of its player that
+	* is not finished and has nobody at work: nobody began it, the builder left it or is dead. */
+//-------------------------------------------------------------------------------------------------
+static Object *findUnfinishedStructure( Object *dozer, Real range )
+{
+	PartitionFilterSamePlayer filterPlayer( dozer->getControllingPlayer() );
+	PartitionFilterAcceptByKindOf filterStructure( MAKE_KINDOF_MASK( KINDOF_STRUCTURE ), KINDOFMASK_NONE );
+	PartitionFilterSameMapStatus filterMapStatus( dozer );
+	PartitionFilter *filters[] = { &filterPlayer, &filterStructure, &filterMapStatus, nullptr };
+	ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange( dozer, range, FROM_CENTER_2D, filters );
+	MemoryPoolObjectHolder hold( iter );
+
+	Object *plan = nullptr;
+	Object *nearest = nullptr;
+	Real nearestDistSqr = 0.0f;
+	for( Object *obj = iter->first(); obj; obj = iter->next() )
+	{
+		if( !obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) || obj->testStatus( OBJECT_STATUS_SOLD ) || obj->isEffectivelyDead() )
+			continue;
+
+		if( obj->getBuilderID() == dozer->getID() && obj->isPlannedStructure() )
+		{
+			if( plan == nullptr || obj->getID() < plan->getID() )
+				plan = obj;
+			continue;
+		}
+
+		Object *builder = TheGameLogic->findObjectByID( obj->getBuilderID() );
+		if( builder != nullptr && builder != dozer && !builder->isEffectivelyDead() && builder->getAIUpdateInterface() != nullptr )
+		{
+			DozerAIInterface *other = builder->getAIUpdateInterface()->getDozerAIInterface();
+			if( other != nullptr && other->isTaskPending( DOZER_TASK_BUILD ) && other->getTaskTarget( DOZER_TASK_BUILD ) == obj->getID() )
+				continue;
+		}
+
+		const Real distSqr = ThePartitionManager->getDistanceSquared( dozer, obj, FROM_CENTER_2D );
+		if( nearest == nullptr || distSqr < nearestDistSqr )
+		{
+			nearest = obj;
+			nearestDistSqr = distSqr;
+		}
+	}
+	return plan != nullptr ? plan : nearest;
+}
+
+/// How far a builder looks for an unfinished building: over the whole base.
+static const Real UNFINISHED_SCAN_RANGE = 1500.0f;
+
+//-------------------------------------------------------------------------------------------------
 /** Available primary Dozer states */
 //-------------------------------------------------------------------------------------------------
 enum
@@ -984,6 +1049,7 @@ public:
 	DozerPrimaryIdleState( StateMachine *machine ) : State( machine, "DozerPrimaryIdleState" )
 	{
 		m_idleTooLongTimestamp = 0;
+		m_nextUnfinishedScanFrame = 0;
 		m_idlePlayerNumber = 0;
 		m_isMarkedAsIdle   = FALSE;
 	}
@@ -1000,6 +1066,7 @@ protected:
 protected:
 
 	UnsignedInt m_idleTooLongTimestamp;		///< when this is more than our idle too long time we try to do something about it
+	UnsignedInt m_nextUnfinishedScanFrame;	///< the rule BuildersKeepJobs: when to look for an unfinished building again
 	Int m_idlePlayerNumber;				///< Remember what list we were added to.
 	Bool m_isMarkedAsIdle;
 };
@@ -1018,13 +1085,20 @@ void DozerPrimaryIdleState::crc( Xfer *xfer )
 void DozerPrimaryIdleState::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 1;
+#else
+  // TheSuperHackers @feature tedovichka 29/12/2026 Version 2: when it looks for an unfinished building again.
+  XferVersion currentVersion = 2;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 
 	xfer->xferUnsignedInt(&m_idleTooLongTimestamp);
 	xfer->xferInt(&m_idlePlayerNumber);
 	xfer->xferBool(&m_isMarkedAsIdle);
+	if (version >= 2)
+		xfer->xferUnsignedInt(&m_nextUnfinishedScanFrame);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1111,6 +1185,29 @@ StateReturnType DozerPrimaryIdleState::update()
 	//
 	if( !ai->isIdle() )
 		m_idleTooLongTimestamp = TheGameLogic->getFrame();
+
+	if( GameRules::has(GameRules::BUILDERS_KEEP_JOBS) )
+	{
+		const UnsignedInt now = TheGameLogic->getFrame();
+		// from inside a tunnel, a transport or a garrison there is nothing to do; the clock starts when it comes out
+		if( dozer->getContainedBy() )
+		{
+			m_idleTooLongTimestamp = now;
+			return STATE_CONTINUE;
+		}
+		// a second of grace, for the next order of the player
+		if( ai->isIdle() && !dozerAI->isAnyTaskPending() && now - m_idleTooLongTimestamp > LOGICFRAMES_PER_SECOND
+				&& now >= m_nextUnfinishedScanFrame )
+		{
+			m_nextUnfinishedScanFrame = now + LOGICFRAMES_PER_SECOND;
+			Object *unfinished = findUnfinishedStructure( dozer, max( dozerAI->getBoredRange(), UNFINISHED_SCAN_RANGE ) );
+			if( unfinished != nullptr )
+			{
+				ai->aiResumeConstruction( unfinished, CMD_FROM_AI );
+				return STATE_CONTINUE;
+			}
+		}
+	}
 
 	//
 	// if we're just sitting here in idle, and there is no task pending ... after so long we'll
@@ -1623,6 +1720,9 @@ UpdateSleepTime DozerAIUpdate::update()
 		else if (currentTask == DOZER_TASK_BUILD && targetObject == nullptr)
 			invalidTask = TRUE;
 #endif
+		// it takes up work by itself with this rule, and none can be done from inside a container
+		if( GameRules::has(GameRules::BUILDERS_KEEP_JOBS) && getObject()->getContainedBy() )
+			invalidTask = TRUE;
 
 		// cancel the task if it's now invalid
 		if( invalidTask == TRUE )
@@ -1632,11 +1732,31 @@ UpdateSleepTime DozerAIUpdate::update()
 	else
 		getObject()->setWeaponSetFlag(WEAPONSET_MINE_CLEARING_DETAIL);//maybe go clear some mines, if I feel like it
 
-	// run our own state machine
-	m_dozerMachine->updateStateMachine();
+	// run our own state machine; with the rule BuildersKeepJobs only outside of the factory, or it goes to the site through its walls
+	if( !GameRules::has(GameRules::BUILDERS_KEEP_JOBS) || !isExitingProducer() )
+		m_dozerMachine->updateStateMachine();
 
 	return UPDATE_SLEEP_NONE;
 
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The rule BuildersKeepJobs: whether a builder of a player has something to build that a new plan does not take from it */
+//-------------------------------------------------------------------------------------------------
+/*static*/ Bool DozerAIUpdate::keepsCurrentJob( DozerAIInterface *dozer, const Player *owner )
+{
+	return GameRules::has(GameRules::BUILDERS_KEEP_JOBS) && owner->getPlayerType() == PLAYER_HUMAN && dozer->isTaskPending( DOZER_TASK_BUILD );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The rule BuildersKeepJobs: a new plan shows the finished building, which the client draws as a silhouette, and not the
+	* foundation. The work begins in Object::setConstructionPercent. */
+//-------------------------------------------------------------------------------------------------
+/*static*/ void DozerAIUpdate::showPlan( Object *plan )
+{
+	if( plan->isPlannedStructure() )
+		plan->clearModelConditionFlags( MAKE_MODELCONDITION_MASK3( MODELCONDITION_AWAITING_CONSTRUCTION,
+			MODELCONDITION_PARTIALLY_CONSTRUCTED, MODELCONDITION_ACTIVELY_BEING_CONSTRUCTED ) );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1733,7 +1853,8 @@ Object *DozerAIUpdate::construct( const ThingTemplate *what,
 	obj->setPosition(&adjustedPos);
 
 	// Note - very important that we add to map AFTER we flatten terrain. jba.
-	TheAI->pathfinder()->addObjectToPathfindMap( obj );
+	if( !obj->isPlannedStructure() )
+		TheAI->pathfinder()->addObjectToPathfindMap( obj );
 	// "callback" event for structure created (note that it's not yet "complete")
 	owningPlayer->onStructureCreated( getObject(), obj );
 
@@ -1750,8 +1871,11 @@ Object *DozerAIUpdate::construct( const ThingTemplate *what,
 		MAKE_MODELCONDITION_MASK(MODELCONDITION_AWAITING_CONSTRUCTION)
 	);
 
-	// we have a construction pending
-	newTask( DOZER_TASK_BUILD, obj );
+	showPlan( obj );
+
+	// we have a construction pending, unless this builder has another one that it goes on with
+	if( !keepsCurrentJob( this, owningPlayer ) )
+		newTask( DOZER_TASK_BUILD, obj );
 
 	return obj;
 

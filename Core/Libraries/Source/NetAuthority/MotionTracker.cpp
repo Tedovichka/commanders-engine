@@ -39,6 +39,12 @@ bool beyond(int64_t difference, int32_t tolerance)
 	return difference > tolerance || -difference > tolerance;
 }
 
+/// Whether something that went at one rate has slowed to less than a share of it, in hundredths, or turned back.
+bool slowed(int64_t rate, int64_t recent, int64_t share)
+{
+	return rate > 0 ? recent * 100 < rate * share : rate < 0 && recent * 100 > rate * share;
+}
+
 } // namespace
 
 void MotionTracker::setLooseKinds(const std::vector<uint32_t>& templateIds, const Tolerances& tolerances)
@@ -214,6 +220,14 @@ void MotionTracker::updateRange(uint32_t frame, std::vector<EntityInfo>& entitie
 	}
 }
 
+int64_t MotionTracker::recentRate(const Track& t, uint32_t frame, int axis)
+{
+	const uint32_t index = (t.newest + RATE_FRAMES + 1 - SLOWING_FRAMES) % (RATE_FRAMES + 1);
+	const int64_t step = axis >= 3 ? static_cast<int64_t>(angleStep(t.values[index][axis], t.values[t.newest][axis]))
+		: static_cast<int64_t>(t.values[t.newest][axis]) - t.values[index][axis];
+	return frame > t.frames[index] ? step * MOTION_RATE_STEPS / static_cast<int64_t>(frame - t.frames[index]) : 0;
+}
+
 void MotionTracker::update(uint32_t frame, Track& t, EntityState& state, Counts& counts) const
 {
 	const Tolerances& tolerance = !m_looseKinds.empty() && std::binary_search(m_looseKinds.begin(), m_looseKinds.end(), state.templateId)
@@ -263,6 +277,60 @@ void MotionTracker::update(uint32_t frame, Track& t, EntityState& state, Counts&
 		else if (strayed[4])
 			++counts.reasons[REASON_TURRET];
 		rebase = strayed[0] || strayed[1] || strayed[2] || strayed[3] || strayed[4];
+		// What brakes leaves its track before that is ahead of it by more than half of a frame's way, not a whole tolerance
+		// later: the client would show it drive on and jump back.
+		if (!rebase && t.count > SLOWING_FRAMES)
+		{
+			const int32_t rates[2] = { s.velocityX, s.velocityY }, from[2] = { s.x, s.y };
+			for (int a = 0; a < 2 && !rebase; ++a)
+			{
+				if (std::abs(rates[a]) < SLOWING_RATE)
+					continue;
+				// How far the track is ahead of it, and how far it goes in a frame, along the track.
+				const int64_t direction = rates[a] > 0 ? 1 : -1;
+				const int64_t ahead = (motionAt(from[a], rates[a], s.motionFrame, frame) - static_cast<int64_t>(now[a])) * direction;
+				if (ahead > tolerance.position / 4)
+					rebase = ahead * 2 * MOTION_RATE_STEPS > recentRate(t, frame, a) * direction;
+			}
+			const bool slowing = rebase;
+			// Nor is a turn that ends shown going on past its heading and back.
+			const int32_t turnRates[2] = { s.orientationRate, s.turretRate }, turnFrom[2] = { s.orientation, s.turretAngle };
+			for (int a = 0; a < 2 && !rebase; ++a)
+			{
+				if (std::abs(turnRates[a]) < SLOWING_TURN_RATE)
+					continue;
+				const int64_t direction = turnRates[a] > 0 ? 1 : -1;
+				const int64_t ahead = static_cast<int64_t>(angleStep(now[3 + a], angleAt(turnFrom[a], turnRates[a], s.motionFrame, frame))) * direction;
+				if (ahead > tolerance.angle / 4 && ahead * 2 * MOTION_RATE_STEPS > recentRate(t, frame, 3 + a) * direction)
+				{
+					rebase = true;
+					++counts.reasons[a == 0 ? REASON_ORIENTATION : REASON_TURRET];
+				}
+			}
+			bool turned = rebase && !slowing;
+			// Nor does what stood through all the frames kept creep on, or up: what landed after a hop would rise for seconds
+			// and drop back.
+			if (!rebase && t.count > RATE_FRAMES && (rates[0] != 0 || rates[1] != 0 || s.velocityZ != 0))
+			{
+				const int32_t* first = t.values[(t.newest + 1) % (RATE_FRAMES + 1)];
+				rebase = first[0] == now[0] && first[1] == now[1] && first[2] == now[2]
+					&& (motionAt(from[0], rates[0], s.motionFrame, frame) != now[0] || motionAt(from[1], rates[1], s.motionFrame, frame) != now[1]
+						|| motionAt(s.z, s.velocityZ, s.motionFrame, frame) != now[2]);
+			}
+			// Nor turn on, by more than the eye forgives, what keeps its heading.
+			for (int a = 0; a < 2 && !rebase && t.count > RATE_FRAMES; ++a)
+			{
+				const int32_t* first = t.values[(t.newest + 1) % (RATE_FRAMES + 1)];
+				if (turnRates[a] != 0 && first[3 + a] == now[3 + a]
+					&& beyond(angleStep(now[3 + a], angleAt(turnFrom[a], turnRates[a], s.motionFrame, frame)), tolerance.angle / 8))
+				{
+					rebase = turned = true;
+					++counts.reasons[a == 0 ? REASON_ORIENTATION : REASON_TURRET];
+				}
+			}
+			if (rebase && !turned)
+				++counts.reasons[REASON_GROUND];
+		}
 	}
 
 	EntityState out = state;
@@ -318,6 +386,13 @@ void MotionTracker::update(uint32_t frame, Track& t, EntityState& state, Counts&
 						bestError = error;
 						rates[a] = static_cast<int32_t>(candidates[c]);
 					}
+				}
+				// All of these are of the past. What brakes goes on at the rate of its last frames.
+				if (a != 2 && t.count > SLOWING_FRAMES && std::abs(rates[a]) >= (angle ? SLOWING_TURN_RATE : SLOWING_RATE))
+				{
+					const int64_t recent = recentRate(t, frame, a);
+					if (slowed(rates[a], recent, 85))
+						rates[a] = t.values[at(1)][a] == now[a] ? 0 : static_cast<int32_t>(recent);
 				}
 			}
 		}

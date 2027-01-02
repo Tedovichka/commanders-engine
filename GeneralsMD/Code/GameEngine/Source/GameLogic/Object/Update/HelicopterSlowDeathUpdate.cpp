@@ -31,6 +31,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/GameAudio.h"
+#include "Common/GameRules.h"
 #include "Common/GlobalData.h"
 #include "Common/RandomValue.h"
 #include "Common/ThingFactory.h"
@@ -44,6 +45,7 @@
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ObjectCreationList.h"
+#include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/EjectPilotDie.h"
@@ -161,6 +163,8 @@ HelicopterSlowDeathBehavior::HelicopterSlowDeathBehavior( Thing *thing, const Mo
 	m_lastSelfSpinUpdateFrame = 0;
 	m_bladeFlyOffFrame = 0;
 	m_hitGroundFrame = 0;
+	m_driftX = 0.0f;
+	m_driftY = 0.0f;
 
 }
 
@@ -219,6 +223,26 @@ void HelicopterSlowDeathBehavior::beginSlowDeath( const DamageInfo *damageInfo )
 	// we will start off changing the self spin towards the MaxSelfSpin
 	m_selfSpinTowardsMax = TRUE;
 
+	// Zero Hour brakes it to a hover within half a second and spirals it down nearly where it was hit. With the rule its speed is taken
+	// off the physics, so that the spiral starts from rest as ever, and moves the whole spiral along, together with the push of the
+	// shot. The rotor that held it up has failed, so 60 % of that carries on. A roof is ground for it, see update().
+	PhysicsBehavior *deathPhysics = GameRules::has(GameRules::BODIES_KEEP_MOMENTUM) ? getObject()->getPhysics() : nullptr;
+	if( deathPhysics )
+	{
+		const Real DRIFT_SHARE = 0.6f;
+		const Real PUSH_SPEED = ConvertVelocityInSecsToFrames( 20.0f );
+		deathPhysics->setNoStructureCrash( TRUE );
+		Coord3D stop = *deathPhysics->getVelocity();
+		stop.z = 0.0f;
+		Real hitX = 0.0f, hitY = 0.0f;
+		if( !calcHitDirection( getObject(), damageInfo, hitX, hitY ) )
+			hitX = hitY = 0.0f;
+		m_driftX = (stop.x + hitX * PUSH_SPEED) * DRIFT_SHARE;
+		m_driftY = (stop.y + hitY * PUSH_SPEED) * DRIFT_SHARE;
+		stop.scale( -1.0f );
+		deathPhysics->changeVelocity( stop );
+	}
+
 	// the fall of the helicopter
 	if( !getObject()->getAIUpdateInterface() )
 	{
@@ -229,7 +253,7 @@ void HelicopterSlowDeathBehavior::beginSlowDeath( const DamageInfo *damageInfo )
 	locomotor->setMaxBraking( modData->m_maxBraking );
 
 	// attach particle system to bone if present
-	ParticleSystem *pSys = TheParticleSystemManager->createParticleSystem( modData->m_attachParticleSystem );
+	ParticleSystem *pSys = TheParticleSystemManager->createLogicParticleSystem( modData->m_attachParticleSystem );
 	if( pSys )
 	{
 
@@ -301,11 +325,42 @@ UpdateSleepTime HelicopterSlowDeathBehavior::update()
 		xfrm.In_Place_Pre_Rotate_Z(m_selfSpin * m_orbitDirection);
 		copter->setTransformMatrix( &xfrm );
 
+		const Bool bodiesKeepMomentum = GameRules::has(GameRules::BODIES_KEEP_MOMENTUM);
+		if( bodiesKeepMomentum )
+		{
+			// Without the tail rotor the main one winds the body up to the MaxSelfSpin and nothing slows it down again. Without blades
+			// nothing winds it up either, nor holds it up or pushes it round: the lift is gone over the next half second.
+			const Bool hasBlades = modData->m_maxBladeFlyOffDelay <= 0.0f || m_bladeFlyOffFrame > 0;
+			if( hasBlades )
+			{
+				if( modData->m_selfSpinUpdateDelay &&
+						TheGameLogic->getFrame() - m_lastSelfSpinUpdateFrame > modData->m_selfSpinUpdateDelay )
+				{
+					m_selfSpin = min( m_selfSpin + modData->m_selfSpinUpdateAmount / LOGICFRAMES_PER_SECOND, modData->m_maxSelfSpin );
+					m_lastSelfSpinUpdateFrame = TheGameLogic->getFrame();
+				}
+			}
+			else
+			{
+				const Real BARE_FALL_FRACTION = 0.5f;
+				const Real LIFT_KEPT = 0.85f;
+				m_forwardSpeed = 0.0f;
+				AIUpdateInterface *ai = copter->getAIUpdateInterface();
+				Locomotor *locomotor = ai ? ai->getCurLocomotor() : nullptr;
+				if( locomotor )
+				{
+					const Real bareLift = -TheGlobalData->m_gravity * (1.0f - max( BARE_FALL_FRACTION, modData->m_fallHowFast ));
+					const Real lift = locomotor->getMaxLift( copter->getBodyModule()->getDamageState() );
+					locomotor->setMaxLift( bareLift + (lift - bareLift) * LIFT_KEPT );
+				}
+			}
+		}
+
 		//
 		// over time we change the rate at which we self spin around our center of gravity ... we
 		// will ping pong back and forth between the MinSelfSpin and MaxSelfSpin defined in INI
 		//
-		if( modData->m_selfSpinUpdateDelay &&
+		else if( modData->m_selfSpinUpdateDelay &&
 				TheGameLogic->getFrame() - m_lastSelfSpinUpdateFrame > modData->m_selfSpinUpdateDelay )
 		{
 
@@ -365,6 +420,8 @@ UpdateSleepTime HelicopterSlowDeathBehavior::update()
 
 		// adjust our forward spiral orbit by the damping factor specified
 		m_forwardSpeed *= modData->m_spiralOrbitForwardSpeedDamping;
+
+		updateDrift();
 
 		// is it time to have the blade fly off
 		if( m_bladeFlyOffFrame > 0 )
@@ -437,11 +494,44 @@ UpdateSleepTime HelicopterSlowDeathBehavior::update()
 
 		Real ground = TheTerrainLogic->getLayerHeight( tmpPt.x, tmpPt.y, newLayer );
 
-		if (pos->z <= ground + 1.0f || hitATree )
+		// With the rule a roof under it is ground too.
+		Object *roof = nullptr;
+		if( GameRules::has(GameRules::BODIES_KEEP_MOMENTUM) )
+		{
+			Real roofZ = 0.0f;
+			roof = findStructureUnder( copter, *pos, roofZ );
+			if( roof != nullptr && !(roofZ > ground && isOverRoof( copter, *pos, roofZ ) && pos->z <= roofZ + 1.0f) )
+				roof = nullptr;
+		}
+
+		if (pos->z <= ground + 1.0f || hitATree || roof != nullptr )
 		{
 
 			// mark the frame we hit the ground on
 			m_hitGroundFrame = TheGameLogic->getFrame();
+
+			if( roof != nullptr )
+			{
+				crashIntoStructure( copter, roof );
+				m_driftX = 0.0f;
+				m_driftY = 0.0f;
+			}
+
+			if( GameRules::has(GameRules::BODIES_KEEP_MOMENTUM) )
+			{
+				// One that is down before its blades flew off never came to the ejection above.
+				if( m_bladeFlyOffFrame > 0 && modData->m_oclEjectPilot && copter->getVeterancyLevel() > LEVEL_REGULAR )
+					EjectPilotDie::ejectPilot( modData->m_oclEjectPilot, copter, nullptr );
+				m_bladeFlyOffFrame = 0;
+
+				if( copter->getPhysics() )
+				{
+					Coord3D impact = *copter->getPhysics()->getVelocity();
+					impact.x += m_driftX;
+					impact.y += m_driftY;
+					doImpactFX( copter, impact.length() );
+				}
+			}
 
 			// make hit ground effect
 			FXList::doFXObj( modData->m_fxHitGround, copter );
@@ -459,6 +549,11 @@ UpdateSleepTime HelicopterSlowDeathBehavior::update()
 			TheAudio->removeAudioEvent(m_deathSound.getPlayingHandle());
 
 		}
+	}
+
+	else
+	{
+		updatePlough();
 	}
 
 	// if we're on the ground, see if it's time for our final boom
@@ -490,6 +585,80 @@ UpdateSleepTime HelicopterSlowDeathBehavior::update()
 }
 
 // ------------------------------------------------------------------------------------------------
+/** The drift carries the spiral along the way that the helicopter flew, all of it until it lands. No physics keeps what is moved by hand
+	out of a building or on the map: a wall below the roof ends the drift, and so do the edge of the map and rising ground. */
+// ------------------------------------------------------------------------------------------------
+void HelicopterSlowDeathBehavior::updateDrift()
+{
+	if( m_driftX == 0.0f && m_driftY == 0.0f )
+		return;
+
+	Object *copter = getObject();
+	Coord3D drifted = *copter->getPosition();
+	drifted.x += m_driftX;
+	drifted.y += m_driftY;
+
+	Bool stops = FALSE;
+	Real roofZ = 0.0f;
+	if( findStructureUnder( copter, drifted, roofZ ) != nullptr && !isOverRoof( copter, drifted, roofZ ) )
+	{
+		stops = TRUE;
+		drifted = *copter->getPosition();
+	}
+
+	Region3D extent;
+	TheTerrainLogic->getExtent( &extent );
+	const Coord3D wanted = drifted;
+	drifted.x = clamp( extent.lo.x, drifted.x, extent.hi.x );
+	drifted.y = clamp( extent.lo.y, drifted.y, extent.hi.y );
+	drifted.z = max( drifted.z, TheTerrainLogic->getLayerHeight( drifted.x, drifted.y, copter->getLayer() ) );
+	if( stops || drifted.x != wanted.x || drifted.y != wanted.y || drifted.z != wanted.z )
+	{
+		m_driftX = 0.0f;
+		m_driftY = 0.0f;
+	}
+	copter->setPosition( &drifted );
+}
+
+// ------------------------------------------------------------------------------------------------
+/** Down, the drift is held to the ground and loses a fifth a frame. The edge of the map, ground that climbs and a building stop it. */
+// ------------------------------------------------------------------------------------------------
+void HelicopterSlowDeathBehavior::updatePlough()
+{
+	if( m_driftX == 0.0f && m_driftY == 0.0f )
+		return;
+
+	const Real MAX_CLIMB = 2.0f;
+	const Real PLOUGH_DECAY = 0.8f;
+	const Real STOPPED = ConvertVelocityInSecsToFrames( 1.0f );
+
+	Object *copter = getObject();
+	Coord3D ploughed = *copter->getPosition();
+	ploughed.x += m_driftX;
+	ploughed.y += m_driftY;
+	ploughed.z = TheTerrainLogic->getLayerHeight( ploughed.x, ploughed.y, copter->getLayer() );
+
+	Region3D extent;
+	TheTerrainLogic->getExtent( &extent );
+	Real roofZ = 0.0f;
+	if( ploughed.x < extent.lo.x || ploughed.x > extent.hi.x || ploughed.y < extent.lo.y || ploughed.y > extent.hi.y ||
+			ploughed.z > copter->getPosition()->z + MAX_CLIMB || findStructureUnder( copter, ploughed, roofZ ) != nullptr )
+	{
+		m_driftX = 0.0f;
+		m_driftY = 0.0f;
+		return;
+	}
+	copter->setPosition( &ploughed );
+	m_driftX *= PLOUGH_DECAY;
+	m_driftY *= PLOUGH_DECAY;
+	if( WWMath::Fabs( m_driftX ) < STOPPED && WWMath::Fabs( m_driftY ) < STOPPED )
+	{
+		m_driftX = 0.0f;
+		m_driftY = 0.0f;
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
 /** CRC */
 // ------------------------------------------------------------------------------------------------
 void HelicopterSlowDeathBehavior::crc( Xfer *xfer )
@@ -503,13 +672,14 @@ void HelicopterSlowDeathBehavior::crc( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Xfer method
 	* Version Info:
-	* 1: Initial version */
+	* 1: Initial version
+	* 2: The drift, with the rule BodiesKeepMomentum only */
 // ------------------------------------------------------------------------------------------------
 void HelicopterSlowDeathBehavior::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 1;
+	XferVersion currentVersion = GameRules::has(GameRules::BODIES_KEEP_MOMENTUM) ? 2 : 1;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -539,6 +709,12 @@ void HelicopterSlowDeathBehavior::xfer( Xfer *xfer )
 
 	// hit ground frame
 	xfer->xferUnsignedInt( &m_hitGroundFrame );
+
+	if( version >= 2 )
+	{
+		xfer->xferReal( &m_driftX );
+		xfer->xferReal( &m_driftY );
+	}
 
 }
 

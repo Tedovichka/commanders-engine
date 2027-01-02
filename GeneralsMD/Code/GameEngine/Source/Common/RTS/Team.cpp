@@ -1201,13 +1201,18 @@ void TeamPrototype::crc( Xfer *xfer )
 // ------------------------------------------------------------------------
 /** Xfer method
 	* Version Info:
-	* 1: Initial version */
+	* 1: Initial version
+	* 3: The state of the script of the production condition */
 // ------------------------------------------------------------------------
 void TeamPrototype::xfer( Xfer *xfer )
 {
 
 	// version
+#if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 2;
+#else
+	XferVersion currentVersion = 3;
+#endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -1224,6 +1229,29 @@ void TeamPrototype::xfer( Xfer *xfer )
 
 	// production condition
 	xfer->xferBool( &m_productionConditionAlwaysFalse );
+
+	// TheSuperHackers @bugfix tedovichka 29/12/2026 Version 3: the state of the copy of the script, above all when it is evaluated
+	// next. A loaded game evaluated the condition of every team at once, so its computer players built and gave orders on other frames.
+	if( version >= 3 )
+	{
+		Bool hasScript = m_productionConditionScript != nullptr;
+		xfer->xferBool( &hasScript );
+		if( hasScript )
+		{
+			Script *script = m_productionConditionScript;
+			if( xfer->getXferMode() == XFER_LOAD && script == nullptr )
+			{
+				const Script *original = TheScriptEngine->findScriptByName( m_teamTemplate.m_productionCondition );
+				script = original != nullptr ? original->duplicate() : newInstance(Script);
+				if( original != nullptr )
+					m_productionConditionScript = script;
+			}
+			xfer->xferSnapshot( script );
+			// Without the script in the map, its state is read past.
+			if( script != m_productionConditionScript )
+				deleteInstance( script );
+		}
+	}
 
 	// team template information
 	xfer->xferSnapshot( &m_teamTemplate );
@@ -1742,6 +1770,9 @@ Bool Team::hasAnyBuildings() const
 		if (iter.cur()->isEffectivelyDead())
 			continue;
 
+		if (iter.cur()->isPlannedStructure())
+			continue;	// no enemy can see or attack it
+
 		if (iter.cur()->isDestroyed())
 			continue;
 
@@ -1758,6 +1789,9 @@ Bool Team::hasAnyBuildings(KindOfMaskType kindOf) const
 	{
 		if (iter.cur()->isEffectivelyDead())
 			continue;
+
+		if (iter.cur()->isPlannedStructure())
+			continue;	// no enemy can see or attack it
 
 		if (iter.cur()->isDestroyed())
 			continue;
@@ -1822,6 +1856,9 @@ Bool Team::hasAnyObjects() const
 	{
 		if (iter.cur()->isEffectivelyDead())
 			continue;
+
+		if (iter.cur()->isPlannedStructure())
+			continue;	// no enemy can see or attack it
 
 		if (iter.cur()->isDestroyed())
 			continue;
@@ -2602,7 +2639,7 @@ Bool Team::hasAnyBuildFacility() const
 	for (DLINK_ITERATOR<Object> iter = iterate_TeamMemberList(); !iter.done(); iter.advance())
 	{
 		const ThingTemplate *objtmpl = iter.cur()->getTemplate();
-		if (objtmpl->isBuildFacility())
+		if (objtmpl->isBuildFacility() && !iter.cur()->isPlannedStructure())
 			return true;
 	}
 	return false;

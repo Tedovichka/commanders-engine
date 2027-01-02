@@ -23,6 +23,7 @@
 #include "GameNetwork/AuthoritativeServer.h"
 #include "GameNetwork/ServerSaves.h"
 
+#include <list>
 #include <algorithm>
 #include <ctime>
 #include <cstdarg>
@@ -56,6 +57,8 @@
 #include "Common/XferCRC.h"
 #include "Common/XferDeepCRC.h"
 #include "Common/XferSave.h"
+#include "GameClient/Eva.h"
+#include "GameClient/GameClient.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/FXList.h"
@@ -74,9 +77,12 @@
 #include "Common/Science.h"
 #include "Common/Upgrade.h"
 #include "GameLogic/ExperienceTracker.h"
+#include "GameLogic/Module/JetAIUpdate.h"
+#include "GameLogic/Module/StealthDetectorUpdate.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
+#include "GameLogic/Module/CreateModule.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ScriptEngine.h"
@@ -89,6 +95,7 @@
 #include "GameLogic/Module/StealthUpdate.h"
 #endif
 #include "Common/SpecialPower.h"
+#include "GameNetwork/MatchRecorder.h"
 #include "GameNetwork/NetAuthorityEngine.h"
 #include "GameNetwork/NetworkDefs.h"
 #include "GameNetwork/ServerReplay.h"
@@ -136,12 +143,54 @@ UnsignedInt s_beamEventCounts[4] = { 0, 0, 0, 0 }; ///< The beam events recorded
 UnsignedInt s_floatingTextSource = 0;            ///< The object that the floating texts are about now, or 0
 Int s_hiddenShooterOwner = -1;                   ///< The owner of the stealthed object that fires now, or -1
 std::vector<ReplicatedFlash> s_recordedFlashes;
+std::vector<ReplicatedCapture> s_recordedCaptures;
+std::vector<ReplicatedObjectLook> s_recordedLooks;
+std::vector<ReplicatedGarrisonGun> s_recordedGuns;
+std::map<UnsignedInt, ReplicatedGarrisonGun> s_garrisonGuns; ///< As they were told last
 std::vector<std::pair<UnsignedInt, UnicodeString> > s_recordedBeaconTexts;
+std::vector<ReplicatedSignal> s_recordedSignals;
+std::vector<ReplicatedMoneyTransfer> s_recordedTransfers;
 std::vector<UnsignedInt> s_recordedSelections;
+std::vector<Int> s_changedGroups; ///< Indices of the players whose groups the logic changed
 std::vector<std::pair<UnsignedInt, UnsignedInt> > s_recordedLockons;  ///< A jet and the frames its lock-on lasts, 0 for its end
 std::vector<ReplicatedAnimation> s_recordedAnimations;
 std::vector<ReplicatedStreamProjectile> s_recordedStreamProjectiles;
 std::vector<ReplicatedAttachedParticles> s_recordedParticles;
+/// The particle systems that the game logic made itself this frame, as it has not placed them yet.
+std::vector<ParticleSystemID> s_newLogicParticles;
+/// Those that go in one event, for as long as they may still be shown to somebody.
+struct LogicParticles
+{
+	ReplicatedLogicParticles event;
+	UnsignedInt madeFrame;
+	Bool forever;                     ///< Until its object goes, or the logic ends it
+	UnsignedInt lifetime;             ///< Frames, unless forever
+	UnsignedInt64 slotsTold;          ///< The slots whose clients have it, a bit for each
+	size_t endedCount;
+	std::vector<bool> ended;
+
+	LogicParticles() : madeFrame(0), forever(FALSE), lifetime(0), slotsTold(0), endedCount(0) {}
+};
+std::list<LogicParticles> s_logicParticles;
+/// The scorch marks that the game logic made itself, until each client has them.
+struct LogicScorch
+{
+	ReplicatedScorch event;
+	UnsignedInt age;                  ///< Frames since it was made
+	UnsignedInt64 slotsTold;
+};
+std::list<LogicScorch> s_logicScorches;
+/// The same of the blasts and flames that trees and grass answer.
+struct LogicFoliageHit
+{
+	ReplicatedFoliageHit event;
+	UnsignedInt age;                  ///< Frames since it was made
+	UnsignedInt64 slotsTold;
+};
+std::list<LogicFoliageHit> s_logicFoliageHits;
+UnsignedInt s_logicParticlesMade = 0;            ///< For the log
+std::vector<ReplicatedStealthRevealed> s_recordedReveals;
+std::vector<ReplicatedNotice> s_recordedNotices;
 
 /// Special powers that started this frame: the owner's player index and the power.
 std::vector<std::pair<Int, AsciiString> > s_recordedLaunches;
@@ -154,11 +203,69 @@ std::map<std::string, ReplicatedScriptUI> s_shownScriptTimers;
 /// Whether the scripts show the timers at all.
 Bool s_scriptTimersDisplayed = TRUE;
 
-void recordSpecialPowerLaunch(const Object* object, const SpecialPowerTemplate* power)
+/// How the match goes, for the score screen of the clients.
+MatchRecorder s_matchRecorder;
+
+void recordObjectBuilt(const Player* player, const Object* object)
+{
+	if (TheGameLogic->isInGame() && player != nullptr && object != nullptr)
+		s_matchRecorder.noteBuilt(*player, *object);
+}
+
+struct RecordedAbility
+{
+	ReplicatedAbility event;
+	Bool hasTarget;
+	Bool hidden;                      ///< Its enemies do not see who uses it
+};
+std::vector<RecordedAbility> s_recordedAbilities;
+std::vector<ReplicatedMatchNote> s_recordedNotes;
+/// Whose money the text is that comes next.
+struct NextMoneyText
+{
+	Int owner;
+	Int amount;
+	Bool isBounty;
+};
+NextMoneyText s_nextMoneyText = { -1, 0, FALSE };
+
+void recordMoneyText(Int amount, const Player* owner, Bool isBounty)
+{
+	s_nextMoneyText.owner = owner != nullptr ? owner->getPlayerIndex() : -1;
+	s_nextMoneyText.amount = amount;
+	s_nextMoneyText.isBounty = isBounty;
+}
+
+void recordSuperweaponHit(const Player* owner, const Coord3D& position, Bool goesOn)
+{
+	if (owner == nullptr || !TheGameLogic->isInGame())
+		return;
+	ReplicatedMatchNote note;
+	note.kind = goesOn ? ReplicatedMatchNote::SUPERWEAPON_BEAM : ReplicatedMatchNote::SUPERWEAPON_HIT;
+	note.playerIndex = owner->getPlayerIndex();
+	note.position = position;
+	s_recordedNotes.push_back(note);
+}
+
+void recordSpecialPowerLaunch(const Object* object, const SpecialPowerTemplate* power, const Coord3D* location)
 {
 	if (!TheGameLogic->isInGame() || object == nullptr || power == nullptr || object->getControllingPlayer() == nullptr)
 		return;
 	s_recordedLaunches.push_back(std::make_pair(object->getControllingPlayer()->getPlayerIndex(), power->getName()));
+	s_matchRecorder.notePower(*object, *power);
+	if (GameRules::has(GameRules::SHOWS_MORE))
+	{
+		RecordedAbility ability;
+		ability.event.objectID = static_cast<UnsignedInt>(object->getID());
+		ability.event.ownerIndex = object->getControllingPlayer()->getPlayerIndex();
+		ability.event.power = power->getName();
+		ability.event.position = *object->getPosition();
+		if (location != nullptr)
+			ability.event.target = *location;
+		ability.hasTarget = location != nullptr;
+		ability.hidden = object->testStatus(OBJECT_STATUS_STEALTHED) && !object->testStatus(OBJECT_STATUS_DETECTED);
+		s_recordedAbilities.push_back(ability);
+	}
 }
 
 // TheSuperHackers @bugfix tedovichka 09/11/2026 The decals that the logic draws on the ground (RadiusDecal), like the mark that
@@ -222,6 +329,9 @@ void recordRadiusDecalChange(UnsignedInt id, RadiusDecalChange change, const Coo
 	}
 	else
 	{
+		// A spy drone that clears no shroud yet divides nothing by nothing for the opacity of its grid.
+		if (opacity != opacity)
+			opacity = 0.0f;
 		// As the decal shows it: its shadow takes the opacity in steps of 1/255.
 		if (decal.hasOpacity && REAL_TO_INT(255.0f * opacity) == REAL_TO_INT(255.0f * decal.opacity))
 			return;
@@ -336,7 +446,8 @@ Player* playerOfSlot(Int slot)
 // TheSuperHackers @feature tedovichka 09/11/2026 Tests of moves, in the part of a player: "enter <seconds> <units>
 // <container> [<report seconds>]" orders the units of that template into the nearest object of the container's
 // template, "capture <seconds> <units> <target> [<report seconds>]" those of them that can capture buildings to capture
-// the nearest one of the target's template that another player has (their power to capture ready), "move <seconds> <units> <x> <y> [<report
+// the nearest one of the target's template that another player has (their power to capture ready), "disguise <seconds>
+// <units> <target>" those of them that can to disguise as the nearest such one of any other player, "move <seconds> <units> <x> <y> [<report
 // seconds>]" moves them there (from the start with "origin start"). As a player's click would: the units are selected
 // and the order goes as the client's message. <report seconds> after it, 30 by default, the log tells how many got in,
 // whether the target changed hands, or how far the units stand from where they went.
@@ -348,11 +459,19 @@ Player* playerOfSlot(Int slot)
 // log tells whether the game paused.
 // TheSuperHackers @feature tedovichka 29/12/2026 "shroud <seconds>" shrouds the whole map for the player, as the script action
 // MAP_SHROUD_ALL does: then he explores it anew, for the tests of what a client that joins again knows of it.
+// TheSuperHackers @feature tedovichka 29/12/2026 "charge <seconds> [<every seconds>]" makes all special powers of the player
+// ready, for the tests that use every one of them.
+// TheSuperHackers @feature tedovichka 30/12/2026 "idle" takes the computer from the player: nothing builds, attacks or sells,
+// for the tests that need an enemy who only stands there.
+// TheSuperHackers @feature tedovichka 30/12/2026 "strike <number> <what> <share> <degrees> [<shock>]" hits each unit that the player
+// puts into the group of Ctrl and that number, once, with that share of its full health: a "shell", a "bullet", a "missile",
+// a "blast" or "fire", which goes so many degrees to the left of the unit's nose, 0 for one hit from behind, and has a shock wave
+// of that strength. For the tests of how units die: the same hit at the moment that the test wants.
 struct ScenarioAttack
 {
 	// TheSuperHackers @feature tedovichka 13/11/2026 EVACUATE: the transports of a template let their passengers out, as the
 	// button of the command bar does; WATCH: no order, the units of a template counted at that moment, as a move reports.
-	enum Kind { ATTACK_MOVE, ENTER, CAPTURE, MOVE, POWER, POPUP, EVACUATE, WATCH, SHROUD };
+	enum Kind { ATTACK_MOVE, ENTER, CAPTURE, DISGUISE, MOVE, POWER, POPUP, EVACUATE, WATCH, SHROUD, CHARGE, STRIKE };
 	Int slot;
 	UnsignedInt frame;   ///< The logic frame of the next order
 	UnsignedInt every;   ///< Frames from one order to the next, 0 for one order
@@ -362,6 +481,11 @@ struct ScenarioAttack
 	AsciiString target;  ///< The template of the object they enter or capture
 	Coord3D place;       ///< Where a move goes
 	AsciiString label;   ///< The label of the text of a popup
+	Int group = 0;       ///< The control group that a strike hits
+	Real share = 0.0f;   ///< Of the full health, that a strike takes
+	Real degrees = 0.0f; ///< The way of a strike, to the left of the unit's nose
+	Real shock = 0.0f;   ///< The strength of its shock wave
+	std::set<ObjectID> struck; ///< What a strike has hit
 	UnsignedInt reportFrames = 30 * LOGICFRAMES_PER_SECOND; ///< From the order to the report of its outcome
 };
 
@@ -376,6 +500,23 @@ struct ScenarioReport
 	UnsignedInt beamEventsAtOrder[4]; ///< A power: the beam events recorded before the order, by action
 };
 static std::vector<ScenarioReport> s_scenarioReports;
+
+/// Neither the computer player nor the scripts of his army do anything from now on.
+static void idleComputer(Int slot)
+{
+	Player *player = playerOfSlot(slot);
+	if (player == nullptr || !player->isSkirmishAIPlayer())
+		return;
+	player->setPlayerType(PLAYER_HUMAN, FALSE);
+	SidesInfo *side = TheSidesList->getSideInfo(player->getPlayerIndex());
+	ScriptList *scripts = side != nullptr ? side->getScriptList() : nullptr;
+	if (scripts == nullptr)
+		return;
+	for (Script *script = scripts->getScript(); script != nullptr; script = script->getNext())
+		script->setActive(FALSE);
+	for (ScriptGroup *group = scripts->getScriptGroup(); group != nullptr; group = group->getNext())
+		group->setActive(FALSE);
+}
 
 /// The middle the aircraft of the melee guard, when a melee runs (applyMelee()).
 static Bool s_meleeRuns = FALSE;
@@ -473,6 +614,8 @@ static void applyScenarioPart(const std::string& path, const std::vector<std::st
 			hasMoney = TRUE;
 		else if (kind == "rank")
 			std::sscanf(line, "%*s %d", &rank);
+		else if (kind == "idle")
+			idleComputer(slot);
 		else if (kind == "skillPoints")
 			std::sscanf(line, "%*s %d", &skillPoints);
 		else if (kind == "sciencePurchasePoints")
@@ -503,6 +646,37 @@ static void applyScenarioPart(const std::string& path, const std::vector<std::st
 				shroud.kind = ScenarioAttack::SHROUD;
 				shroud.frame = TheGameLogic->getFrame() + static_cast<UnsignedInt>(seconds * LOGICFRAMES_PER_SECOND);
 				attacks.push_back(shroud);
+			}
+			else
+				++unknown;
+		}
+		else if (kind == "charge")
+		{
+			float seconds = 0.0f;
+			float every = 0.0f;
+			if (std::sscanf(line, "%*s %f %f", &seconds, &every) >= 1)
+			{
+				ScenarioAttack charge;
+				charge.slot = slot;
+				charge.frame = TheGameLogic->getFrame() + static_cast<UnsignedInt>(seconds * LOGICFRAMES_PER_SECOND);
+				charge.every = static_cast<UnsignedInt>(every * LOGICFRAMES_PER_SECOND);
+				charge.kind = ScenarioAttack::CHARGE;
+				attacks.push_back(charge);
+			}
+			else
+				++unknown;
+		}
+		else if (kind == "strike")
+		{
+			ScenarioAttack strike;
+			if (std::sscanf(line, "%*s %d %255s %f %f %f", &strike.group, name, &strike.share, &strike.degrees, &strike.shock) >= 4)
+			{
+				strike.slot = slot;
+				strike.frame = TheGameLogic->getFrame();
+				strike.every = 0;
+				strike.kind = ScenarioAttack::STRIKE;
+				strike.label = name;
+				attacks.push_back(strike);
 			}
 			else
 				++unknown;
@@ -542,7 +716,7 @@ static void applyScenarioPart(const std::string& path, const std::vector<std::st
 			else
 				++unknown;
 		}
-		else if (kind == "enter" || kind == "capture" || kind == "move" || kind == "power" || kind == "watch")
+		else if (kind == "enter" || kind == "capture" || kind == "disguise" || kind == "move" || kind == "power" || kind == "watch")
 		{
 			float seconds = 0.0f;
 			float report = 30.0f;
@@ -566,7 +740,7 @@ static void applyScenarioPart(const std::string& path, const std::vector<std::st
 			else
 			{
 				ok = std::sscanf(line, "%*s %f %255s %255s %f", &seconds, name, second, &report) >= 3;
-				order.kind = kind == "enter" ? ScenarioAttack::ENTER : ScenarioAttack::CAPTURE;
+				order.kind = kind == "enter" ? ScenarioAttack::ENTER : kind == "disguise" ? ScenarioAttack::DISGUISE : ScenarioAttack::CAPTURE;
 				if (ok)
 					order.target = second;
 			}
@@ -730,8 +904,9 @@ static void applyScenarioPart(const std::string& path, const std::vector<std::st
 			object = TheThingFactory->newObject(entry.thing, player->getDefaultTeam());
 			if (object == nullptr)
 				continue;
-			static const NameKeyType jetKey = TheNameKeyGenerator->nameToKey("JetAIUpdate");
-			if (object->findUpdateModule(jetKey) != nullptr)
+			// A jet starts in a hangar. A Comanche has the same module, and flies from where it is.
+			const JetAIUpdate* jet = object->getAIUpdateInterface() != nullptr ? object->getAIUpdateInterface()->getJetAIUpdate() : nullptr;
+			if (jet != nullptr && jet->friend_needsRunway())
 			{
 				TheGameLogic->destroyObject(object);
 				++skipped;
@@ -746,6 +921,14 @@ static void applyScenarioPart(const std::string& path, const std::vector<std::st
 			// middle of a building they entered on open cells.
 			if (object->isKindOf(KINDOF_STRUCTURE))
 				TheAI->pathfinder()->addObjectToPathfindMap(object);
+			// TheSuperHackers @bugfix tedovichka 30/12/2026 What a unit or a building does once it is made, as out of a factory:
+			// without it a Scud Launcher had no warhead locked, and fired toxin at buildings.
+			for (BehaviorModule** module = object->getBehaviorModules(); *module != nullptr; ++module)
+			{
+				CreateModuleInterface* create = (*module)->getCreate();
+				if (create != nullptr)
+					create->onBuildComplete();
+			}
 		}
 		if (object->getBodyModule() != nullptr && entry.health < 1.0f)
 			object->getBodyModule()->setInitialHealth(REAL_TO_INT_CEIL(entry.health * 100.0f));
@@ -1195,6 +1378,69 @@ void recordAttachedParticles(const ParticleSystemTemplate* tmpl, const Object* o
 	event.position = *object->getPosition();
 }
 
+/// The game logic places the system and sets it up after this, so it is read at the end of the frame.
+void recordLogicParticles(ParticleSystem& system)
+{
+	s_newLogicParticles.push_back(system.getSystemID());
+}
+
+void recordScorch(const Coord3D& position, Real radius, Int type)
+{
+	if (!TheGameLogic->isInGame())
+		return;
+	LogicScorch scorch;
+	scorch.event.position = position;
+	scorch.event.radius = radius;
+	scorch.event.type = type;
+	scorch.age = 0;
+	scorch.slotsTold = 0;
+	s_logicScorches.push_back(scorch);
+}
+
+void recordFoliageHit(const Coord3D& position, Real radius, Bool fire)
+{
+	if (!TheGameLogic->isInGame())
+		return;
+	// A stream of flames hits one place many times a second, and the ring of a nuclear blast grows by a little each frame.
+	const Real SAME_PLACE = 8.0f;
+	for (std::list<LogicFoliageHit>::reverse_iterator it = s_logicFoliageHits.rbegin(); it != s_logicFoliageHits.rend(); ++it)
+	{
+		if (it->age > LOGICFRAMES_PER_SECOND)
+			break;
+		if (it->event.fire == fire && radius <= it->event.radius + SAME_PLACE
+			&& sqr(it->event.position.x - position.x) + sqr(it->event.position.y - position.y) <= sqr(SAME_PLACE))
+			return;
+	}
+	LogicFoliageHit hit;
+	hit.event.position = position;
+	hit.event.radius = radius;
+	hit.event.fire = fire;
+	hit.age = 0;
+	hit.slotsTold = 0;
+	s_logicFoliageHits.push_back(hit);
+}
+
+void recordStealthRevealed(const Object& detector, const Object& found, Int enemyEvaMessage, Int ownEvaMessage)
+{
+	if (!TheGameLogic->isInGame())
+		return;
+	for (Int own = 0; own < 2; ++own)
+	{
+		const Player* player = own ? found.getControllingPlayer() : detector.getControllingPlayer();
+		if (player == nullptr)
+			continue;
+		ReplicatedStealthRevealed revealed;
+		revealed.playerIndex = player->getPlayerIndex();
+		revealed.own = own != 0;
+		revealed.trap = found.isKindOf(KINDOF_MINE) || found.isKindOf(KINDOF_BOOBY_TRAP) || found.isKindOf(KINDOF_DEMOTRAP);
+		revealed.position = *found.getPosition();
+		const Int message = own ? ownEvaMessage : enemyEvaMessage;
+		if (message > EVA_Invalid && message < EVA_COUNT)
+			revealed.evaMessage = TheEvaMessageNames[message];
+		s_recordedReveals.push_back(revealed);
+	}
+}
+
 void recordLaser(const Drawable& laser, const Object* parent, const Object* target, const Coord3D& start, const Coord3D& end,
 	Bool endFollowsTarget, const AsciiString& parentBoneName, Int sizeDeltaFrames)
 {
@@ -1287,6 +1533,7 @@ struct ServerSettings
 	uint32_t testFrames = 0;               ///< For tests: a game of computer players only, which ends after this many frames
 	uint32_t testSpeed = 1;                ///< For tests of computer players: times the real time the game runs at, 0 as fast as it can
 	uint32_t waitForSpectators = 0;        ///< A benchmark of the lobby: the game starts once this many spectators are in, and ends when they all left
+	std::string namesFile;                 ///< Where the server writes its numbers of things, powers, upgrades, sciences and orders with their names, for a client of another engine
 	bool testViews = false;                ///< For tests of computer players: the views of every player, as if each had a client
 	double slowFrameMs = 1000.0 / FRAMES_PER_SECOND; ///< A logic update that takes longer goes into the log with where its time went
 	bool slowFrameModules = false;         ///< The report of a slow frame names its longest module updates, which times them all
@@ -1304,6 +1551,7 @@ struct ServerSettings
 	// moveTraceEvery logic frames, with what its AI does, to see who stands still and why.
 	std::string moveTrace;
 	uint32_t moveTraceEvery = 15;
+	std::string shroudTrace;               ///< For tests: what the player of scenarioSlot sees of the map, every 5 frames into this file
 	bool memoryReport = false;             ///< At the end of the game, the memory of each pool and of the process into the log
 	std::string prioritySearch = "bounded"; ///< How hunting units weigh targets: bounded, full (the old way) or check (both, compared)
 	std::string stealthWake = "bounded";   ///< How a revealed unit finds the idle enemies that see it: bounded, full or check
@@ -1336,6 +1584,7 @@ struct ServerSettings
 	uint32_t snapshotBytes = 32 * 1024;    ///< The most a snapshot carries, the rest of the differences with the next ones; 0 for no limit
 	uint32_t logicFramesPerSecond = 0;     ///< The rate of the logic this config asks for, 0 for any: it is set when the game loads (GameCommon.h)
 	bool motionTracks = true;              ///< The states carry tracks of motion (MotionTracker.h); 0 sends where the objects are, for tests
+	int32_t motionAngle = 0;               ///< How far a heading may stray from its track, in steps of 65536 a turn; 0 for the tracker's own
 	std::string testTrace;                 ///< For tests: the views of the active players go to <testTrace>.p<player>.trace
 	uint32_t testTraceFrom = 0;            ///< from this logic frame on, at every snapshot frame
 	// TheSuperHackers @feature tedovichka 21/12/2026 The saved games of the game (ServerSaves.h): the folder of the saves, the one
@@ -1427,6 +1676,36 @@ void clampWaitTimes(ServerSettings& settings)
 		static_cast<unsigned>(settings.rejoinWindowSeconds), static_cast<unsigned>(settings.voteWaitSeconds),
 		static_cast<unsigned>(settings.pauseSeconds), static_cast<unsigned>(settings.pauseRequestSeconds),
 		static_cast<unsigned>(settings.soloPauseSeconds));
+}
+
+/// The numbers that this engine gives to what goes over the network, with their names: a client of another engine, which
+/// loads the same rules in another order, turns them into its own.
+bool writeNames(const std::string& path, uint32_t checksum)
+{
+	std::FILE *file = std::fopen(path.c_str(), "wb");
+	if (file == nullptr)
+		return false;
+	std::fprintf(file, "names 1\ndata %08X\n", static_cast<unsigned>(checksum));
+	std::vector<const ThingTemplate *> things;
+	for (const ThingTemplate *thing = TheThingFactory->firstTemplate(); thing != nullptr; thing = thing->friend_getNextTemplate())
+		things.push_back(thing);
+	for (size_t i = things.size(); i-- > 0; )
+		std::fprintf(file, "thing %d %s\n", things[i]->getTemplateID(), things[i]->getName().str());
+	for (Int i = 0; i < TheSpecialPowerStore->getNumSpecialPowers(); ++i)
+	{
+		const SpecialPowerTemplate *power = TheSpecialPowerStore->getSpecialPowerTemplateByIndex(i);
+		std::fprintf(file, "power %u %s\n", static_cast<unsigned>(power->getID()), power->getName().str());
+	}
+	Int index = 0;
+	for (const UpgradeTemplate *upgrade = TheUpgradeCenter->firstUpgradeTemplate(); upgrade != nullptr; upgrade = upgrade->friend_getNext(), ++index)
+		std::fprintf(file, "upgrade %d %s\n", index, upgrade->getUpgradeName().str());
+	const std::vector<AsciiString> sciences = TheScienceStore->friend_getScienceNames();
+	for (size_t i = 0; i < sciences.size(); ++i)
+		std::fprintf(file, "science %u %s\n", static_cast<unsigned>(i), sciences[i].str());
+	for (Int type = GameMessage::MSG_BEGIN_NETWORK_MESSAGES + 1; type < GameMessage::MSG_BEGIN_DEBUG_NETWORK_MESSAGES; ++type)
+		std::fprintf(file, "order %d %s\n", type, GameMessage::getCommandTypeAsString(static_cast<GameMessage::Type>(type)));
+	const bool written = std::ferror(file) == 0;
+	return std::fclose(file) == 0 && written;
 }
 
 bool loadSettings(const std::string& path, ServerSettings& out)
@@ -1650,6 +1929,10 @@ bool loadSettings(const std::string& path, ServerSettings& out)
 		{
 			out.moveTraceEvery = std::max<uint32_t>(1, static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10)));
 		}
+		else if (key == "shroudTrace")
+		{
+			out.shroudTrace = value;
+		}
 		else if (key == "memoryReport")
 		{
 			out.memoryReport = value == "1";
@@ -1669,6 +1952,10 @@ bool loadSettings(const std::string& path, ServerSettings& out)
 		else if (key == "testTraceFrom")
 		{
 			out.testTraceFrom = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
+		}
+		else if (key == "motionAngle")
+		{
+			out.motionAngle = static_cast<int32_t>(std::strtol(value.c_str(), nullptr, 10));
 		}
 		else if (key == "motionTracks")
 		{
@@ -1705,6 +1992,10 @@ bool loadSettings(const std::string& path, ServerSettings& out)
 		else if (key == "waitForSpectators")
 		{
 			out.waitForSpectators = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
+		}
+		else if (key == "namesFile")
+		{
+			out.namesFile = value;
 		}
 		else if (key == "testViews")
 		{
@@ -2046,8 +2337,88 @@ static Object* nearestOfTemplate(const AsciiString& name, const Coord3D& place, 
 
 static const char* testMoveName(ScenarioAttack::Kind kind)
 {
-	return kind == ScenarioAttack::ENTER ? "enter" : kind == ScenarioAttack::CAPTURE ? "capture" : kind == ScenarioAttack::POWER ? "fire"
+	return kind == ScenarioAttack::ENTER ? "enter" : kind == ScenarioAttack::CAPTURE ? "capture" : kind == ScenarioAttack::DISGUISE ? "disguise as" : kind == ScenarioAttack::POWER ? "fire"
 		: kind == ScenarioAttack::EVACUATE ? "evacuate" : kind == ScenarioAttack::WATCH ? "watch" : "move";
+}
+
+/// The special powers of a player are ready at once.
+static void chargePowers(Player* player)
+{
+	if (player == nullptr)
+		return;
+	const UnsignedInt now = TheGameLogic->getFrame();
+	for (Object* object = TheGameLogic->getFirstObject(); object != nullptr; object = object->getNextObject())
+	{
+		if (object->getControllingPlayer() != player)
+			continue;
+		for (BehaviorModule** module = object->getBehaviorModules(); *module != nullptr; ++module)
+		{
+			SpecialPowerModuleInterface* power = (*module)->getSpecialPower();
+			if (power == nullptr)
+				continue;
+			power->setReadyFrame(now);
+			const SpecialPowerTemplate* its = power->getSpecialPowerTemplate();
+			if (its != nullptr && its->isSharedNSync())
+				player->expressSpecialPowerReadyFrame(its, now);
+		}
+	}
+}
+
+/// The hit of a strike of the scenario.
+static void strikeObject(Object* object, const ScenarioAttack& strike)
+{
+	struct Hit { const char* name; DamageType damage; DeathType death; };
+	static const Hit HITS[] =
+	{
+		{ "shell", DAMAGE_ARMOR_PIERCING, DEATH_NORMAL },
+		{ "bullet", DAMAGE_SMALL_ARMS, DEATH_NORMAL },
+		{ "missile", DAMAGE_INFANTRY_MISSILE, DEATH_NORMAL },
+		{ "blast", DAMAGE_EXPLOSION, DEATH_EXPLODED },
+		{ "fire", DAMAGE_FLAME, DEATH_BURNED },
+	};
+	const Real SHOCK_RADIUS = 50.0f;
+	const Real SHOCK_TAPER = 0.5f;
+	const Real SHOCK_DISTANCE = 10.0f;
+	for (size_t i = 0; i < ARRAY_SIZE(HITS); ++i)
+	{
+		if (strike.label.compare(HITS[i].name) != 0)
+			continue;
+		const Real angle = object->getOrientation() + strike.degrees * PI / 180.0f;
+		DamageInfo hit;
+		hit.in.m_damageType = HITS[i].damage;
+		hit.in.m_deathType = HITS[i].death;
+		hit.in.m_sourceID = INVALID_ID;
+		hit.in.m_sourcePlayerMask = 0;
+		// Not less for the armor: the test wants the share.
+		hit.in.m_amount = 100.0f;
+		const Real taken = object->getBodyModule()->estimateDamage(hit.in);
+		hit.in.m_amount = object->getBodyModule()->getMaxHealth() * strike.share * (taken > 0.0f ? hit.in.m_amount / taken : 1.0f);
+		hit.in.m_shockWaveVector.x = Cos(angle) * SHOCK_DISTANCE;
+		hit.in.m_shockWaveVector.y = Sin(angle) * SHOCK_DISTANCE;
+		hit.in.m_shockWaveAmount = strike.shock;
+		hit.in.m_shockWaveRadius = strike.shock > 0.0f ? SHOCK_RADIUS : 0.0f;
+		hit.in.m_shockWaveTaperOff = SHOCK_TAPER;
+		AuthorityLog("the scenario strikes object %u, %s, at %.1f %.1f", static_cast<unsigned>(object->getID()), object->getTemplate()->getName().str(),
+			object->getPosition()->x, object->getPosition()->y);
+		object->attemptDamage(&hit);
+		return;
+	}
+}
+
+/// What the player has put into the group of a strike since.
+static void strikeGroup(ScenarioAttack& strike)
+{
+	Player* player = playerOfSlot(strike.slot);
+	const Squad* group = player != nullptr ? player->getHotkeySquad(strike.group) : nullptr;
+	if (group == nullptr)
+		return;
+	const VecObjectID ids = group->friend_getObjectIDs();
+	for (size_t i = 0; i < ids.size(); ++i)
+	{
+		Object* object = TheGameLogic->findObjectByID(ids[i]);
+		if (object != nullptr && strike.struck.insert(ids[i]).second)
+			strikeObject(object, strike);
+	}
 }
 
 /// The popup of a scenario, through the script action that a map's script runs, which asks for a pause.
@@ -2183,12 +2554,12 @@ static void orderTestMove(ServerCommandSource& commands, const ScenarioAttack& o
 		return;
 	}
 	const SpecialPowerTemplate* capture = nullptr;
-	if (order.kind == ScenarioAttack::CAPTURE)
+	if (order.kind == ScenarioAttack::CAPTURE || order.kind == ScenarioAttack::DISGUISE)
 	{
 		std::vector<Object*> capturers;
 		for (size_t i = 0; i < units.size(); ++i)
 		{
-			SpecialPowerModuleInterface* power = units[i]->findSpecialPowerModuleInterface(SPECIAL_INFANTRY_CAPTURE_BUILDING);
+			SpecialPowerModuleInterface* power = units[i]->findSpecialPowerModuleInterface(order.kind == ScenarioAttack::DISGUISE ? SPECIAL_DISGUISE_AS_VEHICLE : SPECIAL_INFANTRY_CAPTURE_BUILDING);
 			if (power == nullptr || power->getSpecialPowerTemplate() == nullptr)
 				continue;
 			// The power of the units of a scenario charges from their start, as that of new units: the test is their
@@ -2214,7 +2585,7 @@ static void orderTestMove(ServerCommandSource& commands, const ScenarioAttack& o
 	const Object* target = nullptr;
 	if (order.kind != ScenarioAttack::MOVE)
 	{
-		target = nearestOfTemplate(order.target, middle, order.kind == ScenarioAttack::CAPTURE ? player : nullptr);
+		target = nearestOfTemplate(order.target, middle, order.kind != ScenarioAttack::ENTER ? player : nullptr);
 		if (target == nullptr)
 		{
 			AuthorityLog("test of moves: no %s for the %s of slot %d to %s", order.target.str(), order.units.str(), order.slot,
@@ -2256,6 +2627,7 @@ static void orderTestMove(ServerCommandSource& commands, const ScenarioAttack& o
 		message.arguments.push_back(second);
 		break;
 	case ScenarioAttack::CAPTURE:
+	case ScenarioAttack::DISGUISE:
 	{
 		message.type = GameMessage::MSG_DO_SPECIAL_POWER_AT_OBJECT;
 		first.type = COMMAND_ARG_INTEGER;
@@ -2314,6 +2686,37 @@ static void orderTestMove(ServerCommandSource& commands, const ScenarioAttack& o
 			std::sqrt((order.place.x - middle.x) * (order.place.x - middle.x) + (order.place.y - middle.y) * (order.place.y - middle.y)));
 }
 
+// TheSuperHackers @feature tedovichka 29/12/2026 The trace of a test of the shroud (shroudTrace of server.cfg): the frame, the
+// cells of the map as CellShroudStatus, a digit each, row by row, and the last look of each object for the player of that
+// slot. To compare it with the shroud that a client works out itself.
+static void traceShroud(const std::string& path, Int slot)
+{
+	static std::FILE* file = nullptr;
+	if (file == nullptr)
+		file = std::fopen(path.c_str(), "w");
+	const Player* player = playerOfSlot(slot);
+	if (file == nullptr || player == nullptr)
+		return;
+	const Int playerIndex = player->getPlayerIndex();
+	const Int width = ThePartitionManager->getCellCountX();
+	const Int height = ThePartitionManager->getCellCountY();
+	std::string cells;
+	cells.reserve(static_cast<size_t>(width) * static_cast<size_t>(height));
+	for (Int y = 0; y < height; ++y)
+		for (Int x = 0; x < width; ++x)
+			cells += static_cast<char>('0' + ThePartitionManager->getCellAt(x, y)->getShroudStatusForPlayer(playerIndex));
+	std::fprintf(file, "%u %d %d %s", static_cast<unsigned>(TheGameLogic->getFrame()), width, height, cells.c_str());
+	for (Object* object = TheGameLogic->getFirstObject(); object != nullptr; object = object->getNextObject())
+	{
+		const SightingInfo* look = object->friend_getPartitionSighting(0);
+		if (!look->isInvalid() && BitIsSet(look->m_forWhom, player->getPlayerMask()))
+			std::fprintf(file, " %d:%s:%.3f,%.3f,%.3f:%.1f", static_cast<int>(object->getID()), object->getTemplate()->getName().str(),
+				look->m_where.x, look->m_where.y, look->m_where.z, look->m_howFar);
+	}
+	std::fputc('\n', file);
+	std::fflush(file);
+}
+
 // TheSuperHackers @feature tedovichka 13/11/2026 The trace of a test of moves (moveTrace of server.cfg): a line for each unit
 // that walks or drives, every moveTraceEvery frames, with where it is and what its AI does: whether it moves, waits for a
 // path and for how many frames more that request is held back, how long it has been blocked, whether it is stuck or idle,
@@ -2327,7 +2730,7 @@ static void traceMoves(const std::string& path)
 		if (file == nullptr)
 			return;
 		std::fprintf(file, "frame id template player x y contained moving waiting heldBackFrames blockedFrames stuck idle state aiState"
-			" blocker blockerTemplate blockedHow blockedFramesAgo maxBlockedSpeed maxBlockedFramesEver temporaryState\n");
+			" blocker blockerTemplate blockedHow blockedFramesAgo maxBlockedSpeed maxBlockedFramesEver temporaryState angle\n");
 	}
 	const UnsignedInt now = TheGameLogic->getFrame();
 	for (Object* object = TheGameLogic->getFirstObject(); object != nullptr; object = object->getNextObject())
@@ -2344,7 +2747,7 @@ static void traceMoves(const std::string& path)
 		// the collisions of this frame let it have (-1: no limit); the most frames in a row it was ever counted blocked.
 		const Object* blocker = ai->getTraceBlocker() != INVALID_ID ? TheGameLogic->findObjectByID(ai->getTraceBlocker()) : nullptr;
 		const Real maxBlockedSpeed = ai->getCurMaxBlockedSpeed();
-		std::fprintf(file, "%u %u %s %d %.1f %.1f %d %d %d %u %d %d %d %u %d %u %s %d %d %.2f %d %d\n", static_cast<unsigned>(now),
+		std::fprintf(file, "%u %u %s %d %.1f %.1f %d %d %d %u %d %d %d %u %d %u %s %d %d %.2f %d %d %.1f\n", static_cast<unsigned>(now),
 			static_cast<unsigned>(object->getID()),
 			object->getTemplate()->getName().str(), object->getControllingPlayer() != nullptr ? object->getControllingPlayer()->getPlayerIndex() : -1,
 			at->x, at->y, object->getContainedBy() != nullptr ? 1 : 0, ai->isMoving() ? 1 : 0, ai->isWaitingForPath() ? 1 : 0,
@@ -2354,7 +2757,7 @@ static void traceMoves(const std::string& path)
 			blocker != nullptr ? blocker->getTemplate()->getName().str() : "-", ai->getTraceBlockedHow(),
 			ai->getTraceBlocker() != INVALID_ID ? static_cast<int>(now - ai->getTraceBlockedFrame()) : -1,
 			maxBlockedSpeed >= FAST_AS_POSSIBLE ? -1.0f : maxBlockedSpeed, ai->getTraceMaxBlockedFrames(),
-			static_cast<int>(ai->getTemporaryStateID()));
+			static_cast<int>(ai->getTemporaryStateID()), object->getOrientation() * 57.2958f);
 	}
 	std::fflush(file);
 }
@@ -2990,6 +3393,8 @@ public:
 		, m_ownedSeen(static_cast<size_t>(server.getSlotCount()))
 		, m_formedSent(static_cast<size_t>(server.getSlotCount()))
 		, m_resultSent(static_cast<size_t>(server.getSlotCount()))
+		, m_scoreSent(static_cast<size_t>(server.getSlotCount()), 0)
+		, m_scoreAsked(static_cast<size_t>(server.getSlotCount()), false)
 		, m_superweaponsSent(static_cast<size_t>(server.getSlotCount()) + 1)
 		, m_scriptCommandsSent(static_cast<size_t>(server.getSlotCount()))
 		, m_boundarySent(static_cast<size_t>(server.getSlotCount()), -1)
@@ -3001,7 +3406,11 @@ public:
 		, m_loggedDefeated(0)
 		, m_loggedGameOver(FALSE)
 	{
+		std::fill(std::begin(m_rankTold), std::end(m_rankTold), 0);
 	}
+
+	/// The player leaves the match on purpose, and wants to see its score.
+	void askScore(Int slot) { m_scoreAsked[static_cast<size_t>(slot)] = true; }
 
 	void sendFrameEvents(const VisibilityOracle& oracle)
 	{
@@ -3030,6 +3439,15 @@ public:
 				m_superweaponsSent[index].clear();
 				m_scriptCommandsSent[index].clear();
 				m_boundarySent[index] = -1;
+				if (slot < 64)
+				{
+					for (std::list<LogicParticles>::iterator it = s_logicParticles.begin(); it != s_logicParticles.end(); ++it)
+						it->slotsTold &= ~(static_cast<UnsignedInt64>(1) << slot);
+					for (std::list<LogicScorch>::iterator it = s_logicScorches.begin(); it != s_logicScorches.end(); ++it)
+						it->slotsTold &= ~(static_cast<UnsignedInt64>(1) << slot);
+					for (std::list<LogicFoliageHit>::iterator it = s_logicFoliageHits.begin(); it != s_logicFoliageHits.end(); ++it)
+						it->slotsTold &= ~(static_cast<UnsignedInt64>(1) << slot);
+				}
 				if (slot < m_server.getPlayerSlotCount())
 					sendGroups(slot, *player);
 				// The finished upgrades of every player, for what they show on its objects.
@@ -3065,9 +3483,10 @@ public:
 
 			const UnsignedInt money = player->getMoney()->countMoney();
 			const bool hasRadar = player->hasRadar() != FALSE;
+			const Int moneyEarned = playerOfSlot(slot)->getScoreKeeper()->getTotalMoneyEarned();
 			if (!m_moneySent[index] || money != m_money[index] || hasRadar != m_radar[index])
 			{
-				WritePlayerStateEvent(money, hasRadar, event);
+				WritePlayerStateEvent(money, hasRadar, moneyEarned, event);
 				m_server.queueEvent(slot, event);
 				m_money[index] = money;
 				m_radar[index] = hasRadar;
@@ -3115,7 +3534,7 @@ public:
 		for (size_t i = 0; i < s_recordedFX.size(); ++i)
 		{
 			WriteFXEvent(s_recordedFX[i], event);
-			sendToPlayersWhoMaySee(GetFXEventScope(s_recordedFX[i]), event, oracle);
+			sendToPlayersWhoMaySee(GetFXEventScope(s_recordedFX[i]), event, oracle, s_recordedFX[i].primaryObjectID);
 			recordForSpectators(event);
 		}
 		s_recordedFX.clear();
@@ -3154,10 +3573,41 @@ public:
 		for (size_t i = 0; i < s_recordedParticles.size(); ++i)
 		{
 			WriteAttachedParticlesEvent(s_recordedParticles[i], event);
-			sendToPlayersWhoMaySee(GetAttachedParticlesScope(s_recordedParticles[i]), event, oracle);
+			sendToPlayersWhoMaySee(GetAttachedParticlesScope(s_recordedParticles[i]), event, oracle, s_recordedParticles[i].objectID);
 			recordForSpectators(event);
 		}
 		s_recordedParticles.clear();
+
+		sendLogicParticles(oracle);
+		sendLogicScorches(oracle);
+		sendFoliageHits(oracle);
+
+		for (size_t i = 0; i < s_recordedReveals.size(); ++i)
+		{
+			WriteStealthRevealedEvent(s_recordedReveals[i], event);
+			GameEventInfo scope;
+			scope.scope = EVENT_SCOPE_OWNER_ONLY;
+			scope.owner = s_recordedReveals[i].playerIndex;
+			sendToPlayersWhoMaySee(scope, event, oracle);
+		}
+		s_recordedReveals.clear();
+
+		for (size_t i = 0; i < s_recordedNotices.size(); ++i)
+		{
+			WriteNoticeEvent(s_recordedNotices[i], event);
+			GameEventInfo scope;
+			scope.scope = EVENT_SCOPE_OWNER_ONLY;
+			scope.owner = s_recordedNotices[i].playerIndex;
+			if (s_recordedNotices[i].notice != NOTICE_PLAYER_RADAR)
+				sendToPlayersWhoMaySee(scope, event, oracle);
+			for (Int slot = 0; s_recordedNotices[i].notice == NOTICE_PLAYER_RADAR && slot < m_server.getPlayerSlotCount(); ++slot)
+			{
+				if (m_server.isConnected(slot) && m_server.queueEvent(slot, event))
+					++s_totalEventsQueued;
+			}
+			recordForSpectators(event);
+		}
+		s_recordedNotices.clear();
 
 		// EVA tells everybody when a superweapon or one of a few general's powers starts.
 		for (size_t i = 0; i < s_recordedLaunches.size(); ++i)
@@ -3171,6 +3621,25 @@ public:
 			recordForSpectators(event);
 		}
 		s_recordedLaunches.clear();
+
+		for (size_t i = 0; i < s_recordedAbilities.size(); ++i)
+		{
+			ReplicatedAbility& ability = s_recordedAbilities[i].event;
+			GameEventInfo scope;
+			scope.owner = ability.ownerIndex;
+			scope.x = quantizePosition(ability.position.x);
+			scope.y = quantizePosition(ability.position.y);
+			if (s_recordedAbilities[i].hidden)
+				scope.scope = EVENT_SCOPE_OWNER_AND_ALLIES;
+			WriteAbilityEvent(ability, event);
+			sendToPlayersWhoMaySee(scope, event, oracle);
+			ability.hasTarget = s_recordedAbilities[i].hasTarget;
+			WriteAbilityEvent(ability, event);
+			recordForSpectators(event);
+		}
+		s_recordedAbilities.clear();
+
+		sendMatchNotes(oracle);
 
 		// The timers of the scripts on the screen count by themselves on the clients; their values come
 		// every half second, as they change.
@@ -3213,6 +3682,13 @@ public:
 			scope.x = quantizePosition(s_recordedTexts[i].position.x);
 			scope.y = quantizePosition(s_recordedTexts[i].position.y);
 			const Object* source = s_recordedTexts[i].sourceID != 0 ? TheGameLogic->findObjectByID(static_cast<ObjectID>(s_recordedTexts[i].sourceID)) : nullptr;
+			if (s_recordedTexts[i].moneyOwner >= 0)
+			{
+				// The client says itself in which color.
+				scope.scope = EVENT_SCOPE_OWNER_AND_ALLIES;
+				scope.owner = s_recordedTexts[i].moneyOwner;
+				source = nullptr;
+			}
 			if (source == nullptr)
 				sendToPlayersWhoMaySee(scope, event, oracle);
 			else
@@ -3244,10 +3720,53 @@ public:
 			scope.owner = -1;
 			scope.x = quantizePosition(s_recordedFlashes[i].position.x);
 			scope.y = quantizePosition(s_recordedFlashes[i].position.y);
-			sendToPlayersWhoMaySee(scope, event, oracle);
+			sendToPlayersWhoMaySee(scope, event, oracle, s_recordedFlashes[i].objectID);
 			recordForSpectators(event);
 		}
 		s_recordedFlashes.clear();
+
+		for (size_t i = 0; i < s_recordedCaptures.size(); ++i)
+		{
+			WriteCaptureEvent(s_recordedCaptures[i], event);
+			GameEventInfo scope;
+			scope.scope = EVENT_SCOPE_AT_LOCATION;
+			scope.owner = -1;
+			scope.x = quantizePosition(s_recordedCaptures[i].position.x);
+			scope.y = quantizePosition(s_recordedCaptures[i].position.y);
+			sendToPlayersWhoMaySee(scope, event, oracle, s_recordedCaptures[i].objectID);
+			recordForSpectators(event);
+		}
+		s_recordedCaptures.clear();
+
+		for (size_t i = 0; i < s_recordedLooks.size(); ++i)
+		{
+			// By now the object is where its maker put it.
+			const Object* object = TheGameLogic->findObjectByID(static_cast<ObjectID>(s_recordedLooks[i].objectID));
+			if (object == nullptr)
+				continue;
+			WriteObjectLookEvent(s_recordedLooks[i], event);
+			GameEventInfo scope;
+			scope.scope = EVENT_SCOPE_AT_LOCATION;
+			scope.owner = -1;
+			scope.x = quantizePosition(object->getPosition()->x);
+			scope.y = quantizePosition(object->getPosition()->y);
+			sendToPlayersWhoMaySee(scope, event, oracle, s_recordedLooks[i].objectID);
+			recordForSpectators(event);
+		}
+		s_recordedLooks.clear();
+
+		for (size_t i = 0; i < s_recordedGuns.size(); ++i)
+		{
+			WriteGarrisonGunEvent(s_recordedGuns[i], event);
+			GameEventInfo scope;
+			scope.scope = EVENT_SCOPE_AT_LOCATION;
+			scope.owner = -1;
+			scope.x = quantizePosition(s_recordedGuns[i].position.x);
+			scope.y = quantizePosition(s_recordedGuns[i].position.y);
+			sendToPlayersWhoMaySee(scope, event, oracle);
+			recordForSpectators(event);
+		}
+		s_recordedGuns.clear();
 
 		for (size_t i = 0; i < s_recordedBeaconTexts.size(); ++i)
 		{
@@ -3263,6 +3782,30 @@ public:
 		}
 		s_recordedBeaconTexts.clear();
 
+		for (size_t i = 0; i < s_recordedSignals.size(); ++i)
+		{
+			WriteSignalEvent(s_recordedSignals[i], event);
+			GameEventInfo scope;
+			scope.scope = EVENT_SCOPE_OWNER_AND_ALLIES;
+			scope.owner = s_recordedSignals[i].playerIndex;
+			sendToPlayersWhoMaySee(scope, event, oracle);
+			recordForSpectators(event);
+		}
+		s_recordedSignals.clear();
+
+		for (size_t i = 0; i < s_recordedTransfers.size(); ++i)
+		{
+			WriteMoneyTransferEvent(s_recordedTransfers[i], event);
+			GameEventInfo scope;
+			scope.scope = EVENT_SCOPE_OWNER_ONLY;
+			scope.owner = s_recordedTransfers[i].fromIndex;
+			sendToPlayersWhoMaySee(scope, event, oracle);
+			scope.owner = s_recordedTransfers[i].toIndex;
+			sendToPlayersWhoMaySee(scope, event, oracle);
+			recordForSpectators(event);
+		}
+		s_recordedTransfers.clear();
+
 		for (size_t i = 0; i < s_recordedSelections.size(); ++i)
 		{
 			const Object* object = TheGameLogic->findObjectByID(static_cast<ObjectID>(s_recordedSelections[i]));
@@ -3275,6 +3818,14 @@ public:
 			sendToPlayersWhoMaySee(scope, event, oracle);
 		}
 		s_recordedSelections.clear();
+
+		for (Int slot = 0; !s_changedGroups.empty() && slot < m_server.getPlayerSlotCount(); ++slot)
+		{
+			const Player* player = playerOfSlot(slot);
+			if (player != nullptr && m_server.isConnected(slot) && std::find(s_changedGroups.begin(), s_changedGroups.end(), player->getPlayerIndex()) != s_changedGroups.end())
+				sendGroups(slot, *player);
+		}
+		s_changedGroups.clear();
 
 		for (size_t i = 0; i < s_recordedLockons.size(); ++i)
 		{
@@ -3365,6 +3916,17 @@ public:
 		m_pauseEvent = event;
 	}
 
+	// The player of a slot hears that the save he asked for is written, also while the game is paused.
+	void sendGameSaved(Int slot)
+	{
+		ReplicatedNotice notice;
+		notice.notice = NOTICE_GAME_SAVED;
+		notice.playerIndex = playerIndexOfSlot(slot);
+		std::vector<uint8_t> event;
+		WriteNoticeEvent(notice, event);
+		m_server.queueEvent(slot, event);
+	}
+
 	// What a spectator who starts with a keyframe of the broadcast needs at once: the players, the
 	// result so far, whether the game waits, and the superweapons with their timers.
 	void writeBroadcastState(EventList& out) const
@@ -3452,13 +4014,8 @@ private:
 		m_broadcastTable.swap(table);
 	}
 
-	// TheSuperHackers @feature tedovichka 06/11/2026 The numbers of every player for the list of the spectators, which
-	// their clients have no other way to know: money, income, rank, units and buildings, and those of the score. Only the
-	// spectators get them, with their delay, as they get the world: a player could scout with them.
-	void sendSpectatorStats()
+	static bool writeStatsOfPlayers(std::vector<uint8_t>& event)
 	{
-		if (!m_spectators.hasSpectators() && m_broadcast == nullptr)
-			return;
 		std::vector<ReplicatedPlayerStats> players;
 		for (Int slot = 0; slot < MAX_SLOTS; ++slot)
 		{
@@ -3468,12 +4025,87 @@ private:
 			players.push_back(ReplicatedPlayerStats());
 			CollectPlayerStats(*player, players.back());
 		}
-		// Not before the game has its players.
-		if (players.empty())
+		WritePlayerStatsEvent(players, event);
+		return !players.empty();
+	}
+
+	// TheSuperHackers @feature tedovichka 29/12/2026 The numbers of every player and how the match went, for the score screen of
+	// a client that has one: to everybody once the match is decided, as it stood then, and to a player who is out and leaves
+	// the others to it, as it stands now. Before that a player could scout with them.
+	void sendScore(Bool gameOver)
+	{
+		if (gameOver && m_finalScore.empty())
+		{
+			writeScore(m_finalScore);
+			for (size_t i = 0; i < m_finalScore.size(); ++i)
+				recordForSpectators(m_finalScore[i]);
+		}
+		std::vector<std::vector<uint8_t> > score;
+		for (Int slot = 0; slot < m_server.getPlayerSlotCount(); ++slot)
+		{
+			const size_t index = static_cast<size_t>(slot);
+			if (!m_server.isConnected(slot))
+				continue;
+			const uint32_t generation = m_server.getConnectionGeneration(slot);
+			if (gameOver)
+			{
+				if (m_scoreSent[index] != generation && queueEvents(slot, m_finalScore))
+					m_scoreSent[index] = generation;
+				continue;
+			}
+			Player* player = m_scoreAsked[index] ? playerOfSlot(slot) : nullptr;
+			if (player == nullptr || !TheVictoryConditions->hasSinglePlayerBeenDefeated(player))
+				continue;
+			if (score.empty())
+				writeScore(score);
+			if (queueEvents(slot, score))
+				m_scoreAsked[index] = false;
+		}
+	}
+
+	static void writeScore(std::vector<std::vector<uint8_t> >& events)
+	{
+		WriteMatchRecordEvents(s_matchRecorder.getRecord(), events);
+		std::vector<uint8_t> stats;
+		if (writeStatsOfPlayers(stats))
+			events.insert(events.begin(), stats);
+	}
+
+	/// False when the client takes no more events now: they all go again then, a record starts anew with its first part.
+	bool queueEvents(Int slot, const std::vector<std::vector<uint8_t> >& events)
+	{
+		for (size_t i = 0; i < events.size(); ++i)
+		{
+			if (!m_server.queueEvent(slot, events[i]))
+				return false;
+		}
+		return true;
+	}
+
+	// TheSuperHackers @feature tedovichka 06/11/2026 The numbers of every player for the list of the spectators, which
+	// their clients have no other way to know: money, income, rank, units and buildings, and those of the score. Only the
+	// spectators get them, with their delay, as they get the world: a player could scout with them.
+	// TheSuperHackers @feature tedovichka 29/12/2026 And the players who are out, who watch the rest of the match and see all
+	// of the world as the spectators do.
+	void sendSpectatorStats()
+	{
+		const bool watched = m_spectators.hasSpectators() || m_broadcast != nullptr;
+		std::vector<Int> out;
+		for (Int slot = 0; slot < m_server.getPlayerSlotCount(); ++slot)
+		{
+			Player* player = m_server.isConnected(slot) ? playerOfSlot(slot) : nullptr;
+			if (player != nullptr && TheVictoryConditions->hasSinglePlayerBeenDefeated(player))
+				out.push_back(slot);
+		}
+		if (!watched && out.empty())
 			return;
 		std::vector<uint8_t> event;
-		WritePlayerStatsEvent(players, event);
-		if (event == m_spectatorStats)
+		// Not before the game has its players.
+		if (!writeStatsOfPlayers(event))
+			return;
+		for (size_t i = 0; i < out.size(); ++i)
+			m_server.queueEvent(out[i], event);
+		if (!watched || event == m_spectatorStats)
 			return;
 		recordForSpectators(event);
 		m_spectatorStats.swap(event);
@@ -3518,6 +4150,7 @@ private:
 			m_loggedDefeated = defeated;
 			m_loggedGameOver = gameOver;
 		}
+		sendScore(gameOver);
 	}
 
 	struct SuperweaponState
@@ -3593,6 +4226,9 @@ private:
 				replicated.readyFrame = state.readyFrame;
 				replicated.ready = state.ready;
 				replicated.built = built.count(it->first) != 0 && old == sent.end();
+				const Object* building = replicated.built && GameRules::has(GameRules::SHOWS_MORE) ? TheGameLogic->findObjectByID(static_cast<ObjectID>(it->first)) : nullptr;
+				if (building != nullptr && building->isKindOf(KINDOF_FS_SUPERWEAPON))
+					replicated.buildingName = building->getTemplate()->getName();
 				WriteSuperweaponEvent(replicated, event);
 				if (spectators)
 					recordForSpectators(event);
@@ -3717,11 +4353,13 @@ private:
 			const Player* player = playerOfSlot(slot);
 			if (!m_server.isConnected(slot) || player == nullptr || m_boundarySent[index] != TheTerrainLogic->getActiveBoundary())
 				continue;
-			// Each slot has a frame of the second.
-			if (!m_exploredDue[index] && (frame + static_cast<UnsignedInt>(slot)) % LOGICFRAMES_PER_SECOND != 0)
+			// Each slot has a frame of the second. What the rule RevealAttackers shows for a moment does not wait for it.
+			const Int playerIndex = player->getPlayerIndex();
+			if (!m_exploredDue[index] && !ThePartitionManager->haveTimedRevealsChanged(playerIndex)
+				&& (frame + static_cast<UnsignedInt>(slot)) % LOGICFRAMES_PER_SECOND != 0)
 				continue;
 			m_exploredDue[index] = false;
-			const Int playerIndex = player->getPlayerIndex();
+			ThePartitionManager->clearTimedRevealsChanged(playerIndex);
 			if (m_shownGeneration[index] != ThePartitionManager->getShownGeneration())
 			{
 				m_shownGeneration[index] = ThePartitionManager->getShownGeneration();
@@ -3756,8 +4394,9 @@ private:
 					for (Int x = 0; x < width; ++x)
 					{
 						const Bool shroud = ThePartitionManager->getCellAt(x, end)->getShroudStatusForPlayer(playerIndex) == CELLSHROUD_SHROUDED;
-						const Bool forGood = m_shown[index][static_cast<size_t>(end) * static_cast<size_t>(width) + static_cast<size_t>(x)] != 0;
-						rows.cells.push_back(forGood ? EXPLORED_CELL_SHOWN : shroud ? EXPLORED_CELL_NOT : EXPLORED_CELL_SEEN);
+						const Bool withoutLooker = m_shown[index][static_cast<size_t>(end) * static_cast<size_t>(width) + static_cast<size_t>(x)] != 0
+							|| ThePartitionManager->isRevealedForNow(x, end, playerIndex);
+						rows.cells.push_back(withoutLooker ? EXPLORED_CELL_SHOWN : shroud ? EXPLORED_CELL_NOT : EXPLORED_CELL_SEEN);
 					}
 				}
 				WriteExploredEvent(rows, event);
@@ -3953,14 +4592,288 @@ private:
 		}
 	}
 
-	void sendToPlayersWhoMaySee(const GameEventInfo& scope, const std::vector<uint8_t>& event, const VisibilityOracle& oracle)
+	/// The particle systems that the game logic made this frame, as it left them: those of one template on one object,
+	/// like the many sparks of an EMP on a tank, make one event.
+	void collectLogicParticles()
 	{
+		const UnsignedInt now = TheGameLogic->getFrame();
+		LogicParticles* last = nullptr;
+		for (size_t i = 0; i < s_newLogicParticles.size(); ++i)
+		{
+			ParticleSystem* system = TheParticleSystemManager->findParticleSystem(s_newLogicParticles[i]);
+			if (system == nullptr)
+				continue;
+			LogicParticles made;
+			ReplicatedLogicParticles& event = made.event;
+			const Object* object = nullptr;
+			Bool attached = FALSE;
+			if (system->getAttachedDrawable() != INVALID_DRAWABLE_ID)
+			{
+				attached = TRUE;
+				const Drawable* drawable = TheGameClient->findDrawableByID(system->getAttachedDrawable());
+				object = drawable != nullptr ? drawable->getObject() : nullptr;
+			}
+			else if (system->getAttachedObject() != INVALID_ID)
+			{
+				attached = TRUE;
+				object = TheGameLogic->findObjectByID(system->getAttachedObject());
+			}
+			if (system->isDestroyed() || system->isStopped() || (attached && object == nullptr))
+			{
+				deleteInstance(system);
+				continue;
+			}
+			event.firstID = static_cast<UnsignedInt>(system->getSystemID());
+			event.templateHash = HashParticleTemplateName(system->getTemplate()->getName());
+			event.objectID = object != nullptr ? static_cast<UnsignedInt>(object->getID()) : 0;
+			event.hasLifetime = system->friend_hasOwnSystemLifetime();
+			event.lifetime = system->friend_getSystemLifetime();
+			event.hasParticleLifetime = system->friend_hasOwnParticleLifetime();
+			event.minParticleLifetime = system->friend_getParticleLifetime().getMinimumValue();
+			event.maxParticleLifetime = system->friend_getParticleLifetime().getMaximumValue();
+			const Matrix3D& transform = system->friend_getLocalTransform();
+			for (Int row = 0; row < 3; ++row)
+			{
+				for (Int column = 0; column < 3; ++column)
+				{
+					event.rotation[row * 3 + column] = transform[row][column];
+					if (fabs(transform[row][column] - (row == column ? 1.0f : 0.0f)) > 0.0001f)
+						event.hasRotation = TRUE;
+				}
+			}
+			ReplicatedLogicParticles::System place;
+			place.position.set(transform[0][3], transform[1][3], transform[2][3]);
+			place.delay = system->friend_getDelayLeft();
+			made.madeFrame = now;
+			made.forever = system->isSystemForever();
+			made.lifetime = event.lifetime;
+			++s_logicParticlesMade;
+			if (last != nullptr && object != nullptr && last->event.objectID == event.objectID && last->event.templateHash == event.templateHash
+				&& last->event.hasLifetime == event.hasLifetime && last->event.lifetime == event.lifetime && !event.hasRotation && !last->event.hasRotation
+				&& !event.hasParticleLifetime && !last->event.hasParticleLifetime && last->event.systems.size() < MAX_LOGIC_PARTICLES_OF_EVENT
+				&& last->event.firstID + last->event.systems.size() == event.firstID)
+			{
+				last->event.systems.push_back(place);
+				last->ended.push_back(false);
+				continue;
+			}
+			event.systems.push_back(place);
+			made.ended.push_back(false);
+			s_logicParticles.push_back(made);
+			last = &s_logicParticles.back();
+		}
+		s_newLogicParticles.clear();
+	}
+
+	/// Each client gets a system as its player comes to see the place of it, for as long as it lasts.
+	void sendLogicParticles(const VisibilityOracle& oracle)
+	{
+		const size_t MAX_LIVE = 2000;
+		const UnsignedInt LATE_CHECK_FRAMES = 10;
+		collectLogicParticles();
+		const UnsignedInt now = TheGameLogic->getFrame();
+		std::vector<uint8_t> bytes;
+		for (std::list<LogicParticles>::iterator it = s_logicParticles.begin(); it != s_logicParticles.end();)
+		{
+			LogicParticles& particles = *it;
+			ReplicatedLogicParticles& event = particles.event;
+			const UnsignedInt age = now - particles.madeFrame;
+			const Object* object = event.objectID != 0 ? TheGameLogic->findObjectByID(static_cast<ObjectID>(event.objectID)) : nullptr;
+			// The logic ends what it placed in the world by its ID. What it attached ends with the object.
+			if (event.objectID == 0)
+			{
+				for (size_t i = 0; i < event.systems.size(); ++i)
+				{
+					const UnsignedInt id = event.firstID + static_cast<UnsignedInt>(i);
+					ParticleSystem* system = particles.ended[i] ? nullptr : TheParticleSystemManager->findParticleSystem(static_cast<ParticleSystemID>(id));
+					if (particles.ended[i] || (system != nullptr && !system->isDestroyed() && !system->isStopped()))
+						continue;
+					particles.ended[i] = true;
+					++particles.endedCount;
+					ReplicatedLogicParticles end;
+					end.ended = TRUE;
+					end.firstID = id;
+					WriteLogicParticlesEvent(end, bytes);
+					for (Int slot = 0; slot < m_server.getSlotCount() && slot < 64; ++slot)
+					{
+						if ((particles.slotsTold >> slot & 1) != 0 && m_server.isConnected(slot) && m_server.queueEvent(slot, bytes))
+							++s_totalEventsQueued;
+					}
+					recordForSpectators(bytes);
+				}
+			}
+			if (particles.endedCount == event.systems.size() || (event.objectID != 0 && (object == nullptr || object->isDestroyed()))
+				|| (!particles.forever && age >= particles.lifetime && age != 0) || s_logicParticles.size() > MAX_LIVE)
+			{
+				for (size_t i = 0; i < event.systems.size(); ++i)
+				{
+					ParticleSystem* system = TheParticleSystemManager->findParticleSystem(static_cast<ParticleSystemID>(event.firstID + i));
+					if (system != nullptr)
+						deleteInstance(system);
+				}
+				it = s_logicParticles.erase(it);
+				continue;
+			}
+			if (age == 0 || (age % LATE_CHECK_FRAMES == 0 && particles.endedCount == 0))
+			{
+				GameEventInfo scope;
+				const Coord3D& position = object != nullptr ? *object->getPosition() : event.systems[0].position;
+				scope.x = quantizePosition(position.x);
+				scope.y = quantizePosition(position.y);
+				if (object != nullptr && object->testStatus(OBJECT_STATUS_STEALTHED) && !object->testStatus(OBJECT_STATUS_DETECTED))
+				{
+					scope.scope = EVENT_SCOPE_OWNER_ONLY;
+					scope.owner = object->getControllingPlayer() != nullptr ? object->getControllingPlayer()->getPlayerIndex() : -1;
+				}
+				if (age != 0 && !particles.forever)
+				{
+					event.hasLifetime = TRUE;
+					event.lifetime = particles.lifetime - age;
+				}
+				bytes.clear();
+				for (Int slot = 0; slot < m_server.getSlotCount() && slot < 64; ++slot)
+				{
+					const UnsignedInt64 bit = static_cast<UnsignedInt64>(1) << slot;
+					const Player* player = (particles.slotsTold & bit) == 0 && m_server.isConnected(slot) ? playerOfSlot(slot) : nullptr;
+					if (player == nullptr || !shouldReceiveEvent(player->getPlayerIndex(), scope, oracle))
+						continue;
+					if (bytes.empty())
+						WriteLogicParticlesEvent(event, bytes);
+					if (m_server.queueEvent(slot, bytes))
+						++s_totalEventsQueued;
+					particles.slotsTold |= bit;
+				}
+				if (age == 0)
+				{
+					if (bytes.empty())
+						WriteLogicParticlesEvent(event, bytes);
+					recordForSpectators(bytes);
+				}
+			}
+			++it;
+		}
+	}
+
+	/// A mark stays on the ground: each client gets it as its player comes to see the place, and again after it comes back.
+	void sendLogicScorches(const VisibilityOracle& oracle)
+	{
+		const size_t MAX_KEPT = 512;            // the client's ground shows no more of them
+		const UnsignedInt LATE_CHECK_FRAMES = 10;
+		while (s_logicScorches.size() > MAX_KEPT)
+			s_logicScorches.pop_front();
+		std::vector<uint8_t> bytes;
+		for (std::list<LogicScorch>::iterator it = s_logicScorches.begin(); it != s_logicScorches.end(); ++it)
+		{
+			const UnsignedInt age = it->age++;
+			if (age % LATE_CHECK_FRAMES != 0)
+				continue;
+			GameEventInfo scope;
+			scope.x = quantizePosition(it->event.position.x);
+			scope.y = quantizePosition(it->event.position.y);
+			WriteScorchEvent(it->event, bytes);
+			for (Int slot = 0; slot < m_server.getSlotCount() && slot < 64; ++slot)
+			{
+				const UnsignedInt64 bit = static_cast<UnsignedInt64>(1) << slot;
+				const Player* player = (it->slotsTold & bit) == 0 && m_server.isConnected(slot) ? playerOfSlot(slot) : nullptr;
+				if (player == nullptr || !shouldReceiveEvent(player->getPlayerIndex(), scope, oracle))
+					continue;
+				if (m_server.queueEvent(slot, bytes))
+					++s_totalEventsQueued;
+				it->slotsTold |= bit;
+			}
+			if (age == 0)
+				recordForSpectators(bytes);
+		}
+	}
+
+	/// The promotions of a player for his side, the hits of superweapons for the camera of the spectators.
+	void sendMatchNotes(const VisibilityOracle& oracle)
+	{
+		std::vector<uint8_t> event;
+		for (size_t i = 0; i < s_recordedNotes.size(); ++i)
+		{
+			WriteMatchNoteEvent(s_recordedNotes[i], event);
+			recordForSpectators(event);
+		}
+		s_recordedNotes.clear();
+		if (!GameRules::has(GameRules::SHOWS_MORE))
+			return;
+		for (Int i = 0; i < ThePlayerList->getPlayerCount() && i < MAX_PLAYER_COUNT; ++i)
+		{
+			const Player* player = ThePlayerList->getNthPlayer(i);
+			if (player == nullptr || !player->isPlayableSide() || player->isPlayerObserver())
+				continue;
+			const Int rank = player->getRankLevel();
+			const Bool promoted = m_rankTold[i] != 0 && rank > m_rankTold[i];
+			m_rankTold[i] = rank;
+			if (!promoted)
+				continue;
+			ReplicatedMatchNote note;
+			note.kind = ReplicatedMatchNote::RANK;
+			note.playerIndex = i;
+			note.number = rank;
+			WriteMatchNoteEvent(note, event);
+			GameEventInfo scope;
+			scope.scope = EVENT_SCOPE_OWNER_AND_ALLIES;
+			scope.owner = i;
+			sendToPlayersWhoMaySee(scope, event, oracle);
+			recordForSpectators(event);
+		}
+	}
+
+	/// A player who sees the place later finds its trees burnt and thrown down.
+	void sendFoliageHits(const VisibilityOracle& oracle)
+	{
+		const size_t MAX_KEPT = 512;
+		const UnsignedInt LATE_CHECK_FRAMES = 10;
+		while (s_logicFoliageHits.size() > MAX_KEPT)
+			s_logicFoliageHits.pop_front();
+		std::vector<uint8_t> bytes;
+		for (std::list<LogicFoliageHit>::iterator it = s_logicFoliageHits.begin(); it != s_logicFoliageHits.end(); ++it)
+		{
+			it->event.ago = it->age++;
+			if (it->event.ago % LATE_CHECK_FRAMES != 0)
+				continue;
+			GameEventInfo scope;
+			scope.x = quantizePosition(it->event.position.x);
+			scope.y = quantizePosition(it->event.position.y);
+			WriteFoliageHitEvent(it->event, bytes);
+			for (Int slot = 0; slot < m_server.getSlotCount() && slot < 64; ++slot)
+			{
+				const UnsignedInt64 bit = static_cast<UnsignedInt64>(1) << slot;
+				const Player* player = (it->slotsTold & bit) == 0 && m_server.isConnected(slot) ? playerOfSlot(slot) : nullptr;
+				if (player == nullptr || !shouldReceiveEvent(player->getPlayerIndex(), scope, oracle))
+					continue;
+				if (m_server.queueEvent(slot, bytes))
+					++s_totalEventsQueued;
+				it->slotsTold |= bit;
+			}
+			if (it->event.ago == 0)
+				recordForSpectators(bytes);
+		}
+	}
+
+	// TheSuperHackers @bugfix tedovichka 30/12/2026 What shows on an object goes to those who see any part of it, as the game
+	// asks for the object there (FXList::doFXObj). The place of a building is its middle, which stays in the fog while a unit
+	// at its side sees the building: an explosion on it did not show, nor did it flash while a unit captured it.
+	void sendToPlayersWhoMaySee(const GameEventInfo& scope, const std::vector<uint8_t>& event, const VisibilityOracle& oracle, UnsignedInt shownOnID = 0)
+	{
+		const Object* shownOn = nullptr;
+		if (shownOnID != 0 && scope.scope == EVENT_SCOPE_AT_LOCATION)
+			shownOn = TheGameLogic->findObjectByID(static_cast<ObjectID>(shownOnID));
+		if (shownOn != nullptr && (shownOn->getContainedBy() != nullptr || !shownOn->isKindOf(KINDOF_STRUCTURE)))
+			shownOn = nullptr;
 		for (Int slot = 0; slot < m_server.getSlotCount(); ++slot)
 		{
 			if (!m_server.isConnected(slot))
 				continue;
 			const Player* player = playerOfSlot(slot);
-			if (player != nullptr && shouldReceiveEvent(player->getPlayerIndex(), scope, oracle) && m_server.queueEvent(slot, event))
+			if (player == nullptr)
+				continue;
+			if (!shouldReceiveEvent(player->getPlayerIndex(), scope, oracle)
+				&& (shownOn == nullptr || shownOn->getShroudedStatus(player->getPlayerIndex()) > OBJECTSHROUD_PARTIAL_CLEAR))
+				continue;
+			if (m_server.queueEvent(slot, event))
 				++s_totalEventsQueued;
 		}
 	}
@@ -3969,6 +4882,7 @@ private:
 	SpectatorFeed& m_spectators;
 	BroadcastFeed* m_broadcast;
 	std::vector<uint8_t> m_spectatorResult;
+	std::vector<std::vector<uint8_t> > m_finalScore; ///< The events of sendScore() once the match is decided
 	std::vector<uint8_t> m_spectatorStats;          ///< The numbers of the players that went to the spectators last
 	std::vector<uint8_t> m_broadcastTable;          ///< The player table that went into the broadcast last
 	std::vector<uint8_t> m_pauseEvent;
@@ -3983,6 +4897,8 @@ private:
 	std::vector<std::set<ObjectID> > m_ownedSeen;   ///< Per slot, the objects that sendOwnedObjects saw in this round of three frames
 	std::vector<std::set<ObjectID> > m_formedSent;  ///< Per slot, its units in a formation, as its client knows them
 	std::vector<std::vector<uint8_t> > m_resultSent;
+	std::vector<uint32_t> m_scoreSent;              ///< The connection of each slot that got the final score
+	std::vector<bool> m_scoreAsked;
 	SuperweaponMap m_superweapons;                 ///< As the last scan found them
 	std::vector<SuperweaponMap> m_superweaponsSent; ///< Per slot, and last for the spectator feed
 	std::vector<std::vector<uint8_t> > m_scriptCommandsSent; ///< Per slot, the last event of what the scripts allow to build
@@ -3992,6 +4908,7 @@ private:
 	std::vector<UnsignedInt> m_shownGeneration;     ///< Per slot, the generation of m_shown (PartitionManager::getShownGeneration)
 	std::vector<std::vector<UnsignedByte> > m_shown; ///< Per slot, the cells that are shown to its player for good
 	Bool m_superweaponsScanned;
+	Int m_rankTold[MAX_PLAYER_COUNT];              ///< The rank of each player, or 0 before the first frame
 	UnsignedInt64 m_loggedDefeated;
 	Bool m_loggedGameOver;
 };
@@ -5335,8 +6252,16 @@ void AuthoritativeServer::recordAudioEvent(const AudioEventRTS& event, UnsignedI
 	// A sound of a drawable, like the engine of an aircraft or the hum of a building, is started by
 	// the drawable of each client, as in a normal game. The server's drawables play no part in it:
 	// it would come without its place and be heard at full volume over the whole map.
+	// TheSuperHackers @bugfix tedovichka 30/12/2026 But a beam that the logic makes with no object has a sound of the logic, like
+	// the roar of the Particle Uplink Cannon where it burns the ground, and that goes with the place of the beam.
 	if (event.getOwnerType() == OT_Drawable)
-		return;
+	{
+		AudioEventRTS sound(event);
+		static const NameKeyType laserKey = TheNameKeyGenerator->nameToKey("LaserUpdate");
+		Drawable* drawable = TheGameClient->findDrawableByID(sound.getDrawableID());
+		if (drawable == nullptr || drawable->getObject() != nullptr || drawable->findClientUpdateModule(laserKey) == nullptr)
+			return;
+	}
 	// The sounds that the multiplayer scripts play at the end of the game for the local player of the
 	// server, which is the neutral player of its game, like the voice of a defeat, and the sounds of an
 	// interface of no player, like a message: each client plays those of its own player and interface
@@ -5347,6 +6272,12 @@ void AuthoritativeServer::recordAudioEvent(const AudioEventRTS& event, UnsignedI
 		&& script != nullptr && script->getName().startsWith("Multiplayer"))
 		return;
 	if (info != nullptr && (info->m_type & ST_UI) != 0 && event.getPlayerIndex() < 0)
+		return;
+	// TheSuperHackers @bugfix tedovichka 30/12/2026 No client can play more sounds of one frame, and the names of the events
+	// count their copies in 16 bits: 70000 warnings of low power in one frame of a scenario overran the count, and the string
+	// was freed in use.
+	static const size_t mostSounds = 4096;
+	if (s_recordedAudio.size() >= mostSounds && (info == nullptr || !info->isPermanentSound()))
 		return;
 	s_recordedAudio.push_back(ReplicatedAudioEvent());
 	ReadReplicatedAudioEvent(event, s_recordedAudio.back());
@@ -5369,6 +6300,31 @@ void AuthoritativeServer::recordShot(const Object& object, Int weaponSlot, Int b
 	RecordReplicatedShot(object, weaponSlot, barrel);
 }
 
+void AuthoritativeServer::recordNotice(const Object& about, Int notice, const char* text)
+{
+	if (!TheGameLogic->isInGame() || about.getControllingPlayer() == nullptr)
+		return;
+	ReplicatedNotice recorded;
+	recorded.notice = static_cast<uint8_t>(notice);
+	recorded.playerIndex = about.getControllingPlayer()->getPlayerIndex();
+	recorded.text = text;
+	recorded.position = *about.getPosition();
+	recorded.isStructure = about.isKindOf(KINDOF_STRUCTURE);
+	s_recordedNotices.push_back(recorded);
+}
+
+void AuthoritativeServer::recordRadarEvent(const Player& player, const Coord3D& position, Int type)
+{
+	if (!TheGameLogic->isInGame())
+		return;
+	ReplicatedNotice recorded;
+	recorded.notice = NOTICE_PLAYER_RADAR;
+	recorded.playerIndex = player.getPlayerIndex();
+	recorded.position = position;
+	recorded.radarEvent = type;
+	s_recordedNotices.push_back(recorded);
+}
+
 void AuthoritativeServer::recordFloatingText(const UnicodeString& text, const Coord3D& position, UnsignedInt color)
 {
 	if (!TheGameLogic->isInGame() || text.isEmpty())
@@ -5378,6 +6334,10 @@ void AuthoritativeServer::recordFloatingText(const UnicodeString& text, const Co
 	s_recordedTexts.back().position = position;
 	s_recordedTexts.back().color = color;
 	s_recordedTexts.back().sourceID = s_floatingTextSource;
+	s_recordedTexts.back().moneyOwner = s_nextMoneyText.owner;
+	s_recordedTexts.back().money = s_nextMoneyText.amount;
+	s_recordedTexts.back().isBounty = s_nextMoneyText.isBounty;
+	s_nextMoneyText.owner = -1;
 }
 
 void AuthoritativeServer::recordWorldAnimation(const AsciiString& animation, const Coord3D& position, UnsignedInt options,
@@ -5435,16 +6395,116 @@ void AuthoritativeServer::recordFlash(const Object& object, const RGBColor* colo
 	flash.position = *object.getPosition();
 }
 
+void AuthoritativeServer::recordCapture(const Object& building, const Object& captor, Real progress, Real progressPerFrame, Bool won)
+{
+	if (!isRequested() || !TheGameLogic->isInGame())
+		return;
+	s_recordedCaptures.push_back(ReplicatedCapture());
+	ReplicatedCapture& capture = s_recordedCaptures.back();
+	capture.objectID = static_cast<UnsignedInt>(building.getID());
+	capture.color = static_cast<UnsignedInt>(captor.getIndicatorColor());
+	capture.captorID = static_cast<UnsignedInt>(captor.getID());
+	capture.progress = progress;
+	capture.progressPerFrame = progressPerFrame;
+	capture.won = won;
+	capture.position = *building.getPosition();
+}
+
+void AuthoritativeServer::recordFade(const Object& object, Bool in, UnsignedInt frames)
+{
+	if (!isRequested() || !TheGameLogic->isInGame())
+		return;
+	s_recordedLooks.push_back(ReplicatedObjectLook());
+	ReplicatedObjectLook& look = s_recordedLooks.back();
+	look.kind = in ? ReplicatedObjectLook::LOOK_FADE_IN : ReplicatedObjectLook::LOOK_FADE_OUT;
+	look.objectID = static_cast<UnsignedInt>(object.getID());
+	look.frames = frames;
+}
+
+void AuthoritativeServer::recordPart(const Object& object, const AsciiString& part, Bool shown)
+{
+	if (!isRequested() || !TheGameLogic->isInGame())
+		return;
+	s_recordedLooks.push_back(ReplicatedObjectLook());
+	ReplicatedObjectLook& look = s_recordedLooks.back();
+	look.kind = shown ? ReplicatedObjectLook::LOOK_PART_SHOWN : ReplicatedObjectLook::LOOK_PART_HIDDEN;
+	look.objectID = static_cast<UnsignedInt>(object.getID());
+	look.part = part;
+}
+
+void AuthoritativeServer::recordGarrisonGun(const Object& building, const Drawable& gun, Bool gone)
+{
+	if (!isRequested() || !TheGameLogic->isInGame())
+		return;
+	const Real TURN_TOLD = 5.0f * PI / 180.0f;
+	ReplicatedGarrisonGun state;
+	state.gunID = static_cast<UnsignedInt>(gun.getID());
+	state.buildingID = static_cast<UnsignedInt>(building.getID());
+	state.position = *gun.getPosition();
+	state.angle = gun.getOrientation();
+	state.firing = gun.getModelConditionFlags().test(MODELCONDITION_FIRING_A);
+	state.gone = gone;
+	const std::map<UnsignedInt, ReplicatedGarrisonGun>::iterator told = s_garrisonGuns.find(state.gunID);
+	if (told != s_garrisonGuns.end())
+	{
+		if (!gone && told->second.firing == state.firing && fabs(normalizeAngle(told->second.angle - state.angle)) < TURN_TOLD)
+			return;
+		if (gone)
+			s_garrisonGuns.erase(told);
+	}
+	else if (gone)
+		return;
+	if (!gone)
+		s_garrisonGuns[state.gunID] = state;
+	s_recordedGuns.push_back(state);
+}
+
 void AuthoritativeServer::recordBeaconText(const Object& beacon, const UnicodeString& text)
 {
 	if (TheGameLogic->isInGame() && IsBeacon(beacon))
 		s_recordedBeaconTexts.push_back(std::make_pair(static_cast<UnsignedInt>(beacon.getID()), text));
 }
 
+void AuthoritativeServer::recordSignal(const Player& player, Int kind, const Coord3D& position, const Coord3D& origin, ObjectID target)
+{
+	if (!TheGameLogic->isInGame())
+		return;
+	s_recordedSignals.push_back(ReplicatedSignal());
+	ReplicatedSignal& signal = s_recordedSignals.back();
+	signal.playerIndex = player.getPlayerIndex();
+	signal.kind = kind;
+	signal.position = position;
+	signal.origin = origin;
+	signal.targetID = static_cast<UnsignedInt>(target);
+}
+
+void AuthoritativeServer::recordMoneyTransfer(const Player& from, const Player& to, UnsignedInt amount)
+{
+	if (!TheGameLogic->isInGame())
+		return;
+	s_recordedTransfers.push_back(ReplicatedMoneyTransfer());
+	s_recordedTransfers.back().fromIndex = from.getPlayerIndex();
+	s_recordedTransfers.back().toIndex = to.getPlayerIndex();
+	s_recordedTransfers.back().amount = amount;
+}
+
 void AuthoritativeServer::recordSelection(const Object& object)
 {
 	if (TheGameLogic->isInGame())
 		s_recordedSelections.push_back(static_cast<UnsignedInt>(object.getID()));
+}
+
+void AuthoritativeServer::passSelection(const Object& from, const Object& to)
+{
+	const Player* player = to.getControllingPlayer();
+	if (player != nullptr && player == from.getControllingPlayer() && player->hasSelected(&from))
+		recordSelection(to);
+}
+
+void AuthoritativeServer::recordGroupsChanged(const Player& player)
+{
+	if (TheGameLogic->isInGame())
+		s_changedGroups.push_back(player.getPlayerIndex());
 }
 
 void AuthoritativeServer::recordLockon(const Object& jet, UnsignedInt frames)
@@ -5763,6 +6823,8 @@ Int AuthoritativeServer::run()
 	// Clients with other data of the game, as without the patch the server loads, cannot join.
 	config.dataChecksum = TheGlobalData->m_iniCRC;
 	AuthorityLog("the data of the game have the checksum %08X", static_cast<unsigned>(config.dataChecksum));
+	if (!settings.namesFile.empty() && !writeNames(settings.namesFile, config.dataChecksum))
+		AuthorityLog("the names could not be written to %s", settings.namesFile.c_str());
 
 	EngineCommandPolicy policy;
 	LatencySimulator latency(socket, settings.fakeLatencyMinMs, settings.fakeLatencyMaxMs, makeSecureRandom64());
@@ -5804,7 +6866,10 @@ Int AuthoritativeServer::run()
 		static_cast<unsigned>(socket.getLocalPort()), expectedPlayers, static_cast<unsigned>(settings.spectatorTokens.size()),
 		static_cast<unsigned>(settings.spectatorDelaySeconds));
 	// The spectators of the lobby watch through its relay, which holds the broadcast back by their delay.
-	MotionTracker motion;
+	MotionTracker::Tolerances motionTolerances;
+	if (settings.motionAngle > 0)
+		motionTolerances.angle = settings.motionAngle;
+	MotionTracker motion(motionTolerances);
 	// The debris that tumbles from what blew up only looks: it keeps to its tracks more loosely.
 	if (const ThingTemplate* debris = TheThingFactory->findTemplate("GenericDebris"))
 		motion.setLooseKinds(std::vector<uint32_t>(1, debris->getTemplateID()), MotionTracker::looseTolerances());
@@ -6109,7 +7174,15 @@ Int AuthoritativeServer::run()
 	TheLaserRecorder = recordLaser;
 	TheLaserChangeRecorder = recordLaserChange;
 	TheAttachedParticleRecorder = recordAttachedParticles;
+	TheLogicParticleRecorder = recordLogicParticles;
+	TheStealthRevealedRecorder = recordStealthRevealed;
+	TheScorchRecorder = recordScorch;
+	TheFoliageHitRecorder = GameRules::has(GameRules::SHOWS_MORE) ? recordFoliageHit : nullptr;
+	TheMoneyTextRecorder = GameRules::has(GameRules::SHOWS_MORE) ? recordMoneyText : nullptr;
+	TheSuperweaponHitRecorder = GameRules::has(GameRules::SHOWS_MORE) ? recordSuperweaponHit : nullptr;
 	TheSpecialPowerLaunchRecorder = recordSpecialPowerLaunch;
+	s_matchRecorder = MatchRecorder();
+	TheObjectBuiltRecorder = recordObjectBuilt;
 	// The decals that the logic draws on the ground are drawn by the clients of the players who see them.
 	TheRadiusDecalStartRecorder = recordRadiusDecalStart;
 	TheRadiusDecalChangeRecorder = recordRadiusDecalChange;
@@ -6153,6 +7226,7 @@ Int AuthoritativeServer::run()
 	};
 	Bool testSaveDone = settings.saveAtFrame == 0;
 	Int saveAskedBy = -1;
+	Int saveToldTo = -1;
 	Bool saveAsked = FALSE;
 	// TheSuperHackers @feature tedovichka 21/12/2026 Every player agreed to save and exit: the match ends as saved once its save is written.
 	Bool savedExit = FALSE;
@@ -6420,6 +7494,8 @@ Int AuthoritativeServer::run()
 			}
 			const uint64_t updateStart = steadyMicroseconds();
 			TheGameLogic->UPDATE();
+			if (TheGameLogic->isInGame() && !TheGameLogic->isInShellGame())
+				s_matchRecorder.update(TheGameLogic->getFrame(), TheVictoryConditions->getEndFrame());
 			keyLogicMicroseconds += steadyMicroseconds() - updateStart;
 			if (traced)
 			{
@@ -6510,6 +7586,11 @@ Int AuthoritativeServer::run()
 		};
 		const Bool waitingForSpectator = playback.isHeld(s_configPath, serverFrame, FRAMES_PER_SECOND);
 		const Bool held = waitingForSpectator || (playback.isOpen() && !playback.advance(s_configPath, serverFrame, playbackStep));
+		for (size_t i = 0; i < commands.size(); ++i)
+		{
+			if (commands[i].command.type == GameMessage::MSG_SELF_DESTRUCT)
+				eventSender.askScore(commands[i].slot);
+		}
 		if (paused || held)
 		{
 			// A frozen world takes no orders, but a surrender: it comes once the game goes on.
@@ -6613,6 +7694,24 @@ Int AuthoritativeServer::run()
 						scenarioAttacks.erase(scenarioAttacks.begin() + static_cast<std::ptrdiff_t>(i));
 						continue;
 					}
+					if (attack.kind == ScenarioAttack::STRIKE)
+					{
+						strikeGroup(attack);
+						++i;
+						continue;
+					}
+					if (attack.kind == ScenarioAttack::CHARGE)
+					{
+						chargePowers(playerOfSlot(attack.slot));
+						if (attack.every == 0)
+						{
+							scenarioAttacks.erase(scenarioAttacks.begin() + static_cast<std::ptrdiff_t>(i));
+							continue;
+						}
+						attack.frame += attack.every;
+						++i;
+						continue;
+					}
 					if (attack.kind != ScenarioAttack::ATTACK_MOVE)
 					{
 						orderTestMove(commandSource, attack);
@@ -6658,6 +7757,8 @@ Int AuthoritativeServer::run()
 				reportTestMoves();
 				if (!settings.moveTrace.empty() && TheGameLogic->getFrame() % settings.moveTraceEvery == 0)
 					traceMoves(settings.moveTrace);
+				if (!settings.shroudTrace.empty() && TheGameLogic->getFrame() % 5 == 0)
+					traceShroud(settings.shroudTrace, settings.scenarioSlot);
 				static UnsignedInt overlapFrame = 0;
 				if (settings.overlapStats && TheGameLogic->getFrame() % LOGICFRAMES_PER_SECOND == 0 && TheGameLogic->getFrame() != overlapFrame)
 				{
@@ -6744,6 +7845,12 @@ Int AuthoritativeServer::run()
 		// status, then a save that is due starts, with the world as the frame left it.
 		if (saves.poll(false))
 			status.setSaves(saves.toJson());
+		if (saveToldTo >= 0 && !saves.busy())
+		{
+			if (saves.lastSucceeded())
+				eventSender.sendGameSaved(saveToldTo);
+			saveToldTo = -1;
+		}
 		// A test game, which runs faster than its saves are written, waits for the save before: its saves are of the frames
 		// it names, which det4-save compares. A game with players goes on, and its next save comes once the one before is written.
 		if (saves.busy() && settings.testFrames > 0 && TheGameLogic->isInGame())
@@ -6805,6 +7912,7 @@ Int AuthoritativeServer::run()
 				}
 				else if (saveAsked)
 				{
+					saveToldTo = saveAskedBy;
 					saveAsked = FALSE;
 					saveAskedBy = -1;
 				}
@@ -7001,6 +8109,17 @@ Int AuthoritativeServer::run()
 	status.write("finished", server, settings.joinTokens, inGame, std::vector<bool>(MAX_SLOTS, false), 0);
 	if (frameTimesFile != nullptr)
 		std::fclose(frameTimesFile);
+	// What became of the players, for the tests of the mods.
+	for (Int i = 0; settings.testFrames != 0 && i < ThePlayerList->getPlayerCount(); ++i)
+	{
+		const Player* player = ThePlayerList->getNthPlayer(i);
+		if (player == nullptr || player->getPlayerTemplate() == nullptr || !player->getPlayerTemplate()->isPlayableSide())
+			continue;
+		std::string sciences;
+		for (ScienceType science : player->friend_getSciences())
+			sciences.append(" ").append(TheScienceStore->getInternalNameForScience(science).str());
+		AuthorityLog("player %d, %s: rank %d, sciences%s", i, player->getPlayerTemplate()->getName().str(), player->getRankLevel(), sciences.c_str());
+	}
 	AuthorityLog("game ended on logic frame %u, %u frames skipped because the server was too slow",
 		static_cast<unsigned>(TheGameLogic->getFrame()), static_cast<unsigned>(clock.getSkippedFrames()));
 	if (settings.memoryReport)
@@ -7020,8 +8139,24 @@ Int AuthoritativeServer::run()
 	s_recordedBeams.clear();
 	s_liveBeams.clear();
 	TheAttachedParticleRecorder = nullptr;
+	TheLogicParticleRecorder = nullptr;
+	TheStealthRevealedRecorder = nullptr;
+	TheScorchRecorder = nullptr;
+	s_logicScorches.clear();
+	TheFoliageHitRecorder = nullptr;
+	TheMoneyTextRecorder = nullptr;
+	TheSuperweaponHitRecorder = nullptr;
+	s_recordedNotes.clear();
+	s_nextMoneyText.owner = -1;
+	s_logicFoliageHits.clear();
+	s_newLogicParticles.clear();
+	s_logicParticles.clear();
+	s_recordedReveals.clear();
 	TheSpecialPowerLaunchRecorder = nullptr;
+	s_recordedNotices.clear();
+	TheObjectBuiltRecorder = nullptr;
 	s_recordedLaunches.clear();
+	s_recordedAbilities.clear();
 	s_recordedTexts.clear();
 	s_recordedWorldAnimations.clear();
 	s_recordedScriptUI.clear();
@@ -7029,7 +8164,13 @@ Int AuthoritativeServer::run()
 	s_scriptTimersDisplayed = TRUE;
 	s_recordedParticles.clear();
 	s_recordedFlashes.clear();
+	s_recordedCaptures.clear();
+	s_recordedLooks.clear();
+	s_recordedGuns.clear();
+	s_garrisonGuns.clear();
 	s_recordedBeaconTexts.clear();
+	s_recordedSignals.clear();
+	s_recordedTransfers.clear();
 	s_recordedSelections.clear();
 	s_recordedLockons.clear();
 	s_recordedAnimations.clear();

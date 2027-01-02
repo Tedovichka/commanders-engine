@@ -36,6 +36,7 @@
 #include "Common/ActionManager.h"
 #include "Common/GameState.h"
 #include "Common/CRCDebug.h"
+#include "Common/GameRules.h"
 #include "Common/GlobalData.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
@@ -218,6 +219,10 @@ AIUpdateInterface::AIUpdateInterface( Thing *thing, const ModuleData* moduleData
 	m_lastCommandSource = CMD_FROM_AI;
 	m_guardMode = GUARDMODE_NORMAL;
 	m_guardTargetType[0] = m_guardTargetType[1] = GUARDTARGET_NONE;
+	m_leashPost.zero();
+	m_guardRadius = 0.0f;
+	m_hasLeashPost = FALSE;
+	m_aggressiveStance = FALSE;
 	m_locationToGuard.zero();
 	m_objectToGuard = INVALID_ID;
 	m_areaToGuard = nullptr;
@@ -290,6 +295,10 @@ AIUpdateInterface::AIUpdateInterface( Thing *thing, const ModuleData* moduleData
 	m_retryPath = FALSE;
 	m_isInUpdate = FALSE;
 	m_fixLocoInPostProcess = FALSE;
+	m_exitProductionRallyPoint.zero();
+	m_exitProductionRallyTarget = INVALID_ID;
+	m_hasExitProductionRallyPoint = FALSE;
+	m_exitProductionRallyEntered = FALSE;
 
 	// ---------------------------------------------
 
@@ -718,6 +727,16 @@ void AIUpdateInterface::recenterTurret(WhichTurretType tur)
 }
 
 //=============================================================================
+void AIUpdateInterface::stopTurretsTurning()
+{
+	for (Int i = 0; i < MAX_TURRETS; ++i)
+	{
+		if (m_turretAI[i])
+			m_turretAI[i]->stopTurning();
+	}
+}
+
+//=============================================================================
 Bool AIUpdateInterface::isTurretEnabled( WhichTurretType tur ) const
 {
 	if( m_turretAI[ tur ] )
@@ -772,6 +791,12 @@ Bool AIUpdateInterface::getTurretRotAndPitch(WhichTurretType tur, Real* turretAn
 		return TRUE;
 	}
 	return FALSE;
+}
+
+//=============================================================================
+Real AIUpdateInterface::getTurretArcShortfall(WhichTurretType tur, Real relAngle) const
+{
+	return (tur != TURRET_INVALID && m_turretAI[tur] != nullptr) ? m_turretAI[tur]->getArcShortfall(relAngle) : 0.0f;
 }
 
 //=============================================================================
@@ -1022,6 +1047,96 @@ void AIUpdateInterface::friend_notifyStateMachineChanged()
 }
 
 //-------------------------------------------------------------------------------------------------
+void AIUpdateInterface::friend_setExitProductionRallyPoint( const Coord3D *pos, ObjectID enterTarget )
+{
+	m_exitProductionRallyPoint = *pos;
+	m_exitProductionRallyTarget = enterTarget;
+	m_hasExitProductionRallyPoint = TRUE;
+	m_exitProductionRallyEntered = FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool AIUpdateInterface::isExitingProducer() const
+{
+	return getStateMachine()->getCurrentStateID() == AI_FOLLOW_EXITPRODUCTION_PATH && isDoingGroundMovement();
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Whether the unit has a weapon to fight with: a builder carries one for mines and an ambulance one for toxins. */
+//-------------------------------------------------------------------------------------------------
+static Bool hasFightingWeapon( const Object *obj )
+{
+	for( Int slot = PRIMARY_WEAPON; slot < WEAPONSLOT_COUNT; ++slot )
+	{
+		const Weapon *weapon = obj->getWeaponInWeaponSlot( (WeaponSlotType)slot );
+		if( weapon && weapon->getDamageType() != DAMAGE_DISARM && weapon->getDamageType() != DAMAGE_HAZARD_CLEANUP )
+			return TRUE;
+	}
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** TheSuperHackers @feature tedovichka 29/12/2026 The rule RallyOrders. A new unit that came off its exit path carries out
+	* the orders that the player gave it meanwhile. Without any it goes to the rally point of its producer: into the
+	* building or transport that stands there, if it takes the unit, and otherwise with an attack move. */
+//-------------------------------------------------------------------------------------------------
+Bool AIUpdateInterface::takeUpAfterExit()
+{
+	Bool any = FALSE;
+	if( !m_ordersAfterExit.empty() && !isExitingProducer() )
+	{
+		std::vector<AICommandParmsStorage> orders;
+		orders.swap( m_ordersAfterExit );
+		if( getObject()->getContainedBy() == nullptr )
+		{
+			for( size_t i = 0; i < orders.size(); ++i )
+			{
+				AICommandParms parms( AICMD_NO_COMMAND, CMD_FROM_PLAYER );
+				orders[ i ].reconstitute( parms );
+				parms.m_cmdSource = CMD_FROM_PLAYER;	// a save does not keep it
+				if( orders[ i ].getTargetObjectID() != INVALID_ID && parms.m_obj == nullptr )
+					continue;		// its target is gone
+				aiDoCommand( &parms );
+			}
+			any = TRUE;
+		}
+	}
+
+	if( !m_hasExitProductionRallyPoint || getAIStateType() != AI_IDLE )
+		return any;
+
+	if( m_exitProductionRallyEntered )
+	{
+		m_exitProductionRallyEntered = FALSE;
+		if( getObject()->getContainedBy() != nullptr )
+		{
+			m_hasExitProductionRallyPoint = FALSE;
+			return any;
+		}
+	}
+
+	const Coord3D rallyPoint = m_exitProductionRallyPoint;
+	Object *target = TheGameLogic->findObjectByID( m_exitProductionRallyTarget );
+	m_exitProductionRallyTarget = INVALID_ID;
+	if( target && TheActionManager->canEnterObject( getObject(), target, CMD_FROM_PLAYER, CHECK_CAPACITY ) )
+	{
+		aiEnter( target, CMD_FROM_PLAYER );
+		// the order cleared it (aiDoCommand)
+		m_exitProductionRallyPoint = rallyPoint;
+		m_hasExitProductionRallyPoint = TRUE;
+		m_exitProductionRallyEntered = TRUE;
+		return TRUE;
+	}
+
+	m_hasExitProductionRallyPoint = FALSE;
+	if( getObject()->isAbleToAttack() && hasFightingWeapon( getObject() ) )
+		privateAttackMoveToPosition( &rallyPoint, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+	else
+		privateMoveToPosition( &rallyPoint, CMD_FROM_AI );
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
 /**
  * The "main loop" of the AI subsystem
  */
@@ -1040,6 +1155,9 @@ UpdateSleepTime AIUpdateInterface::update()
 	UpdateSleepTime subMachineSleep = UPDATE_SLEEP_FOREVER;
 
 	StateReturnType stRet = getStateMachine()->updateStateMachine();
+
+	if ((m_hasExitProductionRallyPoint || !m_ordersAfterExit.empty()) && takeUpAfterExit())
+		stRet = STATE_CONTINUE;
 
 	if (IS_STATE_SLEEP(stRet))
 	{
@@ -1086,6 +1204,21 @@ UpdateSleepTime AIUpdateInterface::update()
 		}
 		m_movementComplete = FALSE;
 		ignoreObstacle(nullptr);
+	}
+
+	// The aggressive stance: a unit that went after something from where it stood idle walks back there once the fight is
+	// over, the victim dead or out of the circle that it was seen in (isPastLeash).
+	if (m_hasLeashPost && getAIStateType() == AI_IDLE)
+	{
+		m_hasLeashPost = FALSE;
+		const Real dx = m_leashPost.x - getObject()->getPosition()->x;
+		const Real dy = m_leashPost.y - getObject()->getPosition()->y;
+		if (getObject()->getContainedBy() == nullptr && dx*dx+dy*dy > PATHFIND_CELL_SIZE_F*PATHFIND_CELL_SIZE_F)
+		{
+			Coord3D post = m_leashPost;
+			privateMoveToPosition( &post, CMD_FROM_AI );
+			subMachineSleep = UPDATE_SLEEP_NONE;
+		}
 	}
 
 	UnsignedInt now = TheGameLogic->getFrame();
@@ -2229,6 +2362,84 @@ Bool AIUpdateInterface::isValidLocomotorPosition(const Coord3D* pos) const
 }
 
 //-------------------------------------------------------------------------------------------------
+/// Whether something that is carried shoots at the victim already and can do so whichever way its carrier faces.
+static Bool containsGunOn(const ContainModuleInterface *contain, const Object *victim)
+{
+	const Object *rider = contain->friend_getRider();
+	if (rider != nullptr)
+	{
+		const AIUpdateInterface *riderAI = rider->getAI();
+		if (riderAI != nullptr && riderAI->getCurrentVictim() == victim && riderAI->getTurretTurnRate(riderAI->getWhichTurretForCurWeapon()) != 0.0f)
+			return TRUE;
+		if (rider->getContain() != nullptr && containsGunOn(rider->getContain(), victim))
+			return TRUE;
+	}
+	const ContainedItemsList *passengers = contain->getContainedItemsList();
+	if (passengers == nullptr)
+		return FALSE;
+	for (ContainedItemsList::const_iterator it = passengers->begin(); it != passengers->end(); ++it)
+	{
+		const AIUpdateInterface *ai = (*it)->getAI();
+		if (ai != nullptr && (*it)->isKindOf(KINDOF_INFANTRY) && ai->getCurrentVictim() == victim && contain->isPassengerAllowedToFire((*it)->getID()))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/// The turret that a helicopter aims with, or TURRET_INVALID for its nose: a gun without a turret that turns needs the nose,
+/// unless it reloads and there is a turret that turns.
+static WhichTurretType getTurningTurret(const Object *obj, const AIUpdateInterface *ai)
+{
+	const WhichTurretType turret = ai->getWhichTurretForCurWeapon();
+	if (ai->getTurretTurnRate(turret) != 0.0f)
+		return turret;
+	for (Int i = 0; i < MAX_TURRETS; ++i)
+	{
+		if (ai->getTurretTurnRate((WhichTurretType)i) == 0.0f)
+			continue;
+		const Weapon *weapon = obj->getCurrentWeapon();
+		return weapon != nullptr && weapon->getStatus() == RELOADING_CLIP ? (WhichTurretType)i : TURRET_INVALID;
+	}
+	return TURRET_INVALID;
+}
+
+/**
+	TheSuperHackers @feature tedovichka 30/12/2026 The rule UnitMotion (GameRules.h), from Zero Hour Reforged: a helicopter keeps
+	its nose on what it shoots at when its gun shoots along the nose. faceTarget is the place for the target's position.
+*/
+static void setNoseTarget(Object *obj, AIUpdateInterface *ai, Locomotor::MoveOptions& options, Coord3D& faceTarget)
+{
+	const WhichTurretType turning = getTurningTurret(obj, ai);
+	const WhichTurretType turret = turning != TURRET_INVALID ? turning : ai->getWhichTurretForCurWeapon();
+	const Object *target = turret != TURRET_INVALID ? ai->getTurretTargetObject(turret, FALSE) : nullptr;
+	if (target == nullptr)
+		target = ai->getCurrentVictim();
+	if (target == nullptr || target->isEffectivelyDead())
+		return;
+
+	options.fighting = TRUE;
+	if (turning == TURRET_INVALID)
+	{
+		if (obj->getContain() != nullptr && containsGunOn(obj->getContain(), target))
+			return;
+		faceTarget = *target->getPosition();
+		options.faceTarget = &faceTarget;
+		return;
+	}
+
+	// A turret with a limited arc: the body turns as far as brings the target into it.
+	const Real shortfall = ai->getTurretArcShortfall(turning, ThePartitionManager->getRelativeAngle2D(obj, target->getPosition()));
+	if (shortfall != 0.0f)
+	{
+		const Real HEADING_POINT_DIST = 100.0f;
+		const Real heading = obj->getOrientation() + shortfall;
+		faceTarget = *obj->getPosition();
+		faceTarget.x += Cos(heading) * HEADING_POINT_DIST;
+		faceTarget.y += Sin(heading) * HEADING_POINT_DIST;
+		options.faceTarget = &faceTarget;
+	}
+}
+
 DECLARE_PERF_TIMER(doLocomotor)
 /**
  * Compute drive forces
@@ -2274,6 +2485,11 @@ UpdateSleepTime AIUpdateInterface::doLocomotor()
 		}
 		else
 		{
+			Locomotor::MoveOptions options;
+			Coord3D faceTarget;
+			if (m_curLocomotor->isHelicopter(getObject()))
+				setNoseTarget(getObject(), this, options, faceTarget);
+
 			switch (m_locomotorGoalType)
 			{
 				case POSITION_EXPLICIT:
@@ -2283,7 +2499,7 @@ UpdateSleepTime AIUpdateInterface::doLocomotor()
 						if( speed == FAST_AS_POSSIBLE || speed > myMaxSpeed )
 							speed = myMaxSpeed;
 						m_curLocomotor->locoUpdate_moveTowardsPosition(getObject(),
-							m_locomotorGoalData, 0.0f, speed, &blocked);
+							m_locomotorGoalData, 0.0f, speed, &blocked, options);
 						m_doFinalPosition = FALSE;
 					}
 					break;
@@ -2309,7 +2525,17 @@ UpdateSleepTime AIUpdateInterface::doLocomotor()
 						if (!isDoingGroundMovement())
 						{
 							// airborne locomotor.  Get the goal and distance direct to the goal, don't consider obstacles.
-							onPathDistToGoal = getPath()->computeFlightDistToGoal(getObject()->getPosition(), goalPos);
+							if (m_curLocomotor->isTaxiingJet(getObject()))
+							{
+								// It slides exactly onto its nodes, where it would stay if a node counted as passed only behind it.
+								const Real NODE_REACHED_DIST = 0.01f;
+								getPath()->computeFlightDistToGoal(getObject()->getPosition(), goalPos, NODE_REACHED_DIST);
+								onPathDistToGoal = getPath()->computeFlightRouteLeft(getObject()->getPosition(), &options.bendDist, &options.bendCos);
+							}
+							else
+							{
+								onPathDistToGoal = getPath()->computeFlightDistToGoal(getObject()->getPosition(), goalPos);
+							}
 						}
 						else
 						{
@@ -2357,7 +2583,7 @@ UpdateSleepTime AIUpdateInterface::doLocomotor()
 						}
 
 						m_curLocomotor->locoUpdate_moveTowardsPosition(getObject(), goalPos,
-							onPathDistToGoal+getPathExtraDistance(), speed, &blocked);
+							onPathDistToGoal+getPathExtraDistance(), speed, &blocked, options);
 
 						m_doFinalPosition = FALSE;
 					}
@@ -2740,6 +2966,20 @@ Bool AIUpdateInterface::isAllowedToRespondToAiCommands(const AICommandParms* par
   // ALLOWING ONLY THE SPECTREUPDATE TO COMMAND IT VIA CMD_FROM_AI
   // AUTHOR, LORENZEN... 5/15/03
 
+	// The rule RallyOrders: a new unit gets out of the door first. An order of the player is kept until then
+	// (takeUpAfterExit), and any other that takes it off the path is newer than the kept ones. Every aiDoCommand asks here first.
+	if( GameRules::has(GameRules::RALLY_ORDERS) && isExitingProducer() )
+	{
+		if( parms->m_cmdSource == CMD_FROM_PLAYER )
+		{
+			AICommandParmsStorage order;
+			order.store( *parms );
+			m_ordersAfterExit.push_back( order );
+			return FALSE;
+		}
+		if( parms->m_cmd != AICMD_FOLLOW_EXITPRODUCTION_PATH )
+			m_ordersAfterExit.clear();
+	}
 
 	return TRUE;
 }
@@ -2752,6 +2992,14 @@ void AIUpdateInterface::aiDoCommand(const AICommandParms* parms)
 
 	if (!isAllowedToRespondToAiCommands(parms))
 		return;
+
+	// The unit belongs where the player sends it next, not at the post it left on the aggressive stance.
+	if (parms->m_cmdSource != CMD_FROM_AI)
+		m_hasLeashPost = FALSE;
+
+	// any order takes the place of the trip to the rally point
+	if (parms->m_cmd != AICMD_FOLLOW_EXITPRODUCTION_PATH)
+		m_hasExitProductionRallyPoint = FALSE;
 
 #ifdef ALLOW_SURRENDER
 	// surrendered items have very limited options, and only via AI cmds
@@ -4643,6 +4891,28 @@ Bool AIUpdateInterface::canAutoAcquireWhileStealthed() const
 /**
  * Return the next object that our mood suggests we should attack.
  */
+// TheSuperHackers @feature tedovichka 29/12/2026 The rule HighGroundRange: a unit looks for targets as far as its height above
+// each of them lets it shoot. The search goes out to the most that any height gives, and this cuts it back.
+class PartitionFilterElevatedReach : public PartitionFilter
+{
+public:
+	PartitionFilterElevatedReach( const Object *self, Real range ) : m_self( self ), m_range( range ) {}
+
+	virtual Bool allow( Object *other ) override
+	{
+		const Real reach = Weapon_elevatedRange( m_self, m_range, other );
+		return ThePartitionManager->getDistanceSquared( m_self, other, FROM_BOUNDINGSPHERE_2D ) <= reach * reach;
+	}
+
+#if defined(RTS_DEBUG)
+	virtual const char* debugGetName() override { return "PartitionFilterElevatedReach"; }
+#endif
+
+private:
+	const Object *m_self;
+	const Real m_range;		///< on level ground
+};
+
 Object* AIUpdateInterface::getNextMoodTarget( Bool calledByAI, Bool calledDuringIdle )
 {
 	Object *obj = getObject();
@@ -4796,7 +5066,8 @@ Object* AIUpdateInterface::getNextMoodTarget( Bool calledByAI, Bool calledDuring
 	// if we're called by AI, and are human controlled, then our AI will not
 	// allow us to pursue the target. therefore, we should ensure that we only
 	// look for targets that are already within attack range (as opposed to vision range).
-	if (calledByAI && obj->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN)
+	// A unit on the aggressive stance goes after what it sees (AIAttackApproachTargetState lets it).
+	if (calledByAI && !m_aggressiveStance && obj->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN)
 	{
 		flags |= AI::WITHIN_ATTACK_RANGE;
 	}
@@ -4811,7 +5082,16 @@ Object* AIUpdateInterface::getNextMoodTarget( Bool calledByAI, Bool calledDuring
 		flags |= AI::UNFOGGED;
 	}
 
-	Object *newVictim = TheAI->findClosestEnemy(obj, rangeToFindWithin, flags, getAttackInfo());
+	Object *newVictim;
+	if (GameRules::has(GameRules::HIGH_GROUND_RANGE) && !obj->isKindOf(KINDOF_AIRCRAFT))
+	{
+		PartitionFilterElevatedReach filterHeight(obj, rangeToFindWithin);
+		newVictim = TheAI->findClosestEnemy(obj, rangeToFindWithin + Weapon_highGroundRangeBonus(rangeToFindWithin, FLT_MAX), flags, getAttackInfo(), &filterHeight);
+	}
+	else
+	{
+		newVictim = TheAI->findClosestEnemy(obj, rangeToFindWithin, flags, getAttackInfo());
+	}
 
 /*
 DEBUG_LOG(("GNMT frame %d: %s %08lx (con %s %08lx) uses range %f, flags %08lx, %s finds %s %08lx",
@@ -5235,7 +5515,8 @@ void AIUpdateInterface::xfer( Xfer *xfer )
 	const XferVersion currentVersion = 4;
 #else
 	// TheSuperHackers @feature tedovichka 21/12/2026 Version 6: what the unit does between its commands, see the end.
-	const XferVersion currentVersion = 6;
+	// Version 7: the stance, and the radius of a guard order (ExtraOrders), what a new unit does outside (RallyOrders).
+	const XferVersion currentVersion = 7;
 #endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
@@ -5492,6 +5773,27 @@ void AIUpdateInterface::xfer( Xfer *xfer )
 		xfer->xferUnsignedInt(&lastDetourFrame);
 #endif
 	}
+	if (version >= 7)
+	{
+		xfer->xferCoord3D(&m_leashPost);
+		xfer->xferReal(&m_guardRadius);
+		xfer->xferBool(&m_hasLeashPost);
+		xfer->xferBool(&m_aggressiveStance);
+	}
+
+	// TheSuperHackers @feature tedovichka 29/12/2026 The rule RallyOrders: what a new unit does once it is out of the door.
+	if (version >= 7)
+	{
+		xfer->xferCoord3D(&m_exitProductionRallyPoint);
+		xfer->xferObjectID(&m_exitProductionRallyTarget);
+		xfer->xferBool(&m_hasExitProductionRallyPoint);
+		xfer->xferBool(&m_exitProductionRallyEntered);
+		Int count = m_ordersAfterExit.size();
+		xfer->xferInt(&count);
+		m_ordersAfterExit.resize(count);
+		for (Int order = 0; order < count; ++order)
+			m_ordersAfterExit[order].doXfer(xfer);
+	}
 
 
 }
@@ -5562,6 +5864,37 @@ Int AIUpdateInterface::friend_getWaypointGoalPathSize() const
 		return 0;
 
 	return getStateMachine()->getGoalPathSize();
+}
+
+// ------------------------------------------------------------------------------------------------
+/** An idle unit has just gone after something: on the aggressive stance a player's unit remembers the
+	* spot, the first time only, so a second target taken in the fight keeps the post it began from. */
+// ------------------------------------------------------------------------------------------------
+void AIUpdateInterface::noteIdleChase()
+{
+	if (m_hasLeashPost || !m_aggressiveStance || getObject()->getContainedBy() != nullptr)
+		return;
+	const Player *player = getObject()->getControllingPlayer();
+	if (player == nullptr || player->getPlayerType() != PLAYER_HUMAN)
+		return;
+	m_leashPost = *getObject()->getPosition();
+	m_hasLeashPost = TRUE;
+}
+
+// ------------------------------------------------------------------------------------------------
+/** The leash is the circle that the unit looked for targets in from its post, or the reach of its
+	* weapon where that is longer: a victim that leaves it is dropped before the unit follows it off. */
+// ------------------------------------------------------------------------------------------------
+Bool AIUpdateInterface::isPastLeash( const Object *victim ) const
+{
+	if (!m_hasLeashPost || victim == nullptr)
+		return FALSE;
+	const Object *obj = getObject();
+	const Real vision = TheAI->getAdjustedVisionRangeForObject( obj, AI_VISIONFACTOR_OWNERTYPE | AI_VISIONFACTOR_MOOD );
+	const Real reach = max( vision, obj->getLargestWeaponRange() );
+	const Real dx = victim->getPosition()->x - m_leashPost.x;
+	const Real dy = victim->getPosition()->y - m_leashPost.y;
+	return dx*dx+dy*dy > reach*reach;
 }
 
 // ------------------------------------------------------------------------------------------------

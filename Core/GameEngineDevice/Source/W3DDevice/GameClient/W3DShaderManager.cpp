@@ -1287,6 +1287,15 @@ Int ShroudTextureShader::set(Int stage)
 void ShroudTextureShader::reset()
 {
 	DX8Wrapper::Set_Texture(m_stageOfSet,nullptr);
+	// TheSuperHackers @bugfix tedovichka 29/12/2026 The stage goes off with its texture, and W3D sets its own stage again.
+	// The waves at a shore left stage 1 modulating by no texture, which is black: smoke, fire, the ranks of units and the
+	// alpha tested parts of models were black after them, on every map with waves in view.
+	if (m_stageOfSet > 0)
+	{
+		DX8Wrapper::Set_DX8_Texture_Stage_State(m_stageOfSet,  D3DTSS_COLOROP, D3DTOP_DISABLE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(m_stageOfSet,  D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+		ShaderClass::Invalidate();
+	}
 	DX8Wrapper::Set_DX8_Render_State(D3DRS_ZFUNC,D3DCMP_LESSEQUAL);
 	DX8Wrapper::Set_DX8_Texture_Stage_State(m_stageOfSet,  D3DTSS_TEXCOORDINDEX, m_stageOfSet);
 	DX8Wrapper::Set_DX8_Texture_Stage_State(m_stageOfSet,  D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);

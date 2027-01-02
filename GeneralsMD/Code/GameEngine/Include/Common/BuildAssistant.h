@@ -188,6 +188,11 @@ public:
 	/// sell an object
 	virtual void sellObject( Object *obj );
 
+	/// will move objects that can move out of the way, but for the one to ignore.
+	/// will return false if there are objects that cannot be moved out of the way.
+	Bool moveObjectsForConstruction( const ThingTemplate *whatToBuild,
+																	 const Coord3D *pos, Real angle, Player *playerToBuild, const Object *ignore = nullptr );
+
 	void xferTheSellList(Xfer *xfer );
 
 protected:
@@ -198,11 +203,6 @@ protected:
 	/// clear the area of removable objects for construction
 	void clearRemovableForConstruction( const ThingTemplate *whatToBuild,
 																			const Coord3D *pos, Real angle );
-
-	/// will move objects that can move out of the way.
-	/// will return false if there are objects that cannot be moved out of the way.
-	Bool moveObjectsForConstruction( const ThingTemplate *whatToBuild,
-																	 const Coord3D *pos, Real angle, Player *playerToBuild );
 
 	Coord3D *m_buildPositions;			///< array used to create a line of build locations (think walls)
 	Int m_buildPositionSize;				///< number of elements in the build position array

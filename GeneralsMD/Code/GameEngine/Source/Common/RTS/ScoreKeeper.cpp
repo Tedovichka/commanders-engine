@@ -58,6 +58,7 @@
 #include "Common/GameState.h"
 #include "Common/KindOf.h"
 #include "Common/Player.h"
+#include "Common/PlayerList.h"
 #include "Common/ScoreKeeper.h"
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
@@ -389,6 +390,33 @@ Int ScoreKeeper::getTotalUnitsDestroyed()
 	}
 	return count;
 }
+
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+Int ScoreKeeper::unitValueOf( const ObjectCountMap &map, Int ownerIndex )
+{
+	const Player *owner = ThePlayerList->getNthPlayer( ownerIndex );
+	Int value = 0;
+	if( owner == nullptr )
+		return value;
+	for( ObjectCountMap::const_iterator it = map.begin(); it != map.end(); ++it )
+		if( !it->first->isKindOf( KINDOF_STRUCTURE ) )
+			value += it->second * it->first->calcCostToBuild( owner );
+	return value;
+}
+
+Int ScoreKeeper::getUnitValueLost() const
+{
+	return unitValueOf( m_objectsLost, m_myPlayerIdx );
+}
+
+Int ScoreKeeper::getUnitValueDestroyed() const
+{
+	Int value = 0;
+	for( Int i = 0; i < MAX_PLAYER_COUNT; ++i )
+		value += unitValueOf( m_objectsDestroyed[ i ], i );
+	return value;
+}
+#endif
 
 // ------------------------------------------------------------------------------------------------
 /** CRC */

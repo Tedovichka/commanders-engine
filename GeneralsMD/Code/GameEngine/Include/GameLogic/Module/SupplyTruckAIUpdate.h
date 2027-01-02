@@ -32,6 +32,12 @@
 #include "GameLogic/Module/AIUpdate.h"
 
 //-------------------------------------------------------------------------------------------------
+/** TheSuperHackers @feature tedovichka 30/12/2026 The rule SupplyLines: how long a gatherer stays at a dock. At a pile it
+	* takes its whole load at once, for the time of all its boxes; at a center as before. A docking begins no sooner after
+	* the last one than a gatherer can walk between two docks: at a center right beside a pile it stands at both at once. */
+UnsignedInt SupplyLoad_delay( UnsignedInt dockDelay, Int boxes, UnsignedInt& loadEndFrame );
+
+//-------------------------------------------------------------------------------------------------
 class SupplyTruckStateMachine : public StateMachine
 {
 	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE( SupplyTruckStateMachine, "SupplyTruckStateMachine" );
@@ -194,6 +200,7 @@ private:
 public:
 
 	SupplyTruckAIUpdate( Thing *thing, const ModuleData* moduleData );
+	virtual void aiDoCommand( const AICommandParms* parms ) override;
 	// virtual destructor prototype provided by memory pool declaration
 
 	virtual SupplyTruckAIInterface* getSupplyTruckAIInterface() override {return this;}
@@ -232,6 +239,7 @@ private:
 	SupplyTruckStateMachine*	m_supplyTruckStateMachine;
 	ObjectID									m_preferredDock;			///< Instead of searching, try this one first
 	Int												m_numberBoxes;
+	UnsignedInt								m_loadEndFrame;		///< The rule SupplyLines: when its last load was done, 0 for never
 	Bool											m_forcePending;				// To prevent a function from doing a setState,
 																									// forceWanting will latch into here until serviced.
 	Bool											m_forcedBusyPending;	// A supply truck can't tell the difference between Idle since

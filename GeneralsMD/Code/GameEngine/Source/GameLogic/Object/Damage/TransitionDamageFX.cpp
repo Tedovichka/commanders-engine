@@ -427,6 +427,39 @@ void TransitionDamageFX::onBodyDamageStateChange( const DamageInfo* damageInfo,
 
 }
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+// ------------------------------------------------------------------------------------------------
+void TransitionDamageFX::friend_showStateOnClient( BodyDamageType oldState, BodyDamageType newState, Bool cameIntoSight )
+{
+	const TransitionDamageFXModuleData *modData = getTransitionDamageFXModuleData();
+	for( Int i = 0; i < DAMAGE_MODULE_MAX_FX; i++ )
+	{
+		if( m_particleSystemID[ oldState ][ i ] != INVALID_PARTICLE_SYSTEM_ID )
+			TheParticleSystemManager->destroyParticleSystemByID( m_particleSystemID[ oldState ][ i ] );
+		m_particleSystemID[ oldState ][ i ] = INVALID_PARTICLE_SYSTEM_ID;
+	}
+	// A building site starts with no health and never was in a better state.
+	if( !IS_CONDITION_WORSE( newState, oldState ) || (cameIntoSight && getObject()->getStatusBits().test( OBJECT_STATUS_UNDER_CONSTRUCTION )) )
+		return;
+	for( Int i = 0; i < DAMAGE_MODULE_MAX_FX; i++ )
+	{
+		const ParticleSystemTemplate *tmpl = modData->m_particleSystem[ newState ][ i ].particleSysTemplate;
+		ParticleSystem *system = tmpl ? TheParticleSystemManager->createParticleSystem( tmpl ) : nullptr;
+		if( system == nullptr )
+			continue;
+		if( cameIntoSight && !system->isSystemForever() )
+		{
+			system->destroy();
+			continue;
+		}
+		const Coord3D pos = getLocalEffectPos( &modData->m_particleSystem[ newState ][ i ].locInfo, getObject()->getDrawable(), ClientRandomValueClass() );
+		system->setPosition( &pos );
+		system->attachToObject( getObject() );
+		m_particleSystemID[ newState ][ i ] = system->getSystemID();
+	}
+}
+#endif
+
 // ------------------------------------------------------------------------------------------------
 /** CRC */
 // ------------------------------------------------------------------------------------------------

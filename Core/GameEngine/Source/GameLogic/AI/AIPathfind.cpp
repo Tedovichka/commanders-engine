@@ -34,7 +34,9 @@
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
 #include "Common/CRCDebug.h"
+#include "Common/GameRules.h"
 #include "Common/GlobalData.h"
+#include "Common/MapObject.h"
 #include "Common/LatchRestore.h"
 #include "Common/ThingTemplate.h"
 #include "Common/ThingFactory.h"
@@ -54,6 +56,7 @@
 #if RETAIL_COMPATIBLE_PATHFINDING
 #include "GameClient/InGameUI.h"
 #include "GameClient/GameText.h"
+#include "GameClient/TerrainRoads.h"
 #include "Common/GameAudio.h"
 #include "Common/MiscAudio.h"
 #endif
@@ -239,6 +242,7 @@ void Pathfinder::reset()
 	m_map = nullptr;
 
 	Int i;
+	m_roadCells.clear();
 	for (i=0; i<=LAYER_LAST; i++) {
 		m_layers[i].reset();
 	}
@@ -974,6 +978,8 @@ void Pathfinder::newMap()
 	Object *obj;
 	for( obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
 	{
+		if (obj->isPlannedStructure())
+			continue;	// goes in when the work begins, Object::setConstructionPercent
 		classifyObjectFootprint(obj, true);
 	}
 
@@ -1058,8 +1064,65 @@ void Pathfinder::classifyMap()
 		m_layers[LAYER_WALL].classifyWallCells(m_wallPieces, m_numWallPieces);
 	}
 	m_zoneManager.calculateZones(m_map, m_layers, m_extent);
+	if (GameRules::has(GameRules::UNIT_MOTION))
+		markRoads();
 }
 
+
+// TheSuperHackers @feature tedovichka 30/12/2026 The rule UnitMotion (GameRules.h), from Zero Hour Reforged: the cells whose
+// centre lies on a road. A road is the straight strip between a pair of road points of the map, as wide as its texture shows
+// it. A bridge is a layer of its own and no road.
+void Pathfinder::markRoads()
+{
+	const Real UNKNOWN_HALF_WIDTH = 4.0f;
+	const Int columns = m_extent.hi.x + 1;
+	const Int rows = m_extent.hi.y + 1;
+	if (m_map == nullptr || columns <= 0 || rows <= 0)
+		return;
+	m_roadCells.assign(static_cast<size_t>(columns) * rows, 0);
+	for (MapObject *object = MapObject::getFirstMapObject(); object != nullptr; object = object->getNext())
+	{
+		MapObject *next = object->getNext();
+		if (!object->getFlag(FLAG_ROAD_POINT1) || next == nullptr || !next->getFlag(FLAG_ROAD_POINT2))
+			continue;
+		TerrainRoadType *road = TheTerrainRoads != nullptr ? TheTerrainRoads->findRoad(object->getName()) : nullptr;
+		if (road != nullptr && road->isBridge())
+			continue;
+		Real halfWidth = UNKNOWN_HALF_WIDTH;
+		if (road != nullptr && road->getRoadWidth() > 0.0f && road->getRoadWidthInTexture() > 0.0f)
+			halfWidth = 0.5f * road->getRoadWidth() * road->getRoadWidthInTexture();
+
+		const Coord3D *from = object->getLocation();
+		const Coord3D *to = next->getLocation();
+		const Real alongX = (to->x == from->x && to->y == from->y) ? 0.25f : to->x - from->x;
+		const Real alongY = to->y - from->y;
+		const Real lengthSqr = alongX * alongX + alongY * alongY;
+		const Int loX = max(0, (Int)REAL_TO_INT_FLOOR((min(from->x, from->x + alongX) - halfWidth) / PATHFIND_CELL_SIZE_F));
+		const Int hiX = min(columns - 1, (Int)REAL_TO_INT_FLOOR((max(from->x, from->x + alongX) + halfWidth) / PATHFIND_CELL_SIZE_F));
+		const Int loY = max(0, (Int)REAL_TO_INT_FLOOR((min(from->y, to->y) - halfWidth) / PATHFIND_CELL_SIZE_F));
+		const Int hiY = min(rows - 1, (Int)REAL_TO_INT_FLOOR((max(from->y, to->y) + halfWidth) / PATHFIND_CELL_SIZE_F));
+		for (Int x = loX; x <= hiX; ++x)
+		{
+			for (Int y = loY; y <= hiY; ++y)
+			{
+				const Real offX = (x + 0.5f) * PATHFIND_CELL_SIZE_F - from->x;
+				const Real offY = (y + 0.5f) * PATHFIND_CELL_SIZE_F - from->y;
+				const Real share = clamp(0.0f, (offX * alongX + offY * alongY) / lengthSqr, 1.0f);
+				if (sqr(offX - share * alongX) + sqr(offY - share * alongY) <= halfWidth * halfWidth)
+					m_roadCells[static_cast<size_t>(x) * rows + y] = 1;
+			}
+		}
+	}
+}
+
+Bool Pathfinder::isOnRoad( const Coord3D *pos ) const
+{
+	const Int x = REAL_TO_INT_FLOOR(pos->x / PATHFIND_CELL_SIZE_F);
+	const Int y = REAL_TO_INT_FLOOR(pos->y / PATHFIND_CELL_SIZE_F);
+	if (m_roadCells.empty() || x < 0 || y < 0 || x > m_extent.hi.x || y > m_extent.hi.y)
+		return FALSE;
+	return m_roadCells[static_cast<size_t>(x) * (m_extent.hi.y + 1) + y] != 0;
+}
 
 /**
  * Force pathfind map recomputation.
@@ -6778,6 +6841,7 @@ struct ViewAttackBlockedStruct
 	const Object *victim;
 	const PathfindCell *victimCell;
 	Int		skipCount;
+	ObjectID shooterID = INVALID_ID;	///< In place of obj, for isGroundViewBlockedByObstacle
 };
 
 /*static*/ Int Pathfinder::attackBlockedByObstacleCallback(Pathfinder* pathfinder, PathfindCell* from, PathfindCell* to, Int to_x, Int to_y, void* userData)
@@ -6790,6 +6854,12 @@ struct ViewAttackBlockedStruct
 	}
 	if (to != nullptr && (to->getType() == PathfindCell::CELL_OBSTACLE))
 	{
+		if (d->obj == nullptr)
+		{
+			return !to->isObstaclePresent(d->shooterID) && !to->isObstacleTransparent()
+				&& !(d->victimCell && to->isObstaclePresent(d->victimCell->getObstacleID()));
+		}
+
 		// we never block our own view!
 		if (to->isObstaclePresent(d->obj->getID()))
 			return 0;
@@ -6852,6 +6922,18 @@ Bool Pathfinder::isViewBlockedByObstacle(const Object* obj, const Object* objOth
 #endif
 }
 
+
+//-----------------------------------------------------------------------------
+Bool Pathfinder::isGroundViewBlockedByObstacle(const Coord3D& attackerPos, const Coord3D& victimPos, ObjectID shooterID)
+{
+	ViewAttackBlockedStruct info;
+	info.obj = nullptr;
+	info.victim = nullptr;
+	info.victimCell = getCell(LAYER_GROUND, &victimPos);
+	info.skipCount = 0;
+	info.shooterID = shooterID;
+	return iterateCellsAlongLine(attackerPos, victimPos, LAYER_GROUND, attackBlockedByObstacleCallback, &info) != 0;
+}
 
 //-----------------------------------------------------------------------------
 Bool Pathfinder::isAttackViewBlockedByObstacle(const Object* attacker, const Coord3D& attackerPos, const Object* victim, const Coord3D& victimPos)
@@ -8488,6 +8570,9 @@ Path *Pathfinder::findAttackPath( const Object *obj, const LocomotorSet& locomot
 			Coord3D testPos = curPos;
 			testPos.x += delta.x*i*0.5f;
 			testPos.y += delta.y*i*0.5f;
+			// TheSuperHackers @feature tedovichka 29/12/2026 The range there depends on the height there.
+			if (GameRules::has(GameRules::HIGH_GROUND_RANGE))
+				testPos.z = TheTerrainLogic->getLayerHeight(testPos.x, testPos.y, obj->getLayer());
 
 			ICoord2D cellNdx;
 			worldToCell(&testPos, &cellNdx);

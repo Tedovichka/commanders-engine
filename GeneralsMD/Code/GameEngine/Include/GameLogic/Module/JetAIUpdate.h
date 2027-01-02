@@ -30,6 +30,7 @@
 #include "Common/STLTypedefs.h"
 #include "Common/GameMemory.h"
 #include "GameLogic/AIStateMachine.h"
+#include "GameLogic/JetRunway.h"
 #include "GameLogic/Module/AIUpdate.h"
 
 
@@ -128,6 +129,7 @@ public:
 	void friend_addWaypointToGoalPath( const Coord3D &pos );
 	AICommandType friend_getPendingCommandType() const;
 	void friend_purgePendingCommand();
+	JetApproach& friend_getApproach() { return m_approach; }
 
 	/// For the client of an authoritative server, which runs no update: the lock-on that the server started, for the
 	/// frames given, or ended early, with none (AuthoritativeServer::recordLockon), and the marker that circles in on the
@@ -178,6 +180,7 @@ private:
 	Int											m_flags;
 	Coord3D									m_landingPosForHelipadStuff;
 	Bool										m_enginesOn;					///<
+	JetApproach							m_approach;						///< With the rule UnitMotion: its way home
 
 	void getProducerLocation();
 	void buildLockonDrawableIfNecessary(Bool tick = TRUE);

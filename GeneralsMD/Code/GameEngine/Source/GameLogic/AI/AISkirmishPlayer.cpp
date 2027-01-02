@@ -33,6 +33,9 @@
 #include "Common/GlobalData.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include "Common/PlayerTemplate.h"
+#include "Common/RandomValue.h"
+#include "Common/Science.h"
 #include "Common/Team.h"
 #include "Common/ThingFactory.h"
 #include "Common/BuildAssistant.h"
@@ -50,10 +53,12 @@
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/DozerAIUpdate.h"
 #include "GameLogic/Module/RebuildHoleBehavior.h"
+#include "GameLogic/Module/SpecialPowerModule.h"
 #include "GameLogic/Module/UpdateModule.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/ScriptEngine.h"
 #include "GameLogic/Module/ProductionUpdate.h"
+#include "GameClient/ControlBar.h"
 #include "GameClient/TerrainVisual.h"
 
 
@@ -949,12 +954,79 @@ void AISkirmishPlayer::doTeamBuilding()
 }
 
 //----------------------------------------------------------------------------------------------------------
+/** A pair of talents that the rank opened and nothing was picked from yet: one of the two by chance. A general without
+	* talents asks for no random number, so the matches of the other games stay as they were. */
+static void pickTalents( Player *player )
+{
+	const PlayerTemplate *playerTemplate = player->getPlayerTemplate();
+	if( playerTemplate == nullptr )
+		return;
+	const ScienceVec &talents = playerTemplate->getTalentSciences();
+	for( size_t row = 0; row + 1 < talents.size(); row += 2 )
+	{
+		if( player->hasScience( talents[ row ] ) || player->hasScience( talents[ row + 1 ] ) )
+			continue;
+		if( !player->isCapableOfPurchasingScience( talents[ row ] ) )
+			continue;
+		const ScienceType pick = talents[ row + GameLogicRandomValue( 0, 1 ) ];
+		if( player->isCapableOfPurchasingScience( pick ) )
+			player->attemptToPurchaseScience( pick );
+	}
+}
+
+//----------------------------------------------------------------------------------------------------------
+// TheSuperHackers @feature tedovichka 29/12/2026 The powers marked AIFiresWhenReady go to the costliest spot of the enemy as soon as
+// they are ready; the scripts name the retail powers only and let a ready one wait. From Zero Hour Reforged
+// (github.com/olcayseygan/CnCGeneralsZH-Reforged, GPL-3.0).
+static void collectOwned( Object *obj, void *userData )
+{
+	static_cast<std::vector<Object *> *>( userData )->push_back( obj );
+}
+
+static void fireReadyPowers( Player *player, Player *enemy )
+{
+
+	std::vector<Object *> owned;
+	player->iterateObjects( collectOwned, &owned );
+	for( size_t i = 0; i < owned.size(); ++i )
+	{
+		Object *obj = owned[ i ];
+		if( obj->isEffectivelyDead() || obj->isDisabled() )
+			continue;
+		for( BehaviorModule **module = obj->getBehaviorModules(); *module; ++module )
+		{
+			SpecialPowerModuleInterface *power = (*module)->getSpecialPower();
+			if( power == nullptr || !power->isReady() )
+				continue;
+			const SpecialPowerTemplate *powerTemplate = power->getSpecialPowerTemplate();
+			if( !powerTemplate->isFiredByAIWhenReady() )
+				continue;
+			const ScienceType science = power->getRequiredScience();
+			if( science != SCIENCE_INVALID && !player->hasScience( science ) )
+				continue;
+			Coord3D target;
+			const Real radius = max( 50.0f, powerTemplate->getRadiusCursorRadius( player ) );
+			if( player->computeSuperweaponTarget( powerTemplate, &target, enemy->getPlayerIndex(), radius ) && target.lengthSqr() > 0.0f )
+				power->doSpecialPowerAtLocation( &target, INVALID_ANGLE, COMMAND_FIRED_BY_SCRIPT );
+		}
+	}
+}
+
+//----------------------------------------------------------------------------------------------------------
 /**
  * Perform computer-controlled player AI
  */
 void AISkirmishPlayer::update()
 {
 	AIPlayer::update();
+	pickTalents( m_player );
+	const UnsignedInt POWER_CHECK_RATE = 2 * LOGICFRAMES_PER_SECOND;
+	if( ( TheGameLogic->getFrame() + m_player->getPlayerIndex() ) % POWER_CHECK_RATE == 0 && TheSpecialPowerStore->isAnyFiredByAIWhenReady() )
+	{
+		Player *enemy = getAiEnemy();
+		if( enemy != nullptr )
+			fireReadyPowers( m_player, enemy );
+	}
 }
 
 //----------------------------------------------------------------------------------------------------------

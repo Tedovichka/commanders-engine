@@ -34,6 +34,7 @@
 #include "Common/Team.h"
 #include "Common/StateMachine.h"
 #include "Common/BuildAssistant.h"
+#include "Common/GameRules.h"
 #include "Common/GameState.h"
 #include "Common/ThingTemplate.h"
 #include "Common/ThingFactory.h"
@@ -104,9 +105,11 @@ WorkerAIUpdate::WorkerAIUpdate( Thing *thing, const ModuleData* moduleData ) :
 	m_buildSubTask = DOZER_SELECT_BUILD_DOCK_LOCATION;  // irrelevant, but I want non-garbage value
 
 	m_supplyTruckStateMachine = nullptr;
+	m_loadEndFrame = 0;
 	m_numberBoxes = 0;
 	m_forcePending = FALSE;
 	m_forcedBusyPending = FALSE;
+	m_dockBeforeBuilding = INVALID_ID;
 
 	m_workerMachine = nullptr;
 
@@ -209,12 +212,13 @@ UnsignedInt WorkerAIUpdate::getActionDelayForDock( Object *dock )
 	static const NameKeyType key_warehouseUpdate = NAMEKEY("SupplyWarehouseDockUpdate");
 	SupplyWarehouseDockUpdate *warehouseModule = (SupplyWarehouseDockUpdate*) dock->findUpdateModule( key_warehouseUpdate );
 	if (warehouseModule) {
-		return getWorkerAIUpdateModuleData()->m_warehouseDelay;
+		const Int boxes = min<Int>( warehouseModule->getBoxesStored(), getMaxBoxes() - m_numberBoxes );
+		return SupplyLoad_delay( getWorkerAIUpdateModuleData()->m_warehouseDelay, boxes, m_loadEndFrame );
 	}
 	static const NameKeyType key_centerUpdate = NAMEKEY("SupplyCenterDockUpdate");
 	SupplyCenterDockUpdate *centerModule = (SupplyCenterDockUpdate*) dock->findUpdateModule( key_centerUpdate );
 	if (centerModule) {
-		return getWorkerAIUpdateModuleData()->m_centerDelay;
+		return SupplyLoad_delay( getWorkerAIUpdateModuleData()->m_centerDelay, 1, m_loadEndFrame );
 	}
 
 	return 0;
@@ -225,7 +229,7 @@ UnsignedInt WorkerAIUpdate::getActionDelayForDock( Object *dock )
 Real WorkerAIUpdate::getWarehouseScanDistance() const
 {
 	// Ai players get larger scan range.  jba.
-	if (getObject()->getControllingPlayer()->getPlayerType() == PLAYER_COMPUTER) {
+	if (GameRules::has(GameRules::SUPPLY_LINES) || getObject()->getControllingPlayer()->getPlayerType() == PLAYER_COMPUTER) {
 		return 2 * getWorkerAIUpdateModuleData()->m_warehouseScanDistance;
 	}
 	return getWorkerAIUpdateModuleData()->m_warehouseScanDistance;
@@ -284,6 +288,9 @@ UpdateSleepTime WorkerAIUpdate::update()
 			else if (currentTask == DOZER_TASK_BUILD && targetObject == nullptr)
 				invalidTask = TRUE;
 #endif
+			// as in DozerAIUpdate::update
+			if( GameRules::has(GameRules::BUILDERS_KEEP_JOBS) && getObject()->getContainedBy() )
+				invalidTask = TRUE;
 
 			// cancel the task if it's now invalid
 			if( invalidTask == TRUE )
@@ -291,8 +298,9 @@ UpdateSleepTime WorkerAIUpdate::update()
 
 		}
 
-		// update dozer behavior
-		m_dozerMachine->updateStateMachine();
+		// update dozer behavior, as in DozerAIUpdate::update
+		if( !GameRules::has(GameRules::BUILDERS_KEEP_JOBS) || !isExitingProducer() )
+			m_dozerMachine->updateStateMachine();
 
 	}
 	else
@@ -396,6 +404,8 @@ Object *WorkerAIUpdate::construct( const ThingTemplate *what,
 
 	// leave the supply truck state and now behave like a dozer.
 	exitingSupplyTruckState();
+	if( GameRules::has(GameRules::SUPPLY_LINES) )
+		setForceWantingState( FALSE );
 
 	// take the required money away from the player
 	if( isRebuild == FALSE )
@@ -423,7 +433,8 @@ Object *WorkerAIUpdate::construct( const ThingTemplate *what,
 	obj->setPosition(&adjustedPos);
 
 	// Note - very important that we add to map AFTER we flatten terrain. jba.
-	TheAI->pathfinder()->addObjectToPathfindMap( obj );
+	if( !obj->isPlannedStructure() )
+		TheAI->pathfinder()->addObjectToPathfindMap( obj );
 
 	// "callback" event for structure created (note that it's not yet "complete")
 	owningPlayer->onStructureCreated( getObject(), obj );
@@ -441,8 +452,11 @@ Object *WorkerAIUpdate::construct( const ThingTemplate *what,
 		MAKE_MODELCONDITION_MASK(MODELCONDITION_AWAITING_CONSTRUCTION)
 	);
 
-	// we have a construction pending
-	newTask( DOZER_TASK_BUILD, obj );
+	DozerAIUpdate::showPlan( obj );
+
+	// we have a construction pending, unless this builder has another one that it goes on with
+	if( !DozerAIUpdate::keepsCurrentJob( this, owningPlayer ) )
+		newTask( DOZER_TASK_BUILD, obj );
 
 	return obj;
 
@@ -614,6 +628,10 @@ void WorkerAIUpdate::newTask( DozerTask task, Object* target )
 	if( target == nullptr )
 		return;
 
+	// The rule SupplyLines: after the building it goes back to where it gathered.
+	const ObjectID dockBeforeBuilding = m_preferredDock != INVALID_ID ? m_preferredDock : m_dockBeforeBuilding;
+	m_dockBeforeBuilding = INVALID_ID;
+
 	m_preferredDock = INVALID_ID; // If we are dozing, we don't want any supply truck stuff going on. jba.
 
 	//
@@ -676,6 +694,12 @@ void WorkerAIUpdate::newTask( DozerTask task, Object* target )
 		// To clarify, I leave supply truck mode when I notice I am doing something not supply
 		// truck related.  When given a construct command, I wait to do anything until I notice
 		// I'm not busy.  Both states are being polite, so I must force the switch.
+	}
+
+	if( GameRules::has(GameRules::SUPPLY_LINES) )
+	{
+		m_dockBeforeBuilding = dockBeforeBuilding;
+		setForceWantingState( FALSE );
 	}
 
 }
@@ -894,6 +918,15 @@ void WorkerAIUpdate::internalTaskCompleteOrCancelled( DozerTask task )
 
 			// the builder is no longer actively building something
 			getObject()->clearModelConditionState( MODELCONDITION_ACTIVELY_CONSTRUCTING );
+
+			// The rule SupplyLines: back to the pile it was taken from. An order of the player that ends the building ends this
+			// too (aiDoCommand).
+			if( m_dockBeforeBuilding != INVALID_ID && TheGameLogic->findObjectByID( m_dockBeforeBuilding ) != nullptr )
+			{
+				m_preferredDock = m_dockBeforeBuilding;
+				setForceWantingState( TRUE );
+			}
+			m_dockBeforeBuilding = INVALID_ID;
 
 			// And the thing we were working on is no longer being actively built
 
@@ -1115,7 +1148,11 @@ void WorkerAIUpdate::aiDoCommand(const AICommandParms* parms)
 
 			// when a player issues commands, this will cause the dozer to re-evaluate what it's doing
 			if( parms->m_cmdSource == CMD_FROM_PLAYER )
+			{
 				m_dozerMachine->resetToDefaultState();
+				if( GameRules::has(GameRules::SUPPLY_LINES) )
+					setForceWantingState( FALSE );
+			}
 			break;
 
 		}
@@ -1527,7 +1564,8 @@ void WorkerAIUpdate::xfer( Xfer *xfer )
 	XferVersion currentVersion = 1;
 #else
 	// TheSuperHackers @feature tedovichka 21/12/2026 Version 3: whether its task is a rebuild, and its forced busy state.
-	XferVersion currentVersion = 3;
+	// TheSuperHackers @feature tedovichka 29/12/2026 Version 4: the dock it left to build.
+	XferVersion currentVersion = 4;
 #endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
@@ -1587,6 +1625,8 @@ void WorkerAIUpdate::xfer( Xfer *xfer )
 		xfer->xferBool(&m_isRebuild);
 		xfer->xferBool(&m_forcedBusyPending);
 	}
+	if (version >= 4)
+		xfer->xferObjectID(&m_dockBeforeBuilding);
 }
 
 // ------------------------------------------------------------------------------------------------

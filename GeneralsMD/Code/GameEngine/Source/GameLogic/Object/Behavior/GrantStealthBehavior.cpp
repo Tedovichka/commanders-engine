@@ -242,7 +242,7 @@ void GrantStealthBehavior::createEmitters()
 	if( m_radiusParticleSystemID == INVALID_PARTICLE_SYSTEM_ID )
 	{
 		const GrantStealthBehaviorModuleData *d = getGrantStealthBehaviorModuleData();
-		ParticleSystem *particleSystem = TheParticleSystemManager->createParticleSystem(d->m_radiusParticleSystemTmpl);
+		ParticleSystem *particleSystem = TheParticleSystemManager->createLogicParticleSystem(d->m_radiusParticleSystemTmpl);
 		if( particleSystem )
 		{
 			particleSystem->setPosition( getObject()->getPosition() );

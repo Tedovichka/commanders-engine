@@ -150,6 +150,19 @@ enum CrushSquishTestType CPP_11(: Int)
 };
 
 
+// TheSuperHackers @feature tedovichka 29/12/2026 A building as a player last saw it (the rule OrdersInFog): his orders at it
+// under the fog are judged by this, so that nothing tells him what has changed there.
+struct ObjectSeenState
+{
+	enum { NO_APPARENT_PLAYER = -1 };
+
+	UnsignedInt	teamID;								///< TEAM_ID_INVALID while nothing is remembered
+	Int					apparentPlayerIndex;	///< the owner that its container showed
+	Int					nonStealthOccupants;
+	Bool				suppliesExhausted;
+	Bool				atFullHealth;
+};
+
 // ---------------------------------------------------
 /**
  * Object definition. Objects are manipulated via TheGameLogic singleton.
@@ -231,6 +244,7 @@ public:
 	void doTempWeaponBonus( WeaponBonusConditionType status, UnsignedInt duration );///< At this level, we just pass this on to our helper
 
 	void scoreTheKill( const Object *victim );						///< I just killed this object.
+	void scoreTheHeal( const Object *patient, Real restored, Real maxHealth );	///< I put this much health back into it (BattleRules)
 	void onVeterancyLevelChanged( VeterancyLevel oldLevel, VeterancyLevel newLevel, Bool provideFeedback = TRUE );	///< I just achieved this level right this moment
 	void createVeterancyLevelFX(VeterancyLevel oldLevel, VeterancyLevel newLevel);
 	ExperienceTracker* getExperienceTracker() {return m_experienceTracker;}
@@ -404,8 +418,18 @@ public:
 	ObjectID calculateCountermeasureToDivertTo( const Object& victim );
 
 	void calcNaturalRallyPoint(Coord2D *pt); ///< calc the "natural" starting rally point
-  void setConstructionPercent( Real percent ) { m_constructionPercent = percent; }
+  void setConstructionPercent( Real percent );
 	Real getConstructionPercent() const { return m_constructionPercent; }
+	/// The rule BuildersKeepJobs: a structure that was placed and nobody began to build. It is no obstacle, sees nothing, and no enemy sees or attacks it.
+	Bool isPlannedStructure() const;
+	Bool isPlanHiddenFrom( Int playerIndex ) const;		///< a planned structure of an enemy of that player
+
+	/// What the player remembers of the building, null while it is in his sight, never was, or without the rule OrdersInFog.
+	const ObjectSeenState *getSeenStateFor( Int playerIndex ) const;
+	void rememberAsSeenBy( Int playerIndex );		///< it went out of the sight of that player
+	void forgetAsSeenBy( Int playerIndex );			///< it came back into his sight, or under the shroud
+	/// A site whose builder is still on the way: nothing stands there yet (only asked with the rule BlockedSight).
+	Bool isAwaitingBuilder() const { return testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) && m_constructionPercent <= 0.0f; }
 
   void setLayer( PathfindLayerEnum layer );
 	PathfindLayerEnum getLayer() const { return m_layer; }
@@ -791,6 +815,8 @@ private:
 	SightingInfo		*m_partitionRevealAllLastLook;			///< And a separate look to reveal at a different range if so marked
 	Int							m_visionSpiedBy[MAX_PLAYER_COUNT];  ///< Reference count of having units spied on by players.
 	PlayerMaskType	m_visionSpiedMask;									///< For quick lookup and edge triggered maintenance
+
+	std::vector<ObjectSeenState> m_seenStates;	///< for each player, see getSeenStateFor(); empty until one remembers it
 
 	SightingInfo	*m_partitionLastShroud;	///< Where and for whom I last shrouded, so I can undo its effects when I stop
 	SightingInfo	*m_partitionLastThreat;	///< Where and for whom I last dealt with threat, so I can undo its effects when I stop

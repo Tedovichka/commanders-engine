@@ -64,7 +64,9 @@
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Object.h"
 #include "GameClient/Drawable.h"
+#include "GameClient/FXList.h"
 #include "GameClient/InGameUI.h"
+#include "GameNetwork/AuthoritativeServer.h"
 #include "GameClient/Color.h"
 #include "GameClient/GameText.h"
 
@@ -132,6 +134,10 @@ void AutoDepositUpdate::awardInitialCaptureBonus( Player *player )
 		pos.set( *getObject()->getPosition() );
 		pos.z += 10.0f; //add a little z to make it show up above the unit.
 		Color color = player->getPlayerColor() | GameMakeColor( 0, 0, 0, 230 );
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		if( TheMoneyTextRecorder != nullptr )
+			TheMoneyTextRecorder( getAutoDepositUpdateModuleData()->m_initialCaptureBonus, player, FALSE );
+#endif
 		TheInGameUI->addFloatingText( moneyString, &pos, color );
 	}
 
@@ -169,7 +175,14 @@ UpdateSleepTime AutoDepositUpdate::update()
 			getObject()->getControllingPlayer()->getScoreKeeper()->addMoneyEarned( modData->m_depositAmount);
 		}
 
-		if (moneyAmount > 0 && getObject()->isLogicallyVisible())
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		// TheSuperHackers @bugfix tedovichka 30/12/2026 The authoritative server has no local player that looks. It sends the
+		// text to the players who may see the building, so its owner sees the income of one under a camo net.
+		const Bool showCash = getObject()->isLogicallyVisible() || AuthoritativeServer::isRequested();
+#else
+		const Bool showCash = getObject()->isLogicallyVisible();
+#endif
+		if (moneyAmount > 0 && showCash)
 		{
 
       const Object *owner = getObject();
@@ -193,7 +206,15 @@ UpdateSleepTime AutoDepositUpdate::update()
 
 
         Color color = getObject()->getControllingPlayer()->getPlayerColor() | GameMakeColor( 0, 0, 0, 230 );
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+			  AuthoritativeServer::setFloatingTextSource( owner );
+			  if( TheMoneyTextRecorder != nullptr )
+				  TheMoneyTextRecorder( moneyAmount, owner->getControllingPlayer(), FALSE );
+#endif
 			  TheInGameUI->addFloatingText( moneyString, &pos, color );
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+			  AuthoritativeServer::setFloatingTextSource( nullptr );
+#endif
       }
 		}
 	}

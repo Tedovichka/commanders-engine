@@ -35,6 +35,7 @@
 #define DEFINE_LOCO_Z_NAMES
 #define DEFINE_LOCO_APPEARANCE_NAMES
 
+#include "Common/GameRules.h"
 #include "Common/INI.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/PartitionManager.h"
@@ -58,6 +59,17 @@ static const Real DONUT_DISTANCE=4.0*PATHFIND_CELL_SIZE_F;
 LocomotorStore *TheLocomotorStore = nullptr;					///< the Locomotor store definition
 
 const Real BIGNUM = 99999.0f;
+
+/// A taxiing jet's slide onto its goal in the last cell moves at least this far a frame, see moveTowardsPositionTaxi
+static const Real TAXI_MIN_SLIDE = 0.08f;
+
+// The flight of missiles with the rule ShotFlight, see moveTowardsPositionThrust.
+static const Real ARC_LOOKAHEAD_FRAMES = 4.0f;
+static const Real ARC_ARRIVE_RUN = 0.5f;				///< The curve of a cruise missile ends in a dive of sixty degrees: the cosine
+static const Real ARC_ARRIVE_DROP = 0.8660254f;	///< and the sine
+static const Real ARC_LEAVE_HANDLE = 0.6f;			///< The handles of the curve as shares of the distance left
+static const Real ARC_ARRIVE_HANDLE = 0.3f;
+static const Real INTERCEPT_EPSILON = 0.0001f;
 
 static const char *const TheLocomotorPriorityNames[] =
 {
@@ -217,6 +229,64 @@ static Real tryToOrientInThisDirection3D(Object* obj, Real maxTurnRate, const Ve
 		obj->setTransformMatrix( &newXform );
 	}
 	return relAngle;
+}
+
+//-------------------------------------------------------------------------------------------------
+// TheSuperHackers @feature tedovichka 30/12/2026 The rule ShotFlight (GameRules.h), from Zero Hour Reforged: the turn of this frame
+// that keeps a projectile on the circle through its goal that its nose is a tangent of. The circle turns through twice the angle
+// between nose and goal over its length, so a step turns 2 * step * sin(angle) / distance, the same each frame while the goal stands.
+// Past a right angle, where only the meeting point of a moving victim lies, a loop of that diameter brings the nose round. The step
+// that arrives points straight at the goal.
+static Real calcArcTurnToGoal(const Vector3& nose, const Vector3& toGoal, Real step)
+{
+	const Real dist = toGoal.Length();
+	if (step >= dist)
+		return BIGNUM;
+
+	const Real cosine = Vector3::Dot_Product(nose, toGoal) / (nose.Length() * dist);
+	const Real sine = (cosine > 0.0f) ? WWMath::Sqrt(max(0.0f, 1.0f - sqr(cosine))) : 1.0f;
+	return 2.0f * step * sine / dist;
+}
+
+//-------------------------------------------------------------------------------------------------
+// Where a projectile that flies straight at that speed meets a victim that keeps its velocity, from the projectile: the smallest
+// time t > 0 with |toVictim + velocity * t| = speed * t. One that it never catches is aimed at directly.
+static Coord3D interceptOffset(const Coord3D& toVictim, const Coord3D& velocity, Real speed)
+{
+	const Real a = sqr(velocity.x) + sqr(velocity.y) + sqr(velocity.z) - sqr(speed);
+	const Real b = 2.0f * (toVictim.x * velocity.x + toVictim.y * velocity.y + toVictim.z * velocity.z);
+	const Real c = sqr(toVictim.x) + sqr(toVictim.y) + sqr(toVictim.z);
+	Real frames = -1.0f;
+	if (WWMath::Fabs(a) < INTERCEPT_EPSILON)
+	{
+		if (b < 0.0f)
+			frames = -c / b;
+	}
+	else if (b * b - 4.0f * a * c >= 0.0f)
+	{
+		const Real root = WWMath::Sqrt(b * b - 4.0f * a * c);
+		const Real one = (-b - root) / (2.0f * a), other = (-b + root) / (2.0f * a);
+		frames = min(one, other) > 0.0f ? min(one, other) : max(one, other);
+	}
+	if (frames <= 0.0f)
+		return toVictim;
+
+	Coord3D offset;
+	offset.x = toVictim.x + velocity.x * frames;
+	offset.y = toVictim.y + velocity.y * frames;
+	offset.z = toVictim.z + velocity.z * frames;
+	return offset;
+}
+
+//-------------------------------------------------------------------------------------------------
+// A locked projectile goes straight at what flies, which is nearly as fast and which no arc closes on, and at a goal behind its nose,
+// where the arc would pass under the ground.
+static Bool projectileChasesStraight(Object* obj, const Vector3& toGoal)
+{
+	const Object* victim = obj->getAI() != nullptr ? obj->getAI()->getGoalObject() : nullptr;
+	if (victim != nullptr && victim->isAboveTerrain())
+		return TRUE;
+	return Vector3::Dot_Product(obj->getTransformMatrix()->Get_X_Vector(), toGoal) <= 0.0f;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -751,6 +821,13 @@ Locomotor::Locomotor(const LocomotorTemplate* tmpl)
 	m_offsetIncrement = (PI/40) * (GameLogicRandomValueReal(0.8f, 1.2f)/m_template->m_wanderLengthFactor);
 	setFlag(OFFSET_INCREASING, GameLogicRandomValue(0,1));
 	m_donutTimer = TheGameLogic->getFrame()+DONUT_TIME_DELAY_SECONDS*LOGICFRAMES_PER_SECOND;
+	m_yawRate = 0.0f;
+	m_driveAccelX = 0.0f;
+	m_driveAccelY = 0.0f;
+	m_driveSpeed = 0.0f;
+	m_driveFrame = 0;
+	m_diveDistance = 0.0f;
+	m_chaseOffset.zero();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -774,6 +851,13 @@ Locomotor::Locomotor(const Locomotor& that)
 	m_preferredHeightDamping = that.m_preferredHeightDamping;
 	m_angleOffset = that.m_angleOffset;
 	m_offsetIncrement = that.m_offsetIncrement;
+	m_yawRate = that.m_yawRate;
+	m_driveAccelX = that.m_driveAccelX;
+	m_driveAccelY = that.m_driveAccelY;
+	m_driveSpeed = that.m_driveSpeed;
+	m_driveFrame = that.m_driveFrame;
+	m_diveDistance = that.m_diveDistance;
+	m_chaseOffset = that.m_chaseOffset;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -795,6 +879,13 @@ Locomotor& Locomotor::operator=(const Locomotor& that)
 #endif
 		m_preferredHeight = that.m_preferredHeight;
 		m_preferredHeightDamping = that.m_preferredHeightDamping;
+		m_yawRate = that.m_yawRate;
+		m_driveAccelX = that.m_driveAccelX;
+		m_driveAccelY = that.m_driveAccelY;
+		m_driveSpeed = that.m_driveSpeed;
+		m_driveFrame = that.m_driveFrame;
+	m_diveDistance = that.m_diveDistance;
+	m_chaseOffset = that.m_chaseOffset;
 	}
 	return *this;
 }
@@ -815,12 +906,14 @@ void Locomotor::crc( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Xfer method
 	* Version Info:
-	* 1: Initial version */
+	* 1: Initial version
+	* 3: The eased motion, only with the rule UnitMotion */
 // ------------------------------------------------------------------------------------------------
 void Locomotor::xfer( Xfer *xfer )
 {
 	// version
-	const XferVersion currentVersion = 2;
+	// Version 3 with the rule UnitMotion: the eased motion. Version 4 with the rule ShotFlight: where a missile dives.
+	const XferVersion currentVersion = GameRules::has(GameRules::SHOT_FLIGHT) ? 4 : GameRules::has(GameRules::UNIT_MOTION) ? 3 : 2;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -844,6 +937,18 @@ void Locomotor::xfer( Xfer *xfer )
 	xfer->xferReal(&m_preferredHeightDamping);
 	xfer->xferReal(&m_angleOffset);
 	xfer->xferReal(&m_offsetIncrement);
+
+	if (version >= 3) {
+		xfer->xferReal(&m_yawRate);
+		xfer->xferReal(&m_driveAccelX);
+		xfer->xferReal(&m_driveAccelY);
+		xfer->xferReal(&m_driveSpeed);
+		xfer->xferUnsignedInt(&m_driveFrame);
+	}
+
+	if (version >= 4) {
+		xfer->xferReal(&m_diveDistance);
+	}
 
 }
 
@@ -915,6 +1020,26 @@ Real Locomotor::getMaxTurnRate(BodyDamageType condition) const
 		turn *= TURN_FACTOR;	// monster turning ability
 
 	return turn;
+}
+
+//-------------------------------------------------------------------------------------------------
+Real Locomotor::getMaxTurnRate(BodyDamageType condition, const Object* obj) const
+{
+	const Real GROUND_TURN_FACTOR = 1.5f;
+	const Real GROUND_MIN_TURN_RATE = 100.0f * PI / 180.0f / LOGICFRAMES_PER_SECOND;
+
+	Real turn = getMaxTurnRate(condition);
+	if (!isGroundDrive(obj))
+		return turn;
+
+	// One factor for the healthy and the damaged vehicle, so that the damaged one still turns slower. Rate 0 cannot turn.
+	const Bool healthy = IS_CONDITION_BETTER(condition, TheGlobalData->m_movementPenaltyDamageState);
+	const Real rate = healthy ? m_template->m_maxTurnRate : m_template->m_maxTurnRateDamaged;
+	Real factor = GROUND_TURN_FACTOR;
+	if (m_template->m_maxTurnRate > 0.0f && m_template->m_maxTurnRate * factor < GROUND_MIN_TURN_RATE)
+		factor = GROUND_MIN_TURN_RATE / m_template->m_maxTurnRate;
+	turn = min(rate * factor, m_maxTurnRate);
+	return getFlag(ULTRA_ACCURATE) ? turn * 2 : turn;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -990,8 +1115,10 @@ void Locomotor::locoUpdate_moveTowardsAngle(Object* obj, Real goalAngle)
 	{
 		// can't stay in one place; move in the desired direction at min speed.
 		Coord3D desiredPos = *obj->getPosition();
-		desiredPos.x += Cos(goalAngle) * minSpeed * 2;
-		desiredPos.y += Sin(goalAngle) * minSpeed * 2;
+		// A jet flies straight on towards a point within its own turn, so that its point is far away.
+		const Real probe = isJet(obj) ? 1000.0f : minSpeed * 2;
+		desiredPos.x += Cos(goalAngle) * probe;
+		desiredPos.y += Sin(goalAngle) * probe;
 		// pass a huge num for "dist to goal", so that we don't think we're nearing
 		// our destination and thus slow down...
 		const Real onPathDistToGoal = 99999.0f;
@@ -1007,8 +1134,15 @@ void Locomotor::locoUpdate_moveTowardsAngle(Object* obj, Real goalAngle)
 		Coord3D desiredPos = *obj->getPosition();
 		desiredPos.x += Cos(goalAngle) * 1000.0f;
 		desiredPos.y += Sin(goalAngle) * 1000.0f;
-		PhysicsTurningType rotating = rotateTowardsPosition(obj, desiredPos);
+		PhysicsTurningType rotating = isTaxiingJet(obj) ? turnNose(obj, &desiredPos, 1.0f) : rotateTowardsPosition(obj, desiredPos);
 		physics->setTurning(rotating);
+		if (isHelicopter(obj))
+		{
+			steerHelicopter(obj, physics, 0.0f, 0.0f);
+			m_yawRate = 0.0f;
+		}
+		if (GameRules::has(GameRules::UNIT_MOTION) && m_template->m_appearance == LOCO_LEGS_TWO)
+			brakeLegs(obj, physics);
 		handleBehaviorZ(obj, physics, *obj->getPosition());
 	}
 
@@ -1018,7 +1152,7 @@ void Locomotor::locoUpdate_moveTowardsAngle(Object* obj, Real goalAngle)
 PhysicsTurningType Locomotor::rotateTowardsPosition(Object* obj, const Coord3D& goalPos, Real *relAngle)
 {
 	BodyDamageType bdt = obj->getBodyModule()->getDamageState();
-	Real turnRate = getMaxTurnRate(bdt);
+	Real turnRate = getMaxTurnRate(bdt, obj);
 
 	PhysicsTurningType rotating = rotateObjAroundLocoPivot(obj, goalPos, turnRate, relAngle);
 	return rotating;
@@ -1040,12 +1174,33 @@ void Locomotor::setPhysicsOptions(Object* obj)
 	physics->setExtraFriction(m_template->m_extra2DFriction + extraExtraFriction);
 	physics->setAllowAirborneFriction(getApply2DFrictionWhenAirborne());	// you'd think we wouldn't want friction in the air, but it's needed for realistic behavior.
 	physics->setStickToGround(getStickToGround()); // walking guys aren't allowed to catch huge (or even small) air.
+
+	if (GameRules::has(GameRules::UNIT_MOTION))
+	{
+		const Bool flies = isHelicopter(obj) || isJet(obj);
+		physics->setMotiveSteersSideways(flies);
+		if (!flies && !isTaxiingJet(obj) && m_template->m_appearance != LOCO_LEGS_TWO)
+		{
+			m_yawRate = 0.0f;
+			m_driveAccelX = 0.0f;
+			m_driveAccelY = 0.0f;
+		}
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
-void Locomotor::locoUpdate_moveTowardsPosition(Object* obj, const Coord3D& goalPos,
-																							 Real onPathDistToGoal, Real desiredSpeed, Bool *blocked)
+void Locomotor::locoUpdate_moveTowardsPosition(Object* obj, const Coord3D& chasedPos,
+																							 Real onPathDistToGoal, Real desiredSpeed, Bool *blocked, const MoveOptions& options)
 {
+	// The offset is for this move alone, so that a locomotor that the set switches away from carries none into a later one.
+	const Bool shotFlight = GameRules::has(GameRules::SHOT_FLIGHT);
+	Coord3D goalPos = chasedPos;
+	if (shotFlight)
+	{
+		goalPos.add(m_chaseOffset);
+		m_chaseOffset.zero();
+	}
+
 	setFlag(MAINTAIN_POS_IS_VALID, false);
 
 	BodyDamageType bdt = obj->getBodyModule()->getDamageState();
@@ -1146,7 +1301,7 @@ void Locomotor::locoUpdate_moveTowardsPosition(Object* obj, const Coord3D& goalP
 	if (*blocked)
 	{
 		physics->scrubVelocity2D(desiredSpeed); // stop if we are about to run into the blocking object.
-		Real turnRate = getMaxTurnRate(obj->getBodyModule()->getDamageState());
+		Real turnRate = getMaxTurnRate(obj->getBodyModule()->getDamageState(), obj);
 		if (m_template->m_wanderWidthFactor == 0.0f)
 		{
 			*blocked = (TURN_NONE != rotateObjAroundLocoPivot(obj, goalPos, turnRate));
@@ -1174,23 +1329,32 @@ void Locomotor::locoUpdate_moveTowardsPosition(Object* obj, const Coord3D& goalP
 		switch (m_template->m_appearance)
 		{
 			case LOCO_LEGS_TWO:
-					moveTowardsPositionLegs(obj, physics, goalPos, onPathDistToGoal, desiredSpeed);
+					if (GameRules::has(GameRules::UNIT_MOTION))
+						moveTowardsPositionEasedLegs(obj, physics, goalPos, onPathDistToGoal, desiredSpeed);
+					else
+						moveTowardsPositionLegs(obj, physics, goalPos, onPathDistToGoal, desiredSpeed);
 					break;
 			case LOCO_CLIMBER:
 					moveTowardsPositionClimb(obj, physics, goalPos, onPathDistToGoal, desiredSpeed);
 					break;
 			case LOCO_WHEELS_FOUR:
 			case LOCO_MOTORCYCLE:
-					moveTowardsPositionWheels(obj, physics, goalPos, onPathDistToGoal, desiredSpeed);
+					if (isTaxiingJet(obj))
+						moveTowardsPositionTaxi(obj, physics, goalPos, onPathDistToGoal, desiredSpeed, options);
+					else
+						moveTowardsPositionWheels(obj, physics, goalPos, onPathDistToGoal, desiredSpeed);
 					break;
 			case LOCO_TREADS:
 					moveTowardsPositionTreads(obj, physics, goalPos, onPathDistToGoal, desiredSpeed);
 					break;
 			case LOCO_HOVER:
-					moveTowardsPositionHover(obj, physics, goalPos, onPathDistToGoal, desiredSpeed);
+					moveTowardsPositionHover(obj, physics, goalPos, onPathDistToGoal, desiredSpeed, options);
 					break;
 			case LOCO_WINGS:
-					moveTowardsPositionWings(obj, physics, goalPos, onPathDistToGoal, desiredSpeed);
+					if (isJet(obj))
+						moveTowardsPositionJet(obj, physics, goalPos, onPathDistToGoal, desiredSpeed);
+					else
+						moveTowardsPositionWings(obj, physics, goalPos, onPathDistToGoal, desiredSpeed);
 					break;
 			case LOCO_THRUST:
 					moveTowardsPositionThrust(obj, physics, goalPos, onPathDistToGoal, desiredSpeed);
@@ -1205,6 +1369,13 @@ void Locomotor::locoUpdate_moveTowardsPosition(Object* obj, const Coord3D& goalP
 	handleBehaviorZ(obj, physics, goalPos);
 	// Objects that are braking don't follow the normal physics, so they end up at their destination exactly.
 	obj->setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_BRAKING ), getFlag(IS_BRAKING) );
+
+	// The slide onto the goal belongs to the frames in which physics leaves the position alone, and that is the flag of this
+	// frame. By the last one, a vehicle stood for a frame when it began to brake, and drove and slid in the first of an order.
+	const Bool taxiing = isTaxiingJet(obj);
+	const Bool groundDrive = isGroundDrive(obj);
+	if (groundDrive || taxiing)
+		wasBraking = getFlag(IS_BRAKING);
 
 	if (wasBraking)
 	{
@@ -1222,8 +1393,17 @@ void Locomotor::locoUpdate_moveTowardsPosition(Object* obj, const Coord3D& goalP
 				vel = MIN_VEL;
 			if (vel > dist)
 				vel = dist;	// do not overcompensate!
+			if (shotFlight && dist > 0.001f && !holdsHeightToLock() && !projectileChasesStraight(obj, Vector3(dx, dy, dz)))
+			{
+				// Along the nose, which moveTowardsPositionThrust turns on an arc, so that the path has no kink at the lock.
+				Vector3 nose = obj->getTransformMatrix()->Get_X_Vector();
+				nose.Normalize();
+				pos.x += nose.X * vel;
+				pos.y += nose.Y * vel;
+				pos.z += nose.Z * vel;
+			}
 			// Normalize.
-			if (dist > 0.001f)
+			else if (dist > 0.001f)
 			{
 				dist = 1.0f / dist;
 				dx *= dist;
@@ -1240,9 +1420,12 @@ void Locomotor::locoUpdate_moveTowardsPosition(Object* obj, const Coord3D& goalP
 			// Normalize.
 			if (dist > 0.001f)
 			{
-				Real vel = WWMath::Fabs(physics->getForwardSpeed2D());
-				if (vel < MIN_VEL)
-					vel = MIN_VEL;
+				Real vel = WWMath::Fabs(groundDrive ? physics->getRetailForwardSpeed2D() : physics->getForwardSpeed2D());
+				if (isHelicopter(obj))
+					vel = WWMath::Sqrt(sqr(physics->getVelocity()->x) + sqr(physics->getVelocity()->y));
+				const Real minVel = taxiing ? TAXI_MIN_SLIDE : MIN_VEL;
+				if (vel < minVel)
+					vel = minVel;
 				if (vel > dist)
 					vel = dist;	// do not overcompensate!
 				dist = 1.0f / dist;
@@ -1258,12 +1441,25 @@ void Locomotor::locoUpdate_moveTowardsPosition(Object* obj, const Coord3D& goalP
 }
 
 //-------------------------------------------------------------------------------------------------
+/// How many times faster a ground vehicle drives where it stands: with the rule UnitMotion half as fast again on a road.
+static Real getRoadSpeedFactor(const Object *obj)
+{
+	const Real ROAD_SPEED_FACTOR = 1.5f;
+	if (!GameRules::has(GameRules::UNIT_MOTION) || obj->isKindOf(KINDOF_AIRCRAFT) || obj->getLayer() != LAYER_GROUND)
+		return 1.0f;
+	return TheAI->pathfinder()->isOnRoad(obj->getPosition()) ? ROAD_SPEED_FACTOR : 1.0f;
+}
+
+//-------------------------------------------------------------------------------------------------
 void Locomotor::moveTowardsPositionTreads(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed)
 {
 
 	// sanity, we cannot use desired speed that is greater than our max speed we are capable of moving at
 	BodyDamageType bdt = obj->getBodyModule()->getDamageState();
-	Real maxSpeed = getMaxSpeedForCondition(bdt);
+	const Real roadSpeedFactor = getRoadSpeedFactor(obj);
+	const Bool groundDrive = isGroundDrive(obj);
+	Real maxSpeed = getMaxSpeedForCondition(bdt) * roadSpeedFactor;
+	desiredSpeed *= roadSpeedFactor;
 	if( desiredSpeed > maxSpeed )
 		desiredSpeed = maxSpeed;
 
@@ -1295,12 +1491,18 @@ void Locomotor::moveTowardsPositionTreads(Object* obj, PhysicsBehavior *physics,
 
 
 	Real goalSpeed = (1.0f - angleCoeff) * desiredSpeed;
+	if (groundDrive)
+	{
+		// It rolls through a turn, slower the tighter it is, and stands to pivot for a hairpin only.
+		const Real PIVOT_ANGLE = PI * 0.75f;
+		goalSpeed = (1.0f - min(1.0f, (Real)WWMath::Fabs(relAngle) / PIVOT_ANGLE)) * desiredSpeed;
+	}
 
 
 //	if (speed < m_minTurnSpeed)
 //		speed = m_minTurnSpeed;
 
-	Real actualSpeed = physics->getForwardSpeed2D();
+	Real actualSpeed = groundDrive ? physics->getRetailForwardSpeed2D() : physics->getForwardSpeed2D();
 	Real slowDownTime = actualSpeed / getBraking();
 	Real slowDownDist = (actualSpeed/1.50f) * slowDownTime;
 
@@ -1323,7 +1525,7 @@ void Locomotor::moveTowardsPositionTreads(Object* obj, PhysicsBehavior *physics,
 	{
 		m_brakingFactor = slowDownDist/onPathDistToGoal;
 		m_brakingFactor *= m_brakingFactor;
-		if (m_brakingFactor>MAX_BRAKING_FACTOR) {
+		if (m_brakingFactor>MAX_BRAKING_FACTOR || (groundDrive && onPathDistToGoal <= 0.0f)) {
 			m_brakingFactor = MAX_BRAKING_FACTOR;
 		}
 		if (slowDownDist>onPathDistToGoal) {
@@ -1375,8 +1577,10 @@ void Locomotor::moveTowardsPositionTreads(Object* obj, PhysicsBehavior *physics,
 void Locomotor::moveTowardsPositionWheels(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed)
 {
 	BodyDamageType bdt = obj->getBodyModule()->getDamageState();
-	Real maxSpeed = getMaxSpeedForCondition(bdt);
-	Real maxTurnRate = getMaxTurnRate(bdt);
+	const Real roadSpeedFactor = getRoadSpeedFactor(obj);
+	Real maxSpeed = getMaxSpeedForCondition(bdt) * roadSpeedFactor;
+	desiredSpeed *= roadSpeedFactor;
+	Real maxTurnRate = getMaxTurnRate(bdt, obj);
 	Real maxAcceleration = getMaxAcceleration(bdt);
 
 	// sanity, we cannot use desired speed that is greater than our max speed we are capable of moving at
@@ -1403,7 +1607,7 @@ void Locomotor::moveTowardsPositionWheels(Object* obj, PhysicsBehavior *physics,
 	}
 
 
-	Real actualSpeed = physics->getForwardSpeed2D();
+	Real actualSpeed = isGroundDrive(obj) ? physics->getRetailForwardSpeed2D() : physics->getForwardSpeed2D();
 	Bool do3pointTurn = false;
 #if 1
 	if (actualSpeed==0.0f) {
@@ -1977,10 +2181,13 @@ void Locomotor::moveTowardsPositionWings(Object* obj, PhysicsBehavior *physics, 
 }
 
 //-------------------------------------------------------------------------------------------------
-void Locomotor::moveTowardsPositionHover(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed)
+void Locomotor::moveTowardsPositionHover(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed, const MoveOptions& options)
 {
 	// handle the 2D component.
-	moveTowardsPositionOther(obj, physics, goalPos, onPathDistToGoal, desiredSpeed);
+	if (isHelicopter(obj))
+		moveTowardsPositionHelicopter(obj, physics, goalPos, onPathDistToGoal, desiredSpeed, options);
+	else
+		moveTowardsPositionOther(obj, physics, goalPos, onPathDistToGoal, desiredSpeed);
 
 	// Only hover locomotors care about their OverWater special effects.  (OverWater also affects speed, so this is not a client thing)
 	Coord3D newPosition = *obj->getPosition();
@@ -2005,11 +2212,27 @@ void Locomotor::moveTowardsPositionHover(Object* obj, PhysicsBehavior *physics, 
 }
 
 //-------------------------------------------------------------------------------------------------
-void Locomotor::moveTowardsPositionThrust(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed)
+void Locomotor::moveTowardsPositionThrust(Object* obj, PhysicsBehavior *physics, const Coord3D& chasedPos, Real onPathDistToGoal, Real desiredSpeed)
 {
 	BodyDamageType bdt = obj->getBodyModule()->getDamageState();
 
 	Real maxForwardSpeed = getMaxSpeedForCondition(bdt);
+
+	// TheSuperHackers @feature tedovichka 30/12/2026 The rule ShotFlight (GameRules.h): a missile that has not locked yet flies to
+	// where its victim on the ground will be, so that it comes to the lock in front of what drives across.
+	const Bool shotFlight = GameRules::has(GameRules::SHOT_FLIGHT) && obj->isKindOf(KINDOF_PROJECTILE);
+	Coord3D goalPos = chasedPos;
+	const Object* victim = shotFlight && obj->getAI() != nullptr ? obj->getAI()->getGoalObject() : nullptr;
+	if (victim != nullptr && victim->getPhysics() != nullptr && !victim->isAboveTerrain() && !obj->getStatusBits().test(OBJECT_STATUS_BRAKING))
+	{
+		const Coord3D toVictim = goalPos - *obj->getPosition();
+		Coord3D flatVelocity = *victim->getPhysics()->getVelocity();
+		flatVelocity.z = 0.0f;
+		const Coord3D meeting = interceptOffset(toVictim, flatVelocity, maxForwardSpeed);
+		goalPos.x += meeting.x - toVictim.x;
+		goalPos.y += meeting.y - toVictim.y;
+	}
+
 	desiredSpeed = clamp(getMinSpeed(), desiredSpeed, maxForwardSpeed);
 	Real actualForwardSpeed = physics->getForwardSpeed3D();
 
@@ -2028,7 +2251,28 @@ void Locomotor::moveTowardsPositionThrust(Object* obj, PhysicsBehavior *physics,
 
 	//out of the handleBehaviorZ() function
 	Coord3D pos = *obj->getPosition();
-	if( m_preferredHeight != 0.0f && !getFlag(PRECISE_Z_POS) )
+	const Real distToGoal2D = WWMath::Sqrt(sqr(goalPos.x - pos.x) + sqr(goalPos.y - pos.y));
+	if( m_preferredHeight != 0.0f && !getFlag(PRECISE_Z_POS) && shotFlight && !holdsHeightToLock() )
+	{
+		// A cruise missile flies one smooth curve from where it is, leaving the way it goes and arriving in a dive, and aims a few
+		// frames ahead on it. The curve is drawn again each frame, so it never asks for a sudden turn.
+		const Real speed = physics->getVelocityMagnitude();
+		const Real lookAhead = ARC_LOOKAHEAD_FRAMES * speed;
+		const Real dist = WWMath::Sqrt(sqr(goalPos.x - pos.x) + sqr(goalPos.y - pos.y) + sqr(goalPos.z - pos.z));
+		if (dist > lookAhead && distToGoal2D > 0.001f && speed > 0.001f)
+		{
+			const Coord3D* velocity = physics->getVelocity();
+			const Real leave = dist * ARC_LEAVE_HANDLE / speed;
+			const Real arrive = dist * ARC_ARRIVE_HANDLE;
+			const Real arriveRun = arrive * ARC_ARRIVE_RUN / distToGoal2D;
+			const Real t = lookAhead / dist, u = 1.0f - t;
+			const Real b0 = u * u * u, b1 = 3.0f * u * u * t, b2 = 3.0f * u * t * t, b3 = t * t * t;
+			localGoalPos.x = b0 * pos.x + b1 * (pos.x + velocity->x * leave) + b2 * (goalPos.x - (goalPos.x - pos.x) * arriveRun) + b3 * goalPos.x;
+			localGoalPos.y = b0 * pos.y + b1 * (pos.y + velocity->y * leave) + b2 * (goalPos.y - (goalPos.y - pos.y) * arriveRun) + b3 * goalPos.y;
+			localGoalPos.z = b0 * pos.z + b1 * (pos.z + velocity->z * leave) + b2 * (goalPos.z + ARC_ARRIVE_DROP * arrive) + b3 * goalPos.z;
+		}
+	}
+	else if( m_preferredHeight != 0.0f && !getFlag(PRECISE_Z_POS) && !(holdsHeightToLock() && distToGoal2D < m_diveDistance) )
 	{
 		// If we have a preferred flight height, and we haven't been told explicitly to ignore it...
 		Real surfaceHt =  getSurfaceHtAtPt(pos.x, pos.y);
@@ -2081,7 +2325,25 @@ void Locomotor::moveTowardsPositionThrust(Object* obj, PhysicsBehavior *physics,
 				// we are at target.
 				adjust = false;
 			}
-			maxTurnRate = 3*maxTurnRate;
+			else if (shotFlight && !holdsHeightToLock() && !projectileChasesStraight(obj, vel))
+			{
+				// The locked missile moves along its nose, so this turn is the path that it flies. It bends towards where a moving
+				// victim will be. Flat: an aircraft held at its height carries a climb in its velocity.
+				const Real step = max(physics->getVelocityMagnitude(), (Real)MIN_VEL);
+				if (victim != nullptr && victim->getPhysics() != nullptr && step < vel.Length())
+				{
+					Coord3D toVictim, flatVelocity = *victim->getPhysics()->getVelocity();
+					toVictim.set(vel.X, vel.Y, vel.Z);
+					flatVelocity.z = 0.0f;
+					const Coord3D meeting = interceptOffset(toVictim, flatVelocity, step);
+					vel.Set(meeting.x, meeting.y, meeting.z);
+				}
+				maxTurnRate = calcArcTurnToGoal(forwardDir, vel, step);
+			}
+			else
+			{
+				maxTurnRate = 3*maxTurnRate;
+			}
 		}
 #ifdef USE_ZDIR_DAMPING
 		if (zDirDamping != 0.0f)
@@ -2107,6 +2369,17 @@ void Locomotor::moveTowardsPositionThrust(Object* obj, PhysicsBehavior *physics,
 
 		Vector3 accelVec = thrustDir * maxAccel - curVel * damping;
 		//DEBUG_LOG(("accel %f (max %f) vel %f (max %f) damping %f",accelVec.Length(),maxAccel,curVel.Length(),maxForwardSpeed,damping));
+
+		// A missile turns without losing speed. The damping that caps its top speed pulled against the whole velocity while the
+		// thrust pointed off it, so that each turn braked it.
+		const Real curSpeed = curVel.Length();
+		if (shotFlight && forwardSpeedDelta >= 0.0f && curSpeed > 0.0f)
+		{
+			const Vector3 velDir = curVel / curSpeed;
+			const Real alongVel = Vector3::Dot_Product(accelVec, velDir);
+			if (alongVel < 0.0f)
+				accelVec -= velDir * alongVel;
+		}
 
 		Real mass = physics->getMass();
 
@@ -2413,6 +2686,8 @@ Bool Locomotor::handleBehaviorZ(Object* obj, PhysicsBehavior *physics, const Coo
 					Bool surfaceRel = (m_template->m_behaviorZ == Z_SURFACE_RELATIVE_HEIGHT);
 					Real surfaceHt = surfaceRel ? getSurfaceHtAtPt(pos.x, pos.y) : 0.0f;
 					Real preferredHeight = m_preferredHeight + (surfaceRel ? surfaceHt : 0);
+					if (surfaceRel && isJet(obj))
+						preferredHeight = m_preferredHeight + getJetSurfaceHtAhead(physics, pos, surfaceHt);
 					if (getFlag(PRECISE_Z_POS))
 						preferredHeight = goalPos.z;
 
@@ -2536,6 +2811,9 @@ Bool Locomotor::locoUpdate_maintainCurrentPosition(Object* obj)
 
 	m_donutTimer = TheGameLogic->getFrame()+DONUT_TIME_DELAY_SECONDS*LOGICFRAMES_PER_SECOND;
 	setFlag(IS_BRAKING, false);
+	// The status goes with the flag, or the next order begins with a slide on top of the drive. A missile keeps its own.
+	if (GameRules::has(GameRules::UNIT_MOTION) && !obj->isKindOf(KINDOF_PROJECTILE))
+		obj->clearStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_BRAKING ) );
 	PhysicsBehavior *physics = obj->getPhysics();
 	if (physics == nullptr)
 	{
@@ -2555,15 +2833,23 @@ Bool Locomotor::locoUpdate_maintainCurrentPosition(Object* obj)
 			requiresConstantCalling = TRUE;
 			break;
 		case LOCO_LEGS_TWO:
-			maintainCurrentPositionLegs(obj, physics);
-			requiresConstantCalling = FALSE;
-			break;
 		case LOCO_CLIMBER:
+			if (GameRules::has(GameRules::UNIT_MOTION))
+			{
+				physics->setTurning(TURN_NONE);
+				requiresConstantCalling = brakeLegs(obj, physics);
+				break;
+			}
 			maintainCurrentPositionLegs(obj, physics);
 			requiresConstantCalling = FALSE;
 			break;
 		case LOCO_WHEELS_FOUR:
 		case LOCO_MOTORCYCLE:
+			if (isTaxiingJet(obj))
+			{
+				requiresConstantCalling = maintainCurrentPositionTaxi(obj, physics);
+				break;
+			}
 			maintainCurrentPositionWheels(obj, physics);
 			requiresConstantCalling = FALSE;
 			break;
@@ -2606,7 +2892,11 @@ void Locomotor::maintainCurrentPositionWings(Object* obj, PhysicsBehavior *physi
 {
 	DEBUG_ASSERTCRASH(getFlag(MAINTAIN_POS_IS_VALID), ("invalid maintain pos"));
 	physics->setTurning(TURN_NONE);
-	if (physics->isMotive() && obj->isAboveTerrain())	// no need to stop something that isn't moving (or is just sitting on the ground)
+	if (physics->isMotive() && obj->isAboveTerrain() && isJet(obj))
+	{
+		maintainCurrentPositionJet(obj, physics);
+	}
+	else if (physics->isMotive() && obj->isAboveTerrain())	// no need to stop something that isn't moving (or is just sitting on the ground)
 	{
 
 			// aim for the spot on the opposite side of the circle.
@@ -2644,6 +2934,13 @@ void Locomotor::maintainCurrentPositionWings(Object* obj, PhysicsBehavior *physi
 void Locomotor::maintainCurrentPositionHover(Object* obj, PhysicsBehavior *physics)
 {
 	physics->setTurning(TURN_NONE);
+	if (isHelicopter(obj))
+	{
+		physics->setTurning(turnNose(obj, nullptr, 1.0f));
+		if (physics->isMotive())
+			steerHelicopter(obj, physics, 0.0f, 0.0f);
+		return;
+	}
 	if (physics->isMotive())	// no need to stop something that isn't moving.
 	{
 		DEBUG_ASSERTCRASH(m_template->m_minSpeed == 0.0f, ("HOVER should always have zero minSpeeds (otherwise, they WING)"));
@@ -2694,6 +2991,612 @@ void Locomotor::maintainCurrentPositionOther(Object* obj, PhysicsBehavior *physi
 		physics->scrubVelocity2D(0); // stop.
 	}
 
+}
+
+//-------------------------------------------------------------------------------------------------
+// TheSuperHackers @feature tedovichka 30/12/2026 The motion of Zero Hour Reforged by Olcay Seygan, for the rule UnitMotion
+// (GameRules.h): soldiers, helicopters, jets and taxiing jets ease into turns, starts and stops. The rates and times are that
+// mod's, so that its units move here as they do there. Tanks, cars and bikes keep the drives above, with its turn rates, its
+// roads and its speed through turns. All speeds are per logic frame.
+//-------------------------------------------------------------------------------------------------
+
+//-------------------------------------------------------------------------------------------------
+Bool Locomotor::isGroundDrive(const Object* obj) const
+{
+	const LocomotorAppearance appearance = m_template->m_appearance;
+	return GameRules::has(GameRules::UNIT_MOTION)
+		&& (appearance == LOCO_TREADS || appearance == LOCO_WHEELS_FOUR || appearance == LOCO_MOTORCYCLE)
+		&& !obj->isKindOf(KINDOF_AIRCRAFT);
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool Locomotor::isHelicopter(const Object* obj) const
+{
+	return GameRules::has(GameRules::UNIT_MOTION)
+		&& m_template->m_appearance == LOCO_HOVER
+		&& BitIsSet(m_template->m_surfaces, LOCOMOTORSURFACE_AIR)
+		&& obj->isKindOf(KINDOF_AIRCRAFT)
+		&& !obj->isEffectivelyDead();
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool Locomotor::isJet(const Object* obj) const
+{
+	if (!GameRules::has(GameRules::UNIT_MOTION) || m_template->m_appearance != LOCO_WINGS)
+		return FALSE;
+	const AIUpdateInterface *ai = obj->getAI();
+	return obj->isKindOf(KINDOF_AIRCRAFT) && !obj->isEffectivelyDead() && ai != nullptr && ai->getJetAIUpdate() != nullptr;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool Locomotor::isTaxiingJet(const Object* obj) const
+{
+	return GameRules::has(GameRules::UNIT_MOTION) && m_template->m_appearance == LOCO_WHEELS_FOUR && obj->isKindOf(KINDOF_AIRCRAFT);
+}
+
+//-------------------------------------------------------------------------------------------------
+/**
+	Moves the turn rate towards the one that closes a heading error, by at most yawAccel a frame: as fast as maxRate allows, and
+	still slow enough to wind down onto the heading. The result is the turn of this frame.
+*/
+Real Locomotor::easeYaw(Real error, Real maxRate, Real yawAccel)
+{
+	const Real rate = min(min(WWMath::Sqrt(2.0f * yawAccel * WWMath::Fabs(error)), maxRate), WWMath::Fabs(error));
+	const Real change = (error < 0.0f ? -rate : rate) - m_yawRate;
+	m_yawRate += clamp(-yawAccel, change, yawAccel);
+	return m_yawRate;
+}
+
+//-------------------------------------------------------------------------------------------------
+/// Turns by a given amount about the pivot of rotateObjAroundLocoPivot, and about the middle in a slide onto the goal.
+void Locomotor::turnObjAroundLocoPivot(Object* obj, Real amount)
+{
+	const Real offset = getFlag(IS_BRAKING) ? 0.0f : getTurnPivotOffset();
+	if (offset == 0.0f)
+	{
+		obj->setOrientation(normalizeAngle(obj->getOrientation() + amount));
+		return;
+	}
+
+	const Real pivotDist = offset * obj->getGeometryInfo().getBoundingCircleRadius();
+	const Coord3D *dir = obj->getUnitDirectionVector2D();
+	const Real pivotX = obj->getPosition()->x + dir->x * pivotDist;
+	const Real pivotY = obj->getPosition()->y + dir->y * pivotDist;
+
+	Matrix3D mtx;
+	Matrix3D tmp(1);
+	tmp.Translate(pivotX, pivotY, 0);
+	tmp.In_Place_Pre_Rotate_Z(amount);
+	tmp.Translate(-pivotX, -pivotY, 0);
+	mtx.mul(tmp, *obj->getTransformMatrix());
+	obj->setTransformMatrix(&mtx);
+}
+
+//-------------------------------------------------------------------------------------------------
+/**
+	Turns by yaw and carries the speed along the nose round with it: feet and tyres grip. The velocity itself is turned, since
+	a force would come after the sideways friction and be counted as speed in the next turn.
+*/
+void Locomotor::turnWithVelocity(Object* obj, PhysicsBehavior *physics, Real yaw)
+{
+	if (yaw == 0.0f)
+	{
+		physics->setTurning(TURN_NONE);
+		return;
+	}
+	const Coord3D before = *obj->getUnitDirectionVector2D();
+	turnObjAroundLocoPivot(obj, yaw);
+	Coord3D change = PhysicsBehavior::calcTurnedVelocity(*physics->getVelocity(), before, *obj->getUnitDirectionVector2D());
+	change.sub(*physics->getVelocity());
+	physics->addVelocityTo(&change);
+	Coord3D none;
+	none.zero();
+	physics->applyMotiveForce(&none);	// also makes physics forget the speed that it had worked out
+	physics->setTurning(yaw > 0.0f ? TURN_POSITIVE : TURN_NEGATIVE);
+}
+
+//-------------------------------------------------------------------------------------------------
+// Soldiers
+//-------------------------------------------------------------------------------------------------
+static const Real LEGS_YAW_EASE_FRAMES = 2.0f;	///< Frames for a turn on the move to wind up to the turn rate, or back down
+static const Real LEGS_STOP_FRAMES = 3.0f;			///< A soldier stops from top speed in this many frames, whatever his braking
+
+Real Locomotor::getLegsStopDecel(const Object* obj) const
+{
+	return max(getMaxSpeedForCondition(obj->getBodyModule()->getDamageState()) / LEGS_STOP_FRAMES, getBraking());
+}
+
+//-------------------------------------------------------------------------------------------------
+/// Takes some of the walk off, along whatever line it is on. TRUE while some is left.
+Bool Locomotor::brakeLegs(Object* obj, PhysicsBehavior *physics)
+{
+	m_yawRate = 0.0f;
+	if (!physics->isMotive())
+		return FALSE;
+	const Coord3D *vel = physics->getVelocity();
+	const Real speed = WWMath::Sqrt(sqr(vel->x) + sqr(vel->y)) - getLegsStopDecel(obj);
+	physics->scrubVelocity2D(max(speed, 0.0f));
+	return speed > 0.0f;
+}
+
+//-------------------------------------------------------------------------------------------------
+/// The turn winds up and down, the walk goes round with the nose, and the speed follows the cosine of what is left to turn.
+void Locomotor::moveTowardsPositionEasedLegs(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed)
+{
+	const Coord3D *pos = obj->getPosition();
+	if (getIsDownhillOnly() && pos->z < goalPos.z)
+		return;
+
+	const BodyDamageType bdt = obj->getBodyModule()->getDamageState();
+	const Real maxAcceleration = getMaxAcceleration(bdt);
+	desiredSpeed = min(desiredSpeed, getMaxSpeedForCondition(bdt));
+
+	const Real dx = goalPos.x - pos->x;
+	const Real dy = goalPos.y - pos->y;
+	const Real actualSpeed = physics->getForwardSpeed2D();
+	Real desiredAngle = WWMath::Atan2(dy, dx);
+
+	if (m_template->m_wanderWidthFactor != 0.0f)
+	{
+		// The wander of moveTowardsPositionLegs.
+		const Real angleLimit = PI/8 * m_template->m_wanderWidthFactor;
+		if (getFlag(OFFSET_INCREASING))
+		{
+			m_angleOffset += m_offsetIncrement*actualSpeed;
+			if (m_angleOffset > angleLimit)
+				setFlag(OFFSET_INCREASING, false);
+		}
+		else
+		{
+			m_angleOffset -= m_offsetIncrement*actualSpeed;
+			if (m_angleOffset < -angleLimit)
+				setFlag(OFFSET_INCREASING, true);
+		}
+		desiredAngle = normalizeAngle(desiredAngle+m_angleOffset);
+	}
+
+	// Right on the goal its bearing is rounding noise.
+	const Bool onGoal = WWMath::Fabs(dx) < 0.1f && WWMath::Fabs(dy) < 0.1f;
+	const Real relAngle = onGoal ? 0.0f : stdAngleDiff(desiredAngle, obj->getOrientation());
+	const Real turnRate = getMaxTurnRate(bdt);
+	turnWithVelocity(obj, physics, easeYaw(relAngle, turnRate, turnRate / LEGS_YAW_EASE_FRAMES));
+
+	Real goalSpeed = max(desiredSpeed * Cos(relAngle), 0.0f);
+	const Real stopDecel = getLegsStopDecel(obj);
+	if (!getFlag(NO_SLOW_DOWN_AS_APPROACHING_DEST))
+		goalSpeed = min(goalSpeed, WWMath::Sqrt(2.0f * stopDecel * onPathDistToGoal));
+	goalSpeed = max(goalSpeed, getMinSpeed());
+
+	const Real speedDelta = goalSpeed - actualSpeed;
+	if (speedDelta != 0.0f)
+	{
+		const Real force = physics->getMass() * clamp(-stopDecel, speedDelta, maxAcceleration);
+		const Coord3D *dir = obj->getUnitDirectionVector2D();
+		Coord3D push;
+		push.x = force * dir->x;
+		push.y = force * dir->y;
+		push.z = 0.0f;
+		physics->applyMotiveForce(&push);
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Helicopters
+//-------------------------------------------------------------------------------------------------
+static const Real HELICOPTER_STOP_EASE_FRAMES = 6.0f;		///< The braking of a planned stop fades out over about this many frames
+static const Real HELICOPTER_YAW_EASE_FRAMES = 10.0f;		///< Frames for the nose to wind up to the turn rate, or back down
+static const Real HELICOPTER_ACCEL_EASE_FRAMES = 5.0f;	///< Frames for the pull to build up from nothing to all of it
+static const Real HELICOPTER_VELOCITY_FRAMES = 4.0f;		///< An error of the velocity is asked back over about this many frames
+/// A stop is planned this many frames of travel early, for the braking to build up in
+static const Real HELICOPTER_STOP_LEAD_FRAMES = HELICOPTER_ACCEL_EASE_FRAMES * 0.5f + HELICOPTER_VELOCITY_FRAMES;
+
+/**
+	Swings the nose towards a point, or lets the swing die away without one: the turn winds up to rateShare of the turn rate and
+	winds down onto the heading. A taxiing jet on its parking spot turns this way as well.
+*/
+PhysicsTurningType Locomotor::turnNose(Object* obj, const Coord3D *toward, Real rateShare)
+{
+	const Real turnRate = getMaxTurnRate(obj->getBodyModule()->getDamageState());
+	const Real angle = obj->getOrientation();
+	Real error = 0.0f;
+	if (toward != nullptr)
+		error = stdAngleDiff(WWMath::Atan2(toward->y - obj->getPosition()->y, toward->x - obj->getPosition()->x), angle);
+
+	if (easeYaw(error, turnRate * rateShare, turnRate / HELICOPTER_YAW_EASE_FRAMES) == 0.0f)
+		return TURN_NONE;
+	obj->setOrientation(normalizeAngle(angle + m_yawRate));
+	return m_yawRate > 0.0f ? TURN_POSITIVE : TURN_NEGATIVE;
+}
+
+//-------------------------------------------------------------------------------------------------
+/**
+	Eases the 2D velocity of a helicopter towards the wanted one. The pull is no harder than its acceleration, or its braking
+	while that slows it, and no harder than it can wind down from in the error that is left; and it changes by a share of the
+	acceleration a frame, so that a start, a stop or a change of direction builds up and dies away.
+*/
+void Locomotor::steerHelicopter(Object* obj, PhysicsBehavior *physics, Real wantX, Real wantY)
+{
+	const Real maxAccel = getMaxAcceleration(obj->getBodyModule()->getDamageState());
+	const Real jerk = maxAccel / HELICOPTER_ACCEL_EASE_FRAMES;
+	const Coord3D *vel = physics->getVelocity();
+
+	const Real errX = wantX - vel->x;
+	const Real errY = wantY - vel->y;
+	Real ax = errX / HELICOPTER_VELOCITY_FRAMES;
+	Real ay = errY / HELICOPTER_VELOCITY_FRAMES;
+	const Real ask = WWMath::Sqrt(ax*ax + ay*ay);
+	const Real unwind = WWMath::Sqrt(2.0f * jerk * WWMath::Sqrt(errX*errX + errY*errY));
+	const Real limit = min((ax * vel->x + ay * vel->y < 0.0f) ? getBraking() : maxAccel, unwind);
+	if (ask > limit)
+	{
+		ax *= limit / ask;
+		ay *= limit / ask;
+	}
+
+	Real changeX = ax - m_driveAccelX;
+	Real changeY = ay - m_driveAccelY;
+	const Real change = WWMath::Sqrt(changeX*changeX + changeY*changeY);
+	if (change > jerk)
+	{
+		changeX *= jerk / change;
+		changeY *= jerk / change;
+	}
+	m_driveAccelX += changeX;
+	m_driveAccelY += changeY;
+	if (m_driveAccelX == 0.0f && m_driveAccelY == 0.0f)
+		return;
+
+	Coord3D force;
+	force.x = physics->getMass() * m_driveAccelX;
+	force.y = physics->getMass() * m_driveAccelY;
+	force.z = 0.0f;
+	physics->applyMotiveForce(&force);
+}
+
+//-------------------------------------------------------------------------------------------------
+/**
+	A helicopter flies towards its goal at the speed from which it can still stop there, whichever way it faces. Its nose is on
+	the target when its gun shoots along it, and turns into the flight otherwise, except for a short hop, and for a fight with a
+	gun that reaches its target anyway unless the goal is far.
+*/
+void Locomotor::moveTowardsPositionHelicopter(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed, const MoveOptions& options)
+{
+	const Real HOP_DIST = 40.0f;
+	const Real FIGHTING_TURN_SECONDS = 3.0f;
+	const Real FIGHTING_TURN_MIN_DIST = 400.0f;
+	const Real TOO_CLOSE_TO_AIM = 1.0f;
+	const Real TURN_SHARE_FROM_HOVER = 0.5f;	// the turn into the flight gets faster with the flight
+
+	const BodyDamageType bdt = obj->getBodyModule()->getDamageState();
+	const Real maxSpeed = getMaxSpeedForCondition(bdt);
+	desiredSpeed = min(desiredSpeed, maxSpeed);
+
+	const Coord3D *pos = obj->getPosition();
+	const Coord3D *vel = physics->getVelocity();
+	const Real speed = WWMath::Sqrt(sqr(vel->x) + sqr(vel->y));
+	const Real dx = goalPos.x - pos->x;
+	const Real dy = goalPos.y - pos->y;
+
+	const Coord3D *noseToward = nullptr;
+	Real rateShare = 1.0f;
+	if (options.faceTarget != nullptr)
+	{
+		if (WWMath::Fabs(options.faceTarget->x - pos->x) > TOO_CLOSE_TO_AIM || WWMath::Fabs(options.faceTarget->y - pos->y) > TOO_CLOSE_TO_AIM)
+			noseToward = options.faceTarget;
+	}
+	else
+	{
+		Bool turnsIntoFlight;
+		if (options.fighting)
+			turnsIntoFlight = onPathDistToGoal > maxSpeed * LOGICFRAMES_PER_SECOND * FIGHTING_TURN_SECONDS && onPathDistToGoal > FIGHTING_TURN_MIN_DIST;
+		else	// a turn that has begun goes on until it is over the goal
+			turnsIntoFlight = onPathDistToGoal > HOP_DIST
+				|| (m_yawRate != 0.0f && (WWMath::Fabs(dx) > TOO_CLOSE_TO_AIM || WWMath::Fabs(dy) > TOO_CLOSE_TO_AIM));
+		if (turnsIntoFlight)
+		{
+			noseToward = &goalPos;
+			if (speed < maxSpeed)
+				rateShare = TURN_SHARE_FROM_HOVER + (1.0f - TURN_SHARE_FROM_HOVER) * speed / maxSpeed;
+		}
+	}
+	physics->setTurning(turnNose(obj, noseToward, rateShare));
+
+	Real goalSpeed = desiredSpeed;
+	if (!getFlag(NO_SLOW_DOWN_AS_APPROACHING_DEST))
+	{
+		const Real distLeft = max(onPathDistToGoal - speed * HELICOPTER_STOP_LEAD_FRAMES, 0.0f);
+		const Real decel = min(2.0f * getMaxAcceleration(bdt), getBraking());
+		const Real ease = decel * HELICOPTER_STOP_EASE_FRAMES;
+		goalSpeed = min(goalSpeed, (Real)WWMath::Sqrt(2.0f * decel * distLeft + ease * ease) - ease);
+	}
+
+	const Real dist = WWMath::Sqrt(dx*dx + dy*dy);
+	if (dist > 0.001f)
+		steerHelicopter(obj, physics, dx * goalSpeed / dist, dy * goalSpeed / dist);
+	else
+		steerHelicopter(obj, physics, 0.0f, 0.0f);
+}
+
+//-------------------------------------------------------------------------------------------------
+// Jets in the air
+//-------------------------------------------------------------------------------------------------
+static const Real JET_BANK_EASE_SECONDS = 0.25f;			///< From level wings to the full bank
+static const Real JET_AIRBRAKE_SHARE = 0.25f;					///< A jet slows at this share of its acceleration, or its braking if that is more
+static const Real JET_ORBIT_CORRECTION = PI / 3.0f;		///< In a circle, a radius off it heads this far in from the tangent
+static const Real JET_TERRAIN_LOOKAHEAD_SECONDS = 2.0f;	///< It climbs for the highest ground on its way for this long
+static const Int JET_TERRAIN_SAMPLES = 8;
+
+Real Locomotor::getJetTurnRate(BodyDamageType condition) const
+{
+	const Bool healthy = IS_CONDITION_BETTER(condition, TheGlobalData->m_movementPenaltyDamageState);
+	return min(healthy ? m_template->m_maxTurnRate : m_template->m_maxTurnRateDamaged, m_maxTurnRate);
+}
+
+//-------------------------------------------------------------------------------------------------
+Real Locomotor::getJetCornerSpeed(BodyDamageType condition) const
+{
+	const Bool healthy = IS_CONDITION_BETTER(condition, TheGlobalData->m_movementPenaltyDamageState);
+	return 0.5f * (healthy ? m_template->m_maxSpeed : m_template->m_maxSpeedDamaged);
+}
+
+//-------------------------------------------------------------------------------------------------
+Real Locomotor::getJetBraking(BodyDamageType condition) const
+{
+	return max(getMaxAcceleration(condition) * JET_AIRBRAKE_SHARE, getBraking());
+}
+
+//-------------------------------------------------------------------------------------------------
+Real Locomotor::getJetSurfaceHtAhead(const PhysicsBehavior *physics, const Coord3D& pos, Real surfaceHtHere)
+{
+	const Real framesASample = JET_TERRAIN_LOOKAHEAD_SECONDS * LOGICFRAMES_PER_SECOND / JET_TERRAIN_SAMPLES;
+	const Coord3D *vel = physics->getVelocity();
+	Real highest = surfaceHtHere;
+	for (Int sample = 1; sample <= JET_TERRAIN_SAMPLES; ++sample)
+		highest = max(highest, getSurfaceHtAtPt(pos.x + vel->x * framesASample * sample, pos.y + vel->y * framesASample * sample));
+	return highest;
+}
+
+//-------------------------------------------------------------------------------------------------
+/// One frame of flight: the nose turns towards a heading, eased, and the whole 2D velocity goes with it at a speed eased towards goalSpeed.
+void Locomotor::flyJet(Object* obj, PhysicsBehavior *physics, Real headingError, Real goalSpeed)
+{
+	const BodyDamageType bdt = obj->getBodyModule()->getDamageState();
+	const Coord3D *vel = physics->getVelocity();
+	const Real speed = WWMath::Sqrt(sqr(vel->x) + sqr(vel->y));
+	const Real maxRate = getJetTurnRate(bdt);
+
+	const Real rate = easeYaw(headingError, maxRate, maxRate / (JET_BANK_EASE_SECONDS * LOGICFRAMES_PER_SECOND));
+	if (rate != 0.0f)
+		obj->setOrientation(normalizeAngle(obj->getOrientation() + rate));
+	physics->setTurning(rate == 0.0f ? TURN_NONE : rate > 0.0f ? TURN_POSITIVE : TURN_NEGATIVE);
+
+	Real newSpeed;
+	if (goalSpeed > speed)
+	{
+		newSpeed = min(speed + getMaxAcceleration(bdt), goalSpeed);
+	}
+	else
+	{
+		// Above the top speed of this locomotor it coasts down from a faster one, like an Aurora after its supersonic run.
+		const Bool healthy = IS_CONDITION_BETTER(bdt, TheGlobalData->m_movementPenaltyDamageState);
+		const Bool coasts = speed > (healthy ? m_template->getActualMaxSpeed() : m_template->getActualMaxSpeedDamaged());
+		Real braking = coasts ? getBraking() : getJetBraking(bdt);
+		// Its landing asks for precision: with flaps and airbrakes it slows as fast as it speeds up.
+		if (getFlag(ULTRA_ACCURATE))
+			braking = max(braking, getMaxAcceleration(bdt));
+		newSpeed = max(speed - braking, goalSpeed);
+	}
+
+	const Coord3D *dir = obj->getUnitDirectionVector2D();
+	Coord3D force;
+	force.x = physics->getMass() * (dir->x * newSpeed - vel->x);
+	force.y = physics->getMass() * (dir->y * newSpeed - vel->y);
+	force.z = 0.0f;
+	physics->applyMotiveForce(&force);
+}
+
+//-------------------------------------------------------------------------------------------------
+/// A goal within the circle of its turn cannot be reached by turning, so that the jet flies on until it is outside and then comes round.
+void Locomotor::moveTowardsPositionJet(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed)
+{
+	const BodyDamageType bdt = obj->getBodyModule()->getDamageState();
+	const Coord3D *pos = obj->getPosition();
+	const Real dx = goalPos.x - pos->x;
+	const Real dy = goalPos.y - pos->y;
+	Real error = 0.0f;
+	if (WWMath::Fabs(dx) > 0.1f || WWMath::Fabs(dy) > 0.1f)
+		error = stdAngleDiff(WWMath::Atan2(dy, dx), obj->getOrientation());
+
+	const Coord3D *vel = physics->getVelocity();
+	const Real speed = WWMath::Sqrt(sqr(vel->x) + sqr(vel->y));
+	const Real maxRate = getJetTurnRate(bdt);
+	if (error != 0.0f && maxRate > 0.0f)
+	{
+		const Real radius = speed / maxRate;
+		const Real side = error > 0.0f ? radius : -radius;
+		const Coord3D *dir = obj->getUnitDirectionVector2D();
+		if (sqr(dx + dir->y * side) + sqr(dy - dir->x * side) < sqr(radius))
+			error = 0.0f;
+	}
+
+	Real goalSpeed = min(desiredSpeed, getMaxSpeedForCondition(bdt));
+	// The goal of an attack run is a target and no place to arrive at.
+	if (!getFlag(NO_SLOW_DOWN_AS_APPROACHING_DEST) && !obj->testStatus(OBJECT_STATUS_IS_ATTACKING)
+			&& onPathDistToGoal < calcSlowDownDist(speed, getMinSpeed(), getJetBraking(bdt)))
+		goalSpeed = min(goalSpeed, getMinSpeed());
+
+	flyJet(obj, physics, error, goalSpeed);
+}
+
+//-------------------------------------------------------------------------------------------------
+/// A true circle: it steers for the tangent and some way in or out, so that it banks once and holds the bank.
+void Locomotor::maintainCurrentPositionJet(Object* obj, PhysicsBehavior *physics)
+{
+	Real radius = m_template->m_circlingRadius;
+	if (radius == 0.0f)
+		radius = calcMinTurnRadius(obj->getBodyModule()->getDamageState(), nullptr);
+	const Real side = radius > 0.0f ? -1.0f : 1.0f;	// a positive radius circles clockwise
+	radius = WWMath::Fabs(radius);
+
+	const Real dx = obj->getPosition()->x - m_maintainPos.x;
+	const Real dy = obj->getPosition()->y - m_maintainPos.y;
+	const Real dist = WWMath::Sqrt(dx*dx + dy*dy);
+	Real error = 0.0f;
+	if (dist > 1.0f && radius > 0.0f)
+	{
+		const Real off = clamp(-1.0f, (dist - radius) / radius, 1.0f);
+		error = stdAngleDiff(WWMath::Atan2(dy, dx) + side * (PI / 2.0f + JET_ORBIT_CORRECTION * off), obj->getOrientation());
+	}
+	flyJet(obj, physics, error, getMinSpeed());
+}
+
+//-------------------------------------------------------------------------------------------------
+// Jets on their wheels
+//-------------------------------------------------------------------------------------------------
+static const Real TAXI_ACCEL_EASE_FRAMES = 6.0f;			///< Frames for the pull along the nose to build up to all of it
+static const Real TAXI_BRAKE_EASE_FRAMES = 3.0f;			///< The same for braking
+static const Real TAXI_VELOCITY_FRAMES = 4.0f;				///< An error of the speed is asked back over about this many frames
+static const Real TAXI_STOP_EASE_FRAMES = 4.0f;				///< The braking of a planned stop fades out over about this many frames
+static const Real TAXI_STOP_LEAD_FRAMES = TAXI_BRAKE_EASE_FRAMES + TAXI_VELOCITY_FRAMES;	///< A stop or corner is planned this early
+static const Real TAXI_PLAN_DECEL_SHARE = 0.85f;			///< A planned stop brakes this much less hard than the jet can
+static const Real TAXI_TRAFFIC_BRAKE = 2.0f;					///< And braking for traffic so many times harder
+static const Real TAXI_STOP_SECONDS = 0.8f;						///< It stops from top speed in no more than this, whatever its braking
+static const Real TAXI_YAW_EASE_FRAMES = 6.0f;				///< Frames for a turn to wind up to the turn rate, or back down
+static const Real TAXI_BEND_COS = 0.985f;							///< A gentler bend than 10 degrees is driven at full speed
+static const Real TAXI_CORNER_GRIP = 0.5f;						///< The share of its braking that the tyres hold sideways
+static const Real TAXI_RADIUS_BODY_LENGTHS = 0.75f;		///< The circle of its nose wheel
+static const Real TAXI_TIGHT_RADIUS_BODY_LENGTHS = 0.3f;	///< And the one of a crawl, for a goal within that circle
+
+Real Locomotor::getTaxiTurnRadius(const Object* obj) const
+{
+	return TAXI_RADIUS_BODY_LENGTHS * 2.0f * obj->getGeometryInfo().getMajorRadius();
+}
+
+//-------------------------------------------------------------------------------------------------
+Real Locomotor::getTaxiStopDecel(BodyDamageType condition) const
+{
+	return max(getMaxSpeedForCondition(condition) / (TAXI_STOP_SECONDS * LOGICFRAMES_PER_SECOND), getBraking());
+}
+
+//-------------------------------------------------------------------------------------------------
+/// Eases the speed along the nose towards the wanted one. What a bump added since the last frame is taken back out at once.
+void Locomotor::driveTaxi(Object* obj, PhysicsBehavior *physics, Real wantSpeed, Real accel, Real decel)
+{
+	Real speed = physics->getForwardSpeed2D();
+	const UnsignedInt now = TheGameLogic->getFrame();
+	Real shove = 0.0f;
+	if (m_driveFrame + 1 == now)
+	{
+		shove = speed - m_driveSpeed;
+		speed = m_driveSpeed;
+	}
+	const Real wanted = (wantSpeed - speed) / TAXI_VELOCITY_FRAMES;
+	const Bool slowing = (speed > 0.0f && wanted < 0.0f) || (speed < 0.0f && wanted > 0.0f);
+	const Real limit = slowing ? decel : accel;
+	const Real jerk = slowing ? decel / TAXI_BRAKE_EASE_FRAMES : accel / TAXI_ACCEL_EASE_FRAMES;
+	m_driveAccelX += clamp(-jerk, clamp(-limit, wanted, limit) - m_driveAccelX, jerk);
+
+	const Real next = speed + m_driveAccelX;
+	if ((speed >= 0.0f && next < 0.0f) || (speed <= 0.0f && wantSpeed <= 0.0f && next > 0.0f))
+		m_driveAccelX = -speed;	// it never rolls through a stop
+	m_driveSpeed = speed + m_driveAccelX;
+	m_driveFrame = now;
+	if (m_driveAccelX == shove)
+		return;
+
+	const Coord3D *dir = obj->getUnitDirectionVector2D();
+	const Real pull = physics->getMass() * (m_driveAccelX - shove);
+	Coord3D force;
+	force.x = pull * dir->x;
+	force.y = pull * dir->y;
+	force.z = 0.0f;
+	physics->applyMotiveForce(&force);
+}
+
+//-------------------------------------------------------------------------------------------------
+/**
+	The jet rolls along an arc of its nose wheel and slows for the turn it is in, for the next corner and for the end of the
+	route. A goal that this arc cannot reach is reached in a crawl round a much tighter one.
+*/
+void Locomotor::moveTowardsPositionTaxi(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed, const MoveOptions& options)
+{
+	const BodyDamageType bdt = obj->getBodyModule()->getDamageState();
+	const Real maxSpeed = getMaxSpeedForCondition(bdt);
+	desiredSpeed = min(desiredSpeed, maxSpeed);
+	const Real turnRate = getMaxTurnRate(bdt);
+	const Real decel = getTaxiStopDecel(bdt);
+	const Real planDecel = decel * TAXI_PLAN_DECEL_SHARE;
+	const Real absSpeed = WWMath::Fabs(physics->getForwardSpeed2D());
+
+	// The goal against the nose: the cosine ahead, the sine to the left. Right on it the bearing is rounding noise.
+	const Coord3D *pos = obj->getPosition();
+	const Coord3D *dir = obj->getUnitDirectionVector2D();
+	const Real dx = goalPos.x - pos->x;
+	const Real dy = goalPos.y - pos->y;
+	const Real dist = WWMath::Sqrt(dx*dx + dy*dy);
+	const Bool hasBearing = dist > 0.1f;
+	const Real goalCos = hasBearing ? (dx * dir->x + dy * dir->y) / dist : 1.0f;
+	const Real goalSin = hasBearing ? (dir->x * dy - dir->y * dx) / dist : 0.0f;
+
+	// Out of reach are the points within the circle beside it and those close behind it.
+	const Real radius = getTaxiTurnRadius(obj);
+	const Real side = goalSin < 0.0f ? -radius : radius;
+	const Bool tight = sqr(dx + dir->y * side) + sqr(dy - dir->x * side) < sqr(radius)
+		|| (goalCos < 0.0f && onPathDistToGoal < 2.0f * radius);
+
+	const Real arc = tight ? radius * TAXI_TIGHT_RADIUS_BODY_LENGTHS / TAXI_RADIUS_BODY_LENGTHS : radius;
+	const Real error = hasBearing ? (Real)WWMath::Atan2(goalSin, goalCos) : 0.0f;
+	turnWithVelocity(obj, physics, easeYaw(error, min(absSpeed / arc, turnRate), turnRate / TAXI_YAW_EASE_FRAMES));
+
+	const Real cornerSpeed = WWMath::Sqrt(TAXI_CORNER_GRIP * decel * radius);
+	const Real cornerShare = cornerSpeed < maxSpeed ? cornerSpeed / maxSpeed : 1.0f;
+	Real speed = desiredSpeed;
+	if (tight)
+	{
+		speed = min(speed, min(max(getMinTurnSpeed(), maxSpeed / 4.0f), maxSpeed));
+	}
+	else
+	{
+		speed *= cornerShare + (1.0f - cornerShare) * max(goalCos, 0.0f);
+		if (WWMath::Fabs(goalSin) > 0.01f)
+			speed = min(speed, turnRate * dist / (2.0f * (Real)WWMath::Fabs(goalSin)));
+	}
+	if (options.bendDist > 0.0f && options.bendCos < TAXI_BEND_COS)
+	{
+		const Real bendSpeed = maxSpeed * (cornerShare + (1.0f - cornerShare) * max(options.bendCos, 0.0f));
+		const Real left = max(options.bendDist - absSpeed * TAXI_STOP_LEAD_FRAMES, 0.0f);
+		speed = min(speed, (Real)WWMath::Sqrt(bendSpeed * bendSpeed + 2.0f * planDecel * left));
+	}
+	if (!getFlag(NO_SLOW_DOWN_AS_APPROACHING_DEST))
+	{
+		const Real left = max(onPathDistToGoal - absSpeed * TAXI_STOP_LEAD_FRAMES, 0.0f);
+		const Real ease = planDecel * TAXI_STOP_EASE_FRAMES;
+		speed = min(speed, (Real)WWMath::Sqrt(2.0f * planDecel * left + ease * ease) - ease);
+	}
+	driveTaxi(obj, physics, speed, getMaxAcceleration(bdt), desiredSpeed < absSpeed ? decel * TAXI_TRAFFIC_BRAKE : decel);
+
+	// The last cell is a slide onto the goal, and so is the end of a jet that still circles it after a while.
+	Bool slides = onPathDistToGoal < PATHFIND_CELL_SIZE_F;
+	if (onPathDistToGoal > DONUT_DISTANCE)
+		m_donutTimer = TheGameLogic->getFrame()+DONUT_TIME_DELAY_SECONDS*LOGICFRAMES_PER_SECOND;
+	else if (m_donutTimer < TheGameLogic->getFrame())
+		slides = TRUE;
+	setFlag(IS_BRAKING, slides);
+}
+
+//-------------------------------------------------------------------------------------------------
+/// Brakes to a stop and lets the turn wind down. TRUE while it still moves.
+Bool Locomotor::maintainCurrentPositionTaxi(Object* obj, PhysicsBehavior *physics)
+{
+	const BodyDamageType bdt = obj->getBodyModule()->getDamageState();
+	turnWithVelocity(obj, physics, easeYaw(0.0f, 0.0f, getMaxTurnRate(bdt) / TAXI_YAW_EASE_FRAMES));
+	if (physics->getForwardSpeed2D() == 0.0f)
+	{
+		m_driveAccelX = 0.0f;
+		return m_yawRate != 0.0f;
+	}
+	driveTaxi(obj, physics, 0.0f, getMaxAcceleration(bdt), getTaxiStopDecel(bdt));
+	return TRUE;
 }
 
 

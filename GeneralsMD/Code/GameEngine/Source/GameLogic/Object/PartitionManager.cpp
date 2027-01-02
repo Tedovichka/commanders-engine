@@ -58,6 +58,7 @@
 #include "Common/ActionManager.h"
 #include "Common/DiscreteCircle.h"
 #include "Common/GameEngine.h"
+#include "Common/GameRules.h"
 #include "Common/GameState.h"
 #include "Common/GameUtility.h"
 #include "Common/MessageStream.h"
@@ -71,6 +72,9 @@
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+#include "EntityState.h"
+#endif
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
@@ -83,6 +87,7 @@
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/PolygonTrigger.h"
 #include "GameLogic/Squad.h"
+#include "GameLogic/Weapon.h"
 #include "GameLogic/GhostObject.h"
 
 #include "GameClient/Line2D.h"
@@ -1148,6 +1153,7 @@ CellAndObjectIntersection::CellAndObjectIntersection()
 	m_nextCoi = nullptr;
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	m_owner = -1;
+	m_blocksSight = FALSE;
 #endif
 }
 
@@ -1219,6 +1225,11 @@ void CellAndObjectIntersection::addCoverage(PartitionCell *cell, PartitionData *
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 		cell->friend_noteCoverageChange(module);
 		cell->friend_addOwner(module->getPresenceOwner());
+		const Object *object = module->getObject();
+		m_blocksSight = GameRules::has(GameRules::BLOCKED_SIGHT) && object != nullptr
+			&& (object->isKindOf(KINDOF_STRUCTURE) || object->isKindOf(KINDOF_SHRUBBERY));
+		if (m_blocksSight)
+			ThePartitionManager->countSightBlocker(cell, 1);
 #endif
 	}
 
@@ -1242,6 +1253,9 @@ void CellAndObjectIntersection::removeAllCoverage()
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	m_cell->friend_noteCoverageChange(m_module);
 	m_cell->friend_removeOwner(m_module->getPresenceOwner());
+	if (m_blocksSight)
+		ThePartitionManager->countSightBlocker(m_cell, -1);
+	m_blocksSight = FALSE;
 #endif
 	m_cell = nullptr;
 	m_module = nullptr;
@@ -1307,6 +1321,30 @@ void PartitionCell::invalidateShroudedStatusForAllCois(Int playerIndex)
 	}
 }
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+//-----------------------------------------------------------------------------
+// TheSuperHackers @feature tedovichka 29/12/2026 The rule OrdersInFog. A cell that goes out of sight may take the last of a
+// building with it, and the player remembers the building as it is now. Shroud over all of it takes the memory away.
+void PartitionCell::updateSeenStructures( Int playerIndex, Bool wentOutOfSight )
+{
+	// The computer players go by the real thing.
+	if( ThePlayerList->getNthPlayer( playerIndex )->getPlayerType() != PLAYER_HUMAN )
+		return;
+	const Bool inSight = getShroudStatusForPlayer( playerIndex ) == CELLSHROUD_CLEAR;
+	for( CellAndObjectIntersection *coi = getFirstCoiInCell(); coi; coi = coi->getNextCoi() )
+	{
+		const PartitionData *module = coi->getModule();
+		Object *object = coi->getModule()->getObject();
+		if( object == nullptr || !object->isKindOf( KINDOF_STRUCTURE ) || object->isKindOf( KINDOF_ALWAYS_VISIBLE ) )
+			continue;
+		if( inSight || ( !module->hasCell( playerIndex, CELLSHROUD_CLEAR ) && !module->hasCell( playerIndex, CELLSHROUD_FOGGED ) ) )
+			object->forgetAsSeenBy( playerIndex );
+		else if( wentOutOfSight && !module->hasCell( playerIndex, CELLSHROUD_CLEAR ) )
+			object->rememberAsSeenBy( playerIndex );
+	}
+}
+#endif
+
 //-----------------------------------------------------------------------------
 void PartitionCell::addLooker(Int playerIndex)
 {
@@ -1332,6 +1370,10 @@ void PartitionCell::addLooker(Int playerIndex)
 #endif
 		// On an edge trigger, tell all objects to think about their shroudedness
 		invalidateShroudedStatusForAllCois( playerIndex );
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		if( GameRules::has( GameRules::ORDERS_IN_FOG ) )
+			updateSeenStructures( playerIndex, FALSE );
+#endif
 
 		if( playerIndex == rts::getObservedOrLocalPlayer()->getPlayerIndex() )
 		{
@@ -1372,6 +1414,10 @@ void PartitionCell::removeLooker(Int playerIndex)
 #endif
 		// On an edge trigger, tell all objects to think about their shroudedness
 		invalidateShroudedStatusForAllCois( playerIndex );
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		if( GameRules::has( GameRules::ORDERS_IN_FOG ) )
+			updateSeenStructures( playerIndex, TRUE );
+#endif
 
 		if( playerIndex == rts::getObservedOrLocalPlayer()->getPlayerIndex() )
 		{
@@ -1433,6 +1479,10 @@ void PartitionCell::addShrouder( Int playerIndex )
 #endif
 		// On an edge trigger, tell all objects to think about their shroudedness
 		invalidateShroudedStatusForAllCois( playerIndex );
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		if( GameRules::has( GameRules::ORDERS_IN_FOG ) )
+			updateSeenStructures( playerIndex, FALSE );
+#endif
 
 		// and update the client if we are on the local player
 		if( playerIndex == rts::getObservedOrLocalPlayer()->getPlayerIndex() )
@@ -1782,6 +1832,17 @@ void PartitionData::friend_setShroudednessPrevious(Int playerIndex, ObjectShroud
 }
 
 //-----------------------------------------------------------------------------
+Bool PartitionData::hasCell( Int playerIndex, CellShroudStatus status ) const
+{
+	for( Int i = 0; i < m_coiInUseCount; ++i )
+	{
+		if( m_coiArray[ i ].getCell()->getShroudStatusForPlayer( playerIndex ) == status )
+			return TRUE;
+	}
+	return FALSE;
+}
+
+//-----------------------------------------------------------------------------
 ObjectShroudStatus PartitionData::getShroudedStatus(Int playerIndex)
 {
 	// sanity
@@ -1796,6 +1857,20 @@ ObjectShroudStatus PartitionData::getShroudedStatus(Int playerIndex)
 		return m_shroudedness[playerIndex];
 	}
 
+	// Not kept, so that the building that stands there later is news to the enemy as any other.
+	if (m_object != nullptr && m_object->isPlanHiddenFrom(playerIndex))
+		return OBJECTSHROUD_SHROUDED;
+
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	// TheSuperHackers @feature tedovichka 29/12/2026 Before the status is kept: whoever sees the site when the work starts sees
+	// the building then for the first time.
+	const Bool blockedSight = m_object && GameRules::has(GameRules::BLOCKED_SIGHT);
+	if (blockedSight && m_object->isAwaitingBuilder()
+			&& ThePlayerList->getNthPlayer(playerIndex)->getRelationship(m_object->getTeam()) == ENEMIES)
+		return OBJECTSHROUD_SHROUDED;
+	const Bool inTheAir = blockedSight && m_object->isAirborneTarget();
+#endif
+
 #ifndef DISABLE_INVALID_PREVENTION
 	if (m_shroudedness[playerIndex] == OBJECTSHROUD_INVALID || m_shroudedness[playerIndex] == OBJECTSHROUD_INVALID_BUT_PREVIOUS_VALID)
 	{
@@ -1809,6 +1884,10 @@ ObjectShroudStatus PartitionData::getShroudedStatus(Int playerIndex)
 		CellAndObjectIntersection* coi = m_coiArray;
 		for (Int i = m_coiInUseCount; i; --i, ++coi)
 		{
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+			if( inTheAir && ThePartitionManager->isAirSeenByPlayer(coi->getCell(), playerIndex) )
+				continue;
+#endif
 			if( coi->getCell()->getShroudStatusForPlayer(playerIndex) == CELLSHROUD_SHROUDED )
 				++shroudedCells;
 			else if( coi->getCell()->getShroudStatusForPlayer(playerIndex) == CELLSHROUD_FOGGED )
@@ -2104,6 +2183,67 @@ void PartitionData::doCircleFillPrecise(Real centerX, Real centerY, Real radius)
 	}
 }
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+// -----------------------------------------------------------------------------
+/// The position as the clients get it.
+static Coord3D sentPosition(const Coord3D& pos)
+{
+	Coord3D sent;
+	sent.set(NetAuthority::dequantizePosition(NetAuthority::quantizePosition(pos.x)),
+		NetAuthority::dequantizePosition(NetAuthority::quantizePosition(pos.y)),
+		NetAuthority::dequantizePosition(NetAuthority::quantizePosition(pos.z)));
+	return sent;
+}
+
+// -----------------------------------------------------------------------------
+void PartitionData::doExactFill(GeometryType geom, Real centerX, Real centerY, Real majorRadius, Real minorRadius, Real angle)
+{
+	const Bool isBox = geom == GEOMETRY_BOX;
+	const Real c = isBox ? (Real)Cos(angle) : 1.0f;
+	const Real s = isBox ? (Real)Sin(angle) : 0.0f;
+	const Real absC = (Real)fabs(c);
+	const Real absS = (Real)fabs(s);
+	const Real boundX = isBox ? majorRadius*absC + minorRadius*absS : majorRadius;
+	const Real boundY = isBox ? majorRadius*absS + minorRadius*absC : majorRadius;
+	const Real halfCell = ThePartitionManager->getCellSize() * 0.5f;
+	// half a cell, as each axis of the box sees it
+	const Real cellReach = halfCell * (absC + absS);
+
+	Int minCellX, minCellY, maxCellX, maxCellY;
+	ThePartitionManager->worldToCell(centerX - boundX, centerY - boundY, &minCellX, &minCellY);
+	ThePartitionManager->worldToCell(centerX + boundX, centerY + boundY, &maxCellX, &maxCellY);
+
+	for (Int y = minCellY; y <= maxCellY; ++y)
+	{
+		for (Int x = minCellX; x <= maxCellX; ++x)
+		{
+			PartitionCell *cell = ThePartitionManager->getCellAt(x, y);
+			if (cell == nullptr)
+				continue;
+
+			Real cellCenterX, cellCenterY;
+			ThePartitionManager->getCellCenterPos(x, y, cellCenterX, cellCenterY);
+			if (isBox)
+			{
+				const Real dx = cellCenterX - centerX;
+				const Real dy = cellCenterY - centerY;
+				if ((Real)fabs(dx*c + dy*s) > majorRadius + cellReach || (Real)fabs(dy*c - dx*s) > minorRadius + cellReach)
+					continue;
+			}
+			else
+			{
+				const Real dx = max((Real)fabs(centerX - cellCenterX) - halfCell, 0.0f);
+				const Real dy = max((Real)fabs(centerY - cellCenterY) - halfCell, 0.0f);
+				if (sqr(dx) + sqr(dy) > sqr(majorRadius))
+					continue;
+			}
+			if (m_coiInUseCount < m_coiArrayCount)
+				m_coiArray[m_coiInUseCount++].addCoverage(cell, this);
+		}
+	}
+}
+#endif
+
 // -----------------------------------------------------------------------------
 void PartitionData::doSmallFill(
 	Real centerX,
@@ -2362,6 +2502,21 @@ void PartitionData::updateCellsTouched()
 	{
 		doSmallFill(pos.x, pos.y, majorRadius);
 	}
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	else if (GameRules::has(GameRules::BLOCKED_SIGHT))
+	{
+		if (obj && obj->isKindOf(KINDOF_STRUCTURE))
+		{
+			// As its client gets it: walls that end where a cell does cover one more or less by the last bit.
+			const Coord3D sent = sentPosition(pos);
+			doExactFill(geom, sent.x, sent.y, majorRadius, minorRadius, NetAuthority::dequantizeAngle(NetAuthority::quantizeAngle(angle)));
+		}
+		else
+		{
+			doExactFill(geom, pos.x, pos.y, majorRadius, minorRadius, angle);
+		}
+	}
+#endif
 	else
 	{
 		switch(geom)
@@ -2881,6 +3036,8 @@ PartitionManager::PartitionManager()
 	m_cellHeads = nullptr;
 	m_shownGeneration = 1;
 	m_foggedStructuresKnown = false;
+	m_queueingLooks = false;
+	m_timedRevealsChanged = 0;
 #endif
 	m_worldExtents.lo.zero();
 	m_worldExtents.hi.zero();
@@ -2947,8 +3104,8 @@ void PartitionManager::init()
 			m_worldExtents.hi.x = m_worldExtents.lo.x + 1.0f;
 		if (m_worldExtents.height() < 1.0f)
 			m_worldExtents.hi.y = m_worldExtents.lo.y + 1.0f;
-		m_cellCountX = REAL_TO_INT_CEIL(m_worldExtents.width() * m_cellSizeInv);
-		m_cellCountY = REAL_TO_INT_CEIL(m_worldExtents.height() * m_cellSizeInv);
+		m_cellCountX = wholeCells(m_worldExtents.width() * m_cellSizeInv);
+		m_cellCountY = wholeCells(m_worldExtents.height() * m_cellSizeInv);
 		m_totalCellCount = m_cellCountX * m_cellCountY;
 		m_cells = MSGNEW("PartitionManager_Cells") PartitionCell[m_totalCellCount];
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
@@ -2962,6 +3119,14 @@ void PartitionManager::init()
 		}
 		m_exploredRows.assign(static_cast<size_t>(m_cellCountY), ~static_cast<UnsignedInt64>(0));
 		noteShownForGood();
+		if (GameRules::has(GameRules::BLOCKED_SIGHT))
+		{
+			m_sightBlockers.assign(static_cast<size_t>(m_totalCellCount), 0);
+			m_airLookers.assign(static_cast<size_t>(m_totalCellCount) * MAX_PLAYER_COUNT, 0);
+		}
+		m_timedRevealsChanged = 0;
+		if (GameRules::has(GameRules::REVEAL_ATTACKERS))
+			m_timedReveals.assign(static_cast<size_t>(m_totalCellCount) * MAX_PLAYER_COUNT, 0);
 #endif
 		for (Int x = 0; x < m_cellCountX; x++)
 		{
@@ -3072,6 +3237,13 @@ void PartitionManager::shutdown()
 	delete [] m_cellHeads;
 	m_cellHeads = nullptr;
 	m_exploredRows.clear();
+	m_sightBlockers.clear();
+	m_airLookers.clear();
+	m_timedReveals.clear();
+	m_sightGround.clear();
+	m_sightLowest.clear();
+	m_sightBridges.clear();
+	m_queuedLooks.clear();
 #endif
 
 	m_cellSize = m_cellSizeInv = 0.0f;
@@ -3109,6 +3281,9 @@ void PartitionManager::update()
 			}
 		}
 		s_firstContactPass = s_contactPass + 1;
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		m_queueingLooks = true;
+#endif
 		while (m_dirtyModules)
 		{
 #ifdef INTENSE_DEBUG
@@ -3142,6 +3317,10 @@ void PartitionManager::update()
 				dirty->addPossibleCollisions(&ctList, updateEm);
 			}
 		}
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		m_queueingLooks = false;
+		runQueuedLooks();
+#endif
 
 		if (m_collisionsEnabled)
 			ctList.processContactList();
@@ -3435,6 +3614,32 @@ struct LookersOfCells
 	Int height;
 };
 
+//-----------------------------------------------------------------------------
+/// Calls visit with the index and the SightCellFlags of each cell on the map that a look with noted cells gave something of.
+template <class Visit>
+void PartitionManager::visitRevealedCells( const SightingInfo& sighting, Visit visit ) const
+{
+	Int cellCenterX, cellCenterY;
+	worldToCell( sighting.m_where.x, sighting.m_where.y, &cellCenterX, &cellCenterY );
+	const Int side = static_cast<Int>( sqrtf( static_cast<Real>( sighting.m_revealedCells.size() ) ) + 0.5f );
+	const Int cornerX = cellCenterX - side / 2;
+	const Int cornerY = cellCenterY - side / 2;
+	const Int firstX = max( cornerX, 0 );
+	const Int lastX = min( cornerX + side, m_cellCountX ) - 1;
+	const Int lastY = min( cornerY + side, m_cellCountY ) - 1;
+	for (Int y = max( cornerY, 0 ); y <= lastY; ++y)
+	{
+		const UnsignedByte *row = &sighting.m_revealedCells[static_cast<size_t>( ( y - cornerY ) * side )];
+		for (Int x = firstX; x <= lastX; ++x)
+		{
+			const UnsignedByte flags = row[x - cornerX];
+			if (flags != 0)
+				visit( y * m_cellCountX + x, flags );
+		}
+	}
+}
+
+//-----------------------------------------------------------------------------
 static void hLineTakeLookers(Int x1, Int x2, Int y, void *lookersOfCells)
 {
 	LookersOfCells *lookers = static_cast<LookersOfCells *>(lookersOfCells);
@@ -3467,6 +3672,15 @@ void PartitionManager::getShownForGood( Int playerIndex, std::vector<UnsignedByt
 	{
 		if (look.isInvalid() || (look.m_forWhom & mask) == 0)
 			return;
+		if (!look.m_revealedCells.empty())
+		{
+			visitRevealedCells( look, [&]( Int cellIndex, UnsignedByte flags )
+			{
+				if (flags & SIGHT_CELL_GROUND)
+					--lookers.count[static_cast<size_t>( cellIndex )];
+			} );
+			return;
+		}
 		// The circle of doShroudReveal.
 		Int cellCenterX, cellCenterY;
 		worldToCell( look.m_where.x, look.m_where.y, &cellCenterX, &cellCenterY );
@@ -3479,8 +3693,8 @@ void PartitionManager::getShownForGood( Int playerIndex, std::vector<UnsignedByt
 		take( *object->friend_getPartitionSighting( 0 ) );
 		take( *object->friend_getPartitionSighting( 1 ) );
 	}
-	for (std::queue<SightingInfo *> ending = m_pendingUndoShroudReveals; !ending.empty(); ending.pop())
-		take( *ending.front() );
+	for (size_t i = 0; i < m_pendingUndoShroudReveals.size(); ++i)
+		take( *m_pendingUndoShroudReveals[i] );
 
 	for (size_t i = 0; i < shown.size(); ++i)
 		shown[i] = lookers.count[i] > 0 ? 1 : 0;
@@ -4680,10 +4894,19 @@ void PartitionManager::processPendingUndoShroudRevealQueue( Bool considerTimesta
 	{
 		SightingInfo *thisInfo = m_pendingUndoShroudReveals.front();
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		if( !thisInfo->m_revealedCells.empty() )
+			applyRevealedCells( *thisInfo, FALSE );
+		else
+#endif
 		undoShroudReveal( thisInfo->m_where.x, thisInfo->m_where.y, thisInfo->m_howFar, thisInfo->m_forWhom );
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		if( thisInfo->m_isTimed )
+			countTimedReveal( *thisInfo, FALSE );
+#endif
 
 		deleteInstance(thisInfo);
-		m_pendingUndoShroudReveals.pop();
+		m_pendingUndoShroudReveals.pop_front();
 	}
 }
 
@@ -4704,7 +4927,7 @@ void PartitionManager::resetPendingUndoShroudRevealQueue()
 	{
 		SightingInfo *thisInfo = m_pendingUndoShroudReveals.front();
 		deleteInstance(thisInfo);
-		m_pendingUndoShroudReveals.pop();
+		m_pendingUndoShroudReveals.pop_front();
 	}
 }
 
@@ -4758,8 +4981,489 @@ void PartitionManager::queueUndoShroudReveal(Real centerX, Real centerY, Real ra
 	newInfo->m_forWhom = playerMask;
 	newInfo->m_data = now + TheGlobalData->m_unlookPersistDuration;
 
-	m_pendingUndoShroudReveals.push(newInfo);
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	insertUndoShroudReveal(newInfo);
+#else
+	m_pendingUndoShroudReveals.push_back(newInfo);
+#endif
 }
+
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+//-----------------------------------------------------------------------------
+void PartitionManager::queueUndoShroudReveal( SightingInfo *sighting )
+{
+	SightingInfo *newInfo = newInstance( SightingInfo );
+	newInfo->m_where = sighting->m_where;
+	newInfo->m_howFar = sighting->m_howFar;
+	newInfo->m_forWhom = sighting->m_forWhom;
+	newInfo->m_data = TheGameLogic->getFrame() + TheGlobalData->m_unlookPersistDuration;
+	newInfo->m_revealedCells.swap( sighting->m_revealedCells );
+	insertUndoShroudReveal( newInfo );
+}
+
+//-----------------------------------------------------------------------------
+/// The queue is in the order of the frames. They all wait as long as each other but for the reveals of doTimedShroudReveal.
+void PartitionManager::insertUndoShroudReveal( SightingInfo *sighting )
+{
+	std::deque<SightingInfo *>::iterator place = m_pendingUndoShroudReveals.end();
+	while( place != m_pendingUndoShroudReveals.begin() && ( *( place - 1 ) )->m_data > sighting->m_data )
+		--place;
+	m_pendingUndoShroudReveals.insert( place, sighting );
+}
+
+//-----------------------------------------------------------------------------
+void PartitionManager::doTimedShroudReveal( const Coord3D *center, Real radius, PlayerMaskType playerMask, UnsignedInt frames )
+{
+	doShroudReveal( center->x, center->y, radius, playerMask );
+
+	SightingInfo *newInfo = newInstance( SightingInfo );
+	newInfo->m_where = *center;
+	newInfo->m_howFar = radius;
+	newInfo->m_forWhom = playerMask;
+	newInfo->m_data = TheGameLogic->getFrame() + frames;
+	newInfo->m_isTimed = TRUE;
+	insertUndoShroudReveal( newInfo );
+	countTimedReveal( *newInfo, TRUE );
+}
+
+//-----------------------------------------------------------------------------
+struct TimedReveal
+{
+	UnsignedByte *counts;		///< PartitionManager::m_timedReveals
+	Int width;
+	Int height;
+	PlayerMaskType players;
+	Int step;
+};
+
+static void hLineCountTimedReveal(Int x1, Int x2, Int y, void *timedReveal)
+{
+	const TimedReveal *timed = static_cast<const TimedReveal *>(timedReveal);
+	if (y < 0 || y >= timed->height)
+		return;
+	const Int last = min(x2, timed->width - 1);
+	for (Int playerIndex = 0; playerIndex < ThePlayerList->getPlayerCount(); ++playerIndex)
+	{
+		if (!BitIsSet(timed->players, ThePlayerList->getNthPlayer(playerIndex)->getPlayerMask()))
+			continue;
+		for (Int x = max(x1, 0); x <= last; ++x)
+			timed->counts[static_cast<size_t>(y * timed->width + x) * MAX_PLAYER_COUNT + static_cast<size_t>(playerIndex)] += static_cast<UnsignedByte>(timed->step);
+		ThePartitionManager->noteExplored(y, playerIndex);
+	}
+}
+
+void PartitionManager::countTimedReveal( const SightingInfo& sighting, Bool reveal )
+{
+	if( m_timedReveals.empty() )
+		return;
+	Int cellCenterX, cellCenterY;
+	worldToCell( sighting.m_where.x, sighting.m_where.y, &cellCenterX, &cellCenterY );
+	TimedReveal timed;
+	timed.counts = &m_timedReveals[ 0 ];
+	timed.width = m_cellCountX;
+	timed.height = m_cellCountY;
+	timed.players = sighting.m_forWhom;
+	timed.step = reveal ? 1 : -1;
+	DiscreteCircle circle( cellCenterX, cellCenterY, max( worldToCellDist( sighting.m_howFar ), 1 ) );
+	circle.drawCircle( hLineCountTimedReveal, &timed );
+	for( Int playerIndex = 0; playerIndex < ThePlayerList->getPlayerCount(); ++playerIndex )
+		if( BitIsSet( sighting.m_forWhom, ThePlayerList->getNthPlayer( playerIndex )->getPlayerMask() ) )
+			m_timedRevealsChanged |= static_cast<UnsignedInt64>( 1 ) << playerIndex;
+}
+
+//-----------------------------------------------------------------------------
+/// A cell of m_sightLowest has this many cells of the partition on each side.
+static const Int SIGHT_BLOCK_CELLS = 4;
+/// A hidden cell with so many of its eight neighbours seen is seen too.
+static const Int SIGHT_GAP_SEEN_NEIGHBOURS = 6;
+
+static Int clampToCells( Int cell, Int cellCount )
+{
+	return cell < 0 ? 0 : cell >= cellCount ? cellCount - 1 : cell;
+}
+
+/// The height of a looker as its client gets it, which counts by the last bit: a hair above level ground is one ring of cells more.
+static Real sightHeightOf( const Object *looker )
+{
+	return sentPosition( *looker->getPosition() ).z;
+}
+
+//-----------------------------------------------------------------------------
+void PartitionManager::countSightBlocker( const PartitionCell *cell, Int change )
+{
+	UnsignedShort &count = m_sightBlockers[ static_cast<size_t>( cell - m_cells ) ];
+	count = static_cast<UnsignedShort>( count + change );
+}
+
+//-----------------------------------------------------------------------------
+/** The ground of each cell as a look takes it: the highest of it, or the deck of a standing bridge over it, which is ground
+	to walk on and to see. Made anew when a bridge falls or stands again. */
+void PartitionManager::updateSightGround()
+{
+	size_t bridgeCount = 0;
+	Bool same = !m_sightGround.empty();
+	for( Bridge *bridge = TheTerrainLogic->getFirstBridge(); bridge; bridge = bridge->getNext(), ++bridgeCount )
+	{
+		const std::pair<const Bridge *, Bool> now( bridge, bridge->peekBridgeInfo()->curDamageState != BODY_RUBBLE );
+		if( bridgeCount >= m_sightBridges.size() )
+			m_sightBridges.push_back( now );
+		else if( m_sightBridges[ bridgeCount ] == now )
+			continue;
+		else
+			m_sightBridges[ bridgeCount ] = now;
+		same = FALSE;
+	}
+	if( bridgeCount != m_sightBridges.size() )
+	{
+		m_sightBridges.resize( bridgeCount );
+		same = FALSE;
+	}
+	if( same )
+		return;
+
+	m_sightGround.resize( static_cast<size_t>( m_totalCellCount ) );
+	for( Int i = 0; i < m_totalCellCount; ++i )
+		m_sightGround[ static_cast<size_t>( i ) ] = m_cells[ i ].getHiTerrain();
+
+	const Real halfCell = 0.5f * m_cellSize;
+	for( Bridge *bridge = TheTerrainLogic->getFirstBridge(); bridge; bridge = bridge->getNext() )
+	{
+		if( bridge->peekBridgeInfo()->curDamageState == BODY_RUBBLE )
+			continue;
+		const Region2D *bounds = bridge->getBounds();
+		for( Int i = 0; i < m_totalCellCount; ++i )
+		{
+			Real centerX, centerY;
+			m_cells[ i ].getCellCenterPos( centerX, centerY );
+			if( centerX + halfCell < bounds->lo.x || centerX - halfCell > bounds->hi.x
+					|| centerY + halfCell < bounds->lo.y || centerY - halfCell > bounds->hi.y )
+				continue;
+			// A deck is not much wider than a cell and can miss the middle of one that it crosses.
+			Real &height = m_sightGround[ static_cast<size_t>( i ) ];
+			for( Int sample = 0; sample < 9; ++sample )
+			{
+				Coord3D at;
+				at.set( centerX + ( sample % 3 - 1 ) * halfCell, centerY + ( sample / 3 - 1 ) * halfCell, 0.0f );
+				if( bridge->isPointOnBridge( &at ) )
+					height = max( height, bridge->getBridgeHeight( &at, nullptr ) );
+			}
+		}
+	}
+
+	const Int blocksX = ( m_cellCountX + SIGHT_BLOCK_CELLS - 1 ) / SIGHT_BLOCK_CELLS;
+	const Int blocksY = ( m_cellCountY + SIGHT_BLOCK_CELLS - 1 ) / SIGHT_BLOCK_CELLS;
+	m_sightLowest.assign( static_cast<size_t>( blocksX * blocksY ), HUGE_DIST );
+	for( Int i = 0; i < m_totalCellCount; ++i )
+	{
+		Real &lowest = m_sightLowest[ static_cast<size_t>( i / m_cellCountX / SIGHT_BLOCK_CELLS * blocksX + i % m_cellCountX / SIGHT_BLOCK_CELLS ) ];
+		lowest = min( lowest, m_sightGround[ static_cast<size_t>( i ) ] );
+	}
+}
+
+//-----------------------------------------------------------------------------
+/** The top of what stands in the cell: its ground, or the roof of a building or the crown of a tree. A bridge is ground, and a
+	building that nobody works at yet is not there. */
+Real PartitionManager::sightBlockingHeight( Int cellIndex, const Object *looker, const Object *lookerContainer )
+{
+	Real height = m_sightGround[ static_cast<size_t>( cellIndex ) ];
+	if( m_sightBlockers[ static_cast<size_t>( cellIndex ) ] == 0 )
+		return height;
+
+	for( CellAndObjectIntersection *coi = m_cells[ cellIndex ].getFirstCoiInCell(); coi; coi = coi->getNextCoi() )
+	{
+		if( !coi->blocksSight() )
+			continue;
+		const Object *obj = coi->getModule()->getObject();
+		if( obj == nullptr || obj == looker || obj == lookerContainer || obj->isKindOf( KINDOF_BRIDGE ) || obj->isAwaitingBuilder() )
+			continue;
+		height = max( height, obj->getPosition()->z + obj->getGeometryInfo().getMaxHeightAbovePosition() );
+	}
+	return height;
+}
+
+//-----------------------------------------------------------------------------
+void PartitionManager::doBlockedShroudReveal( SightingInfo *sighting, const Object *looker, Real flatRange )
+{
+	// An aircraft, and who fires out of one, is as high as it flies and stands on no hill.
+	const Object *container = looker->getContainedBy();
+	const Bool flies = looker->isKindOf( KINDOF_AIRCRAFT ) || ( container != nullptr && container->isKindOf( KINDOF_AIRCRAFT ) );
+	// What moves looks again when it is in another cell itself, not when its client has it there.
+	sighting->m_where = looker->isKindOf( KINDOF_STRUCTURE ) ? sentPosition( *looker->getPosition() ) : *looker->getPosition();
+	sighting->m_where.z = sightHeightOf( looker ) + looker->getGeometryInfo().getMaxHeightAbovePosition();
+	sighting->m_howFar = flies ? flatRange : flatRange + Weapon_highGroundRangeBonus( flatRange, HUGE_DIST );
+
+	QueuedLook look;
+	look.sighting = sighting;
+	look.looker = looker;
+	look.flatRange = flatRange;
+	m_queuedLooks.push_back( look );
+	if( !m_queueingLooks )
+		runQueuedLooks();
+}
+
+//-----------------------------------------------------------------------------
+void PartitionManager::runQueuedLooks()
+{
+	if( m_queuedLooks.empty() )
+		return;
+	updateSightGround();
+	for( size_t i = 0; i < m_queuedLooks.size(); ++i )
+	{
+		findRevealedCells( m_queuedLooks[ i ] );
+		applyRevealedCells( *m_queuedLooks[ i ].sighting, TRUE );
+	}
+	m_queuedLooks.clear();
+}
+
+//-----------------------------------------------------------------------------
+/// A cell of a look, from the middle outwards: each has the one that its line of sight comes through before it.
+struct SightCell
+{
+	Int dx, dy;
+	Int here;					///< its place in the square of the look
+	Int inner;				///< that of the cell one ring further in on the line from the eye
+	Int distSquared;	///< in cells
+	Real distance;		///< in the world
+};
+
+/// minor * (major - 1) / major, rounded half away from zero: where the line from the middle crosses the next ring inwards.
+static Int scaleOneRingIn( Int minor, Int major )
+{
+	const Int halfStep = minor < 0 ? -major : major;
+	return ( 2 * minor * ( major - 1 ) + halfStep ) / ( 2 * major );
+}
+
+static void hLineRowReach( Int /*x1*/, Int x2, Int y, void *reachOfRows )
+{
+	std::vector<Int> &reach = *static_cast<std::vector<Int> *>( reachOfRows );
+	Int &row = reach[ static_cast<size_t>( y ) + reach.size() / 2 ];
+	row = max( row, x2 );
+}
+
+/** The cells within cellRadius of the circle that a look of circleRadius draws. Kept: the armies have a few ranges. */
+static const std::vector<SightCell>& sightCellsOf( Int circleRadius, Int cellRadius, Real cellSize )
+{
+	static std::map<std::pair<Int, Int>, std::vector<SightCell> > s_cells;
+	static Real s_cellSize = 0.0f;
+	if( s_cellSize != cellSize )
+	{
+		s_cells.clear();
+		s_cellSize = cellSize;
+	}
+	std::vector<SightCell> &cells = s_cells[ std::make_pair( circleRadius, cellRadius ) ];
+	if( !cells.empty() )
+		return cells;
+
+	std::vector<Int> reach( static_cast<size_t>( 2 * circleRadius + 1 ), -1 );
+	DiscreteCircle circle( 0, 0, circleRadius );
+	circle.drawCircle( hLineRowReach, &reach );
+	const Int side = 2 * cellRadius + 1;
+	for( Int ring = 0; ring <= cellRadius; ++ring )
+	{
+		for( Int dy = -ring; dy <= ring; ++dy )
+		{
+			for( Int dx = -ring; dx <= ring; ++dx )
+			{
+				if( max( abs( dx ), abs( dy ) ) != ring )
+					continue;
+				SightCell cell;
+				cell.dx = dx;
+				cell.dy = dy;
+				cell.distSquared = dx * dx + dy * dy;
+				if( abs( dx ) > reach[ static_cast<size_t>( dy + circleRadius ) ]
+						|| ( cellRadius < circleRadius && cell.distSquared > cellRadius * ( cellRadius + 1 ) ) )
+					continue;
+				cell.here = ( dy + cellRadius ) * side + dx + cellRadius;
+				Int innerX = 0;
+				Int innerY = 0;
+				if( ring > 0 && abs( dx ) >= abs( dy ) )
+				{
+					innerX = dx - ( dx < 0 ? -1 : 1 );
+					innerY = scaleOneRingIn( dy, abs( dx ) );
+				}
+				else if( ring > 0 )
+				{
+					innerY = dy - ( dy < 0 ? -1 : 1 );
+					innerX = scaleOneRingIn( dx, abs( dy ) );
+				}
+				cell.inner = ( innerY + cellRadius ) * side + innerX + cellRadius;
+				cell.distance = sqrtf( (Real)cell.distSquared ) * cellSize;
+				cells.push_back( cell );
+			}
+		}
+	}
+	return cells;
+}
+
+//-----------------------------------------------------------------------------
+/** Notes what the look sees. Ring by ring outwards each cell takes the steepest line of sight met on the way to it, so that a
+	ridge hides all behind it. The arithmetic is that of the client of the mod to the last bit, which draws its fog by it:
+	Zero Hour Reforged, PartitionManager::findRevealedCells and what it calls. */
+void PartitionManager::findRevealedCells( const QueuedLook& look )
+{
+	SightingInfo *sighting = look.sighting;
+	const Object *looker = look.looker;
+	const Object *lookerContainer = looker->getContainedBy();
+	const Real eyeZ = sighting->m_where.z;
+	const Real lookerZ = sightHeightOf( looker );
+	Int cellCenterX, cellCenterY;
+	worldToCell( sighting->m_where.x, sighting->m_where.y, &cellCenterX, &cellCenterY );
+
+	const Int circleRadius = sightCellRadius( sighting->m_howFar );
+	const Int flatCellRadius = sightCellRadius( look.flatRange );
+	const Bool stretched = sighting->m_howFar > look.flatRange;
+	Int cellRadius = circleRadius;
+	if( stretched )
+	{
+		// The furthest cells are for those far below: none, if nothing around lies so low.
+		const Int blocksX = ( m_cellCountX + SIGHT_BLOCK_CELLS - 1 ) / SIGHT_BLOCK_CELLS;
+		const Int x0 = clampToCells( cellCenterX - circleRadius, m_cellCountX ) / SIGHT_BLOCK_CELLS;
+		const Int x1 = clampToCells( cellCenterX + circleRadius, m_cellCountX ) / SIGHT_BLOCK_CELLS;
+		const Int y0 = clampToCells( cellCenterY - circleRadius, m_cellCountY ) / SIGHT_BLOCK_CELLS;
+		const Int y1 = clampToCells( cellCenterY + circleRadius, m_cellCountY ) / SIGHT_BLOCK_CELLS;
+		Real lowest = HUGE_DIST;
+		for( Int y = y0; y <= y1; ++y )
+			for( Int x = x0; x <= x1; ++x )
+				lowest = min( lowest, m_sightLowest[ static_cast<size_t>( y * blocksX + x ) ] );
+		const Real furthest = look.flatRange + Weapon_highGroundRangeBonus( look.flatRange, lookerZ - lowest );
+		cellRadius = min( circleRadius, sightCellRadius( max( look.flatRange, furthest ) ) );
+	}
+
+	const std::vector<SightCell> &cells = sightCellsOf( circleRadius, cellRadius, m_cellSize );
+	const Int side = 2 * cellRadius + 1;
+	const size_t squareCells = static_cast<size_t>( side * side );
+	static std::vector<Real> s_slope;
+	static std::vector<Real> s_steepest;
+	if( s_slope.size() < squareCells )
+	{
+		s_slope.resize( squareCells );
+		s_steepest.resize( squareCells );
+	}
+	std::vector<UnsignedByte> &revealed = sighting->m_revealedCells;
+	revealed.assign( squareCells, 0 );
+
+	const Int flatDistSquared = flatCellRadius * ( flatCellRadius + 1 );
+	Int hidden = 0;
+	for( size_t i = 0; i < cells.size(); ++i )
+	{
+		const SightCell &cell = cells[ i ];
+		if( cell.distSquared == 0 )
+		{
+			s_steepest[ cell.here ] = -FLT_MAX;
+			s_slope[ cell.here ] = -FLT_MAX;
+			revealed[ cell.here ] = SIGHT_CELL_GROUND | SIGHT_CELL_AIR;
+			continue;
+		}
+		const Int cellX = clampToCells( cellCenterX + cell.dx, m_cellCountX );
+		const Int cellY = clampToCells( cellCenterY + cell.dy, m_cellCountY );
+		const Real height = sightBlockingHeight( cellY * m_cellCountX + cellX, looker, lookerContainer );
+		const Real slope = ( height - eyeZ ) / cell.distance;
+		const Real steepest = max( s_steepest[ cell.inner ], s_slope[ cell.inner ] );
+		s_steepest[ cell.here ] = steepest;
+		s_slope[ cell.here ] = slope;
+
+		Bool seen = slope >= steepest;
+		if( seen && stretched && cell.distSquared > flatDistSquared )
+		{
+			// Only what lies lower is seen from further away.
+			const Real reach = look.flatRange + Weapon_highGroundRangeBonus( look.flatRange, lookerZ - height );
+			const Int reachCells = sightCellRadius( max( look.flatRange, reach ) );
+			seen = cell.distSquared <= reachCells * ( reachCells + 1 );
+		}
+		UnsignedByte flags = seen ? SIGHT_CELL_GROUND : 0;
+		if( cell.distSquared <= flatDistSquared )
+			flags |= SIGHT_CELL_AIR;
+		revealed[ cell.here ] = flags;
+		hidden += seen ? 0 : 1;
+	}
+	if( hidden == 0 )
+		return;
+
+	// A cell with nearly all around it seen is seen too: single cells in the fog were only noise.
+	static std::vector<Int> s_gaps;
+	s_gaps.clear();
+	for( size_t i = 0; i < cells.size(); ++i )
+	{
+		const SightCell &cell = cells[ i ];
+		if( ( revealed[ cell.here ] & SIGHT_CELL_GROUND ) || abs( cell.dx ) == cellRadius || abs( cell.dy ) == cellRadius )
+			continue;
+		Int seen = 0;
+		for( Int row = cell.here - side; row <= cell.here + side; row += side )
+			seen += ( revealed[ row - 1 ] & SIGHT_CELL_GROUND ) + ( revealed[ row ] & SIGHT_CELL_GROUND ) + ( revealed[ row + 1 ] & SIGHT_CELL_GROUND );
+		if( seen >= SIGHT_GAP_SEEN_NEIGHBOURS )
+			s_gaps.push_back( cell.here );
+	}
+	for( size_t i = 0; i < s_gaps.size(); ++i )
+		revealed[ s_gaps[ i ] ] |= SIGHT_CELL_GROUND;
+}
+
+//-----------------------------------------------------------------------------
+void PartitionManager::applyRevealedCells( const SightingInfo& sighting, Bool reveal )
+{
+	LookerPlayers players;
+	players.count = 0;
+	for( Int playerIndex = ThePlayerList->getPlayerCount() - 1; playerIndex >= 0; --playerIndex )
+	{
+		if( BitIsSet( sighting.m_forWhom, ThePlayerList->getNthPlayer( playerIndex )->getPlayerMask() ) )
+			players.indices[ players.count++ ] = playerIndex;
+	}
+	if( players.count == 0 )
+		return;
+	visitRevealedCells( sighting, [&]( Int cellIndex, UnsignedByte flags )
+	{
+		PartitionCell &cell = m_cells[ cellIndex ];
+		if( flags & SIGHT_CELL_GROUND )
+		{
+			if( reveal )
+				cell.addLookers( players.indices, players.count );
+			else
+				cell.removeLookers( players.indices, players.count );
+		}
+		if( flags & SIGHT_CELL_AIR )
+		{
+			Short *lookers = &m_airLookers[ static_cast<size_t>( cellIndex ) * MAX_PLAYER_COUNT ];
+			for( Int k = 0; k < players.count; ++k )
+			{
+				Short &count = lookers[ players.indices[ k ] ];
+				count = static_cast<Short>( count + ( reveal ? 1 : -1 ) );
+				if( count == ( reveal ? 1 : 0 ) )
+					cell.invalidateShroudedStatusForAllCois( players.indices[ k ] );
+			}
+		}
+	} );
+}
+
+//-----------------------------------------------------------------------------
+void PartitionManager::friend_recountLookers()
+{
+	std::fill( m_timedReveals.begin(), m_timedReveals.end(), static_cast<UnsignedByte>( 0 ) );
+	for( size_t i = 0; i < m_pendingUndoShroudReveals.size(); ++i )
+		if( m_pendingUndoShroudReveals[ i ]->m_isTimed )
+			countTimedReveal( *m_pendingUndoShroudReveals[ i ], TRUE );
+	if( m_airLookers.empty() )
+		return;
+	std::fill( m_airLookers.begin(), m_airLookers.end(), static_cast<Short>( 0 ) );
+	const auto count = [&]( const SightingInfo& look )
+	{
+		if( look.isInvalid() || look.m_revealedCells.empty() )
+			return;
+		visitRevealedCells( look, [&]( Int cellIndex, UnsignedByte flags )
+		{
+			if( !( flags & SIGHT_CELL_AIR ) )
+				return;
+			for( Int playerIndex = 0; playerIndex < ThePlayerList->getPlayerCount(); ++playerIndex )
+				if( BitIsSet( look.m_forWhom, ThePlayerList->getNthPlayer( playerIndex )->getPlayerMask() ) )
+					++m_airLookers[ static_cast<size_t>( cellIndex ) * MAX_PLAYER_COUNT + static_cast<size_t>( playerIndex ) ];
+		} );
+	};
+	for( Object *object = TheGameLogic->getFirstObject(); object != nullptr; object = object->getNextObject() )
+		count( *object->friend_getPartitionSighting( 0 ) );
+	for( size_t i = 0; i < m_pendingUndoShroudReveals.size(); ++i )
+		count( *m_pendingUndoShroudReveals[ i ] );
+	for( PartitionData *module = m_moduleList; module != nullptr; module = module->getNext() )
+		module->invalidateShroudedStatusForAllPlayers();
+}
+#endif
 
 //-----------------------------------------------------------------------------
 void PartitionManager::doShroudCover(Real centerX, Real centerY, Real radius, PlayerMaskType playerMask)
@@ -5364,7 +6068,7 @@ void PartitionManager::xfer( Xfer *xfer )
 			{
 				SightingInfo *newInfo = newInstance(SightingInfo);
 				xfer->xferSnapshot(newInfo);
-				m_pendingUndoShroudReveals.push(newInfo);
+				m_pendingUndoShroudReveals.push_back(newInfo);
 			}
 		}
 		else
@@ -5375,8 +6079,8 @@ void PartitionManager::xfer( Xfer *xfer )
 			{
 				SightingInfo *saveInfo = m_pendingUndoShroudReveals.front();
 				xfer->xferSnapshot(saveInfo);
-				m_pendingUndoShroudReveals.pop();
-				m_pendingUndoShroudReveals.push(saveInfo);
+				m_pendingUndoShroudReveals.pop_front();
+				m_pendingUndoShroudReveals.push_back(saveInfo);
 			}
 		}
 
@@ -5661,16 +6365,16 @@ void PartitionManager::friend_getCellState( std::vector<char>& cells, std::vecto
 	for( Int i = 0; i < m_totalCellCount; ++i )
 		m_cells[ i ].friend_getState( &cells[ bytes * static_cast<size_t>( i ) ] );
 	undo.clear();
-	std::queue<SightingInfo *> copy = m_pendingUndoShroudReveals;
-	while( !copy.empty() )
+	for( size_t i = 0; i < m_pendingUndoShroudReveals.size(); ++i )
 	{
-		const SightingInfo *info = copy.front();
-		copy.pop();
+		const SightingInfo *info = m_pendingUndoShroudReveals[ i ];
 		SavedSighting saved;
 		saved.where = info->m_where;
 		saved.howFar = info->m_howFar;
 		saved.forWhom = info->m_forWhom;
 		saved.data = info->m_data;
+		saved.cells = info->m_revealedCells;
+		saved.timed = info->m_isTimed;
 		undo.push_back( saved );
 	}
 }
@@ -5688,7 +6392,7 @@ Bool PartitionManager::friend_setCellState( const std::vector<char>& cells, cons
 	while( !m_pendingUndoShroudReveals.empty() )
 	{
 		deleteInstance( m_pendingUndoShroudReveals.front() );
-		m_pendingUndoShroudReveals.pop();
+		m_pendingUndoShroudReveals.pop_front();
 	}
 	for( size_t i = 0; i < undo.size(); ++i )
 	{
@@ -5698,7 +6402,9 @@ Bool PartitionManager::friend_setCellState( const std::vector<char>& cells, cons
 		info->m_howFar = undo[ i ].howFar;
 		info->m_forWhom = undo[ i ].forWhom;
 		info->m_data = undo[ i ].data;
-		m_pendingUndoShroudReveals.push( info );
+		info->m_revealedCells = undo[ i ].cells;
+		info->m_isTimed = undo[ i ].timed;
+		m_pendingUndoShroudReveals.push_back( info );
 	}
 	return TRUE;
 }
@@ -5983,7 +6689,11 @@ Bool PartitionFilterRejectBuildings::allow( Object *other )
 //-----------------------------------------------------------------------------
 Bool PartitionFilterFreeOfFog::allow( Object *other )
 {
-	return other->getShroudedStatus(m_comparisonIndex) == OBJECTSHROUD_CLEAR;
+	const ObjectShroudStatus status = other->getShroudedStatus(m_comparisonIndex);
+	// TheSuperHackers @feature tedovichka 29/12/2026 A building hides its own back from who stands before it, and is a target yet.
+	if (status == OBJECTSHROUD_PARTIAL_CLEAR && GameRules::has(GameRules::BLOCKED_SIGHT))
+		return TRUE;
+	return status == OBJECTSHROUD_CLEAR;
 }
 
 //-----------------------------------------------------------------------------
@@ -6866,6 +7576,8 @@ void SightingInfo::reset()
 	m_howFar = 0.0f;
 	m_forWhom = 0;
 	m_data = 0;
+	m_revealedCells.clear();
+	m_isTimed = FALSE;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -6886,13 +7598,14 @@ void SightingInfo::crc( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Xfer Method
 	* Version Info:
-	* 1: Initial version */
+	* 1: Initial version
+	* 2: The cells of a look, only with the rule BlockedSight */
 // ------------------------------------------------------------------------------------------------
 void SightingInfo::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 1;
+	XferVersion currentVersion = GameRules::has( GameRules::BLOCKED_SIGHT ) || GameRules::has( GameRules::REVEAL_ATTACKERS ) ? 2 : 1;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -6907,6 +7620,17 @@ void SightingInfo::xfer( Xfer *xfer )
 
 	// how much
 	xfer->xferUnsignedInt( &m_data );
+
+	if( version >= 2 )
+	{
+		UnsignedInt cells = static_cast<UnsignedInt>( m_revealedCells.size() );
+		xfer->xferUnsignedInt( &cells );
+		if( xfer->getXferMode() == XFER_LOAD )
+			m_revealedCells.assign( cells, 0 );
+		if( cells > 0 )
+			xfer->xferUser( &m_revealedCells[ 0 ], static_cast<Int>( cells ) );
+		xfer->xferBool( &m_isTimed );
+	}
 
 }
 

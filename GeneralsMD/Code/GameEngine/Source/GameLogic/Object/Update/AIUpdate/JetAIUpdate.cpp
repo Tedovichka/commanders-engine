@@ -53,6 +53,71 @@ const Real BIGNUM = 99999.0f;
 
 
 //-------------------------------------------------------------------------------------------------
+/**
+	TheSuperHackers @feature tedovichka 30/12/2026 The rule UnitMotion (GameRules.h), from Zero Hour Reforged: rounds the corners
+	of a taxi route into arcs, so that the jet rolls round them. The ends stay, and so does a corner that turns straight back.
+*/
+static void roundTaxiCorners(std::vector<Coord3D>& route, Real radius)
+{
+	const Real ARC_STEP = PI / 8.0f;	// a point of the route for so much of a turn
+	const Real LEG_SHARE = 0.45f;			// an arc takes no more than this of either leg beside it
+	const Real HAIRPIN = 0.01f;				// one plus the cosine of a turn this near to straight back
+
+	std::vector<Coord3D> rounded;
+	for (size_t i = 0; i < route.size(); ++i)
+	{
+		const Coord3D& corner = route[i];
+		if (i == 0 || i + 1 == route.size())
+		{
+			rounded.push_back(corner);
+			continue;
+		}
+		Coord2D in, out;
+		in.x = corner.x - route[i - 1].x;
+		in.y = corner.y - route[i - 1].y;
+		out.x = route[i + 1].x - corner.x;
+		out.y = route[i + 1].y - corner.y;
+		const Real shorterLeg = min(in.length(), out.length());
+		if (shorterLeg <= 0.0f)
+		{
+			rounded.push_back(corner);
+			continue;
+		}
+		in.normalize();
+		out.normalize();
+		const Real cross = in.x * out.y - in.y * out.x;	// positive for a turn to the left
+		const Real dot = in.x * out.x + in.y * out.y;
+		const Real turn = WWMath::Atan2(WWMath::Fabs(cross), dot);
+		if (turn < 0.5f * ARC_STEP || 1.0f + dot < HAIRPIN)
+		{
+			rounded.push_back(corner);
+			continue;
+		}
+
+		const Real halfTurnTan = WWMath::Fabs(cross) / (1.0f + dot);
+		const Real tangent = min(radius * halfTurnTan, LEG_SHARE * shorterLeg);
+		const Real arcRadius = tangent / halfTurnTan;
+		const Real side = cross > 0.0f ? 1.0f : -1.0f;
+		const Real startX = corner.x - in.x * tangent;
+		const Real startY = corner.y - in.y * tangent;
+		const Real centreX = startX - in.y * arcRadius * side;
+		const Real centreY = startY + in.x * arcRadius * side;
+		const Real startAngle = WWMath::Atan2(startY - centreY, startX - centreX);
+		const Int steps = (Int)REAL_TO_INT_CEIL(turn / ARC_STEP);
+		for (Int step = 0; step <= steps; ++step)
+		{
+			const Real angle = startAngle + side * turn * step / steps;
+			Coord3D point;
+			point.x = centreX + arcRadius * Cos(angle);
+			point.y = centreY + arcRadius * Sin(angle);
+			point.z = corner.z;
+			rounded.push_back(point);
+		}
+	}
+	route.swap(rounded);
+}
+
+//-------------------------------------------------------------------------------------------------
 enum TaxiType CPP_11(: Int)
 {
 	FROM_HANGAR,
@@ -248,6 +313,10 @@ public:
 			DEBUG_ASSERTCRASH(m_landing, ("hmm, this should never happen for taking-off things"));
 			return STATE_FAILURE;
 		}
+
+		// The runway of an airfield is the landing jet's from the moment it turns in (JetRunway::land), and until then the others'.
+		if (m_landing && GameRules::has(GameRules::UNIT_MOTION) && !jet->testStatus(OBJECT_STATUS_DECK_HEIGHT_OFFSET))
+			return STATE_SUCCESS;
 
 		if (pp->reserveRunway(jet->getID(), m_landing))
 		{
@@ -640,6 +709,20 @@ public:
 			}
 		}
 
+		if (jetAI->getCurLocomotor()->isTaxiingJet(jet))
+		{
+			std::vector<Coord3D> route;
+			for (const PathNode *node = movePath->getFirstNode(); node != nullptr; node = node->getNext())
+				route.push_back(*node->getPosition());
+			roundTaxiCorners(route, jetAI->getCurLocomotor()->getTaxiTurnRadius(jet));
+			deleteInstance(movePath);
+			movePath = newInstance(Path);
+			movePath->prependNode( &route[0], LAYER_GROUND );
+			movePath->markOptimized();
+			for (size_t i = 1; i < route.size(); ++i)
+				movePath->appendNode( &route[i], LAYER_GROUND );
+		}
+
 		m_waitingForPath = FALSE;
 		TheAI->pathfinder()->setDebugPath(movePath);
 
@@ -763,10 +846,16 @@ public:
 		{
 			loco->setMaxSpeedToMinSpeed();
 		}
+		else if (GameRules::has(GameRules::UNIT_MOTION))
+		{
+			// Full throttle; the height that JetRunway::takeOff sends it to keeps it on its wheels.
+			loco->setNoSlowDownAsApproachingDest(true);
+		}
 		else
 		{
 			loco->setMaxLift(0);
 		}
+		jetAI->friend_getApproach().beginRunway();
 		loco->setUsePreciseZPos(true);
 		loco->setUltraAccurate(true);
 		jetAI->ignoreObstacleID(jet->getProducerID());
@@ -787,7 +876,7 @@ public:
 		}
 
 		// only check this for landing; we might have already given up the reservation to the guy behind us for takeoff
-		if (m_landing)
+		if (m_landing && !(GameRules::has(GameRules::UNIT_MOTION) && !jet->testStatus(OBJECT_STATUS_DECK_HEIGHT_OFFSET)))
 		{
 			if (!pp->reserveRunway(jet->getID(), m_landing))
 			{
@@ -884,12 +973,25 @@ public:
 					TheAudio->addAudioEvent( &soundToPlay );
 				}
 			}
+
+			ParkingPlaceBehaviorInterface* pp = GameRules::has(GameRules::UNIT_MOTION) ? getPP(jet->getProducerID()) : nullptr;
+			if (pp != nullptr)
+				return JetRunway::land(*jet, *jetAI, *pp, jetAI->friend_getApproach()) == JetRunway::ARRIVED ? STATE_SUCCESS : STATE_CONTINUE;
 		}
 		else
 		{
 			ParkingPlaceBehaviorInterface* pp = getPP(jet->getProducerID());
 			if (pp)
 				pp->transferRunwayReservationToNextInLineForTakeoff(jet->getID());
+
+			if (GameRules::has(GameRules::UNIT_MOTION))
+			{
+				if (pp != nullptr)
+					return JetRunway::takeOff(*jet, *jetAI, *pp) == JetRunway::ARRIVED ? STATE_SUCCESS : STATE_CONTINUE;
+				// The airfield went under it: it flies on by its path.
+				jetAI->getCurLocomotor()->setMaxLift(BIGNUM);
+				return AIFollowPathState::update();
+			}
 
 			// TheSuperHackers @feature tedovichka 22/12/2026 Generals' rules (GameRules.h): the lift grows with the speed, to
 			// the full lift at TakeoffSpeedForMaxLift of the top speed, as Generals' JetAIUpdate has it.
@@ -946,6 +1048,8 @@ public:
 		{
 			loco->setUsePreciseZPos(false);
 			loco->setUltraAccurate(false);
+			if (GameRules::has(GameRules::UNIT_MOTION))
+				loco->setNoSlowDownAsApproachingDest(false);
 			// don't restore lift if dead -- this may fight with JetSlowDeathBehavior!
 			if (!jet->isEffectivelyDead())
 				loco->setMaxLift(BIGNUM);
@@ -1722,6 +1826,7 @@ public:
 		JetAIUpdate* jetAI = (JetAIUpdate*)jet->getAIUpdateInterface();
 
 		ParkingPlaceBehaviorInterface* pp = getPP(jet->getProducerID());
+		jetAI->friend_getApproach().beginReturn(jet->getOrientation());
 		if (pp == nullptr)
 		{
 			// nuke the producer id, since it's dead
@@ -1754,6 +1859,40 @@ public:
 		setAdjustsDestination(false);		// precision is necessary
 
 		return AIInternalMoveToState::onEnter();
+	}
+
+	// TheSuperHackers @feature tedovichka 30/12/2026 The rule UnitMotion (GameRules.h): a jet lines up with the runway on its way.
+	virtual StateReturnType update() override
+	{
+		Object* jet = getMachineOwner();
+		JetAIUpdate* jetAI = (JetAIUpdate*)jet->getAIUpdateInterface();
+		if (!GameRules::has(GameRules::UNIT_MOTION) || jetAI == nullptr)
+			return AIInternalMoveToState::update();
+		if (jet->isEffectivelyDead())
+			return STATE_FAILURE;
+
+		ParkingPlaceBehaviorInterface* pp = getPP(jet->getProducerID());
+		if (pp == nullptr)
+			return jetAI->friend_needsRunway() ? STATE_FAILURE : AIInternalMoveToState::update();
+		switch (JetRunway::comeHome(*jet, *jetAI, *pp, jetAI->friend_getApproach()))
+		{
+			case JetRunway::ARRIVED: return STATE_SUCCESS;
+			case JetRunway::FLIES: return STATE_CONTINUE;
+			default: return AIInternalMoveToState::update();
+		}
+	}
+
+	virtual void onExit( StateExitType status ) override
+	{
+		Object* jet = getMachineOwner();
+		JetAIUpdate* jetAI = jet != nullptr ? (JetAIUpdate*)jet->getAIUpdateInterface() : nullptr;
+		if (GameRules::has(GameRules::UNIT_MOTION) && jetAI != nullptr)
+		{
+			jetAI->friend_getApproach().endReturn();
+			if (jetAI->getCurLocomotor() != nullptr)
+				jetAI->getCurLocomotor()->setNoSlowDownAsApproachingDest(false);
+		}
+		AIInternalMoveToState::onExit(status);
 	}
 };
 EMPTY_DTOR(JetOrHeliReturnForLandingState)
@@ -2833,7 +2972,8 @@ void JetAIUpdate::xfer( Xfer *xfer )
 #if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 2;
 #else
-	XferVersion currentVersion = 3;
+	// Version 4, with the rule UnitMotion only: its way home.
+	XferVersion currentVersion = GameRules::has(GameRules::UNIT_MOTION) ? 4 : 3;
 #endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
@@ -2889,6 +3029,11 @@ void JetAIUpdate::xfer( Xfer *xfer )
 	if (version >= 3)
 	{
 		xfer->xferCoord3D(&m_landingPosForHelipadStuff);
+	}
+
+	if (version >= 4)
+	{
+		m_approach.xfer(xfer);
 	}
 }
 

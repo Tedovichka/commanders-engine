@@ -166,10 +166,7 @@ Bool SabotageInternetCenterCrateCollide::executeCrateBehavior( Object *other )
 
   doSabotageFeedbackFX( other, CrateCollide::SAB_VICTIM_INTERNET_CENTER );
 
-	if( other->isLocallyViewed() )
-	{
-		TheEva->setShouldPlay( EVA_BuildingSabotaged );
-	}
+	Eva::tellOwner( other, EVA_BuildingSabotaged );
 
 	//Loop through every internet center to temporarily disable the spy vision upgrades.
 	UnsignedInt frame = TheGameLogic->getFrame() + getSabotageInternetCenterCrateCollideModuleData()->m_sabotageFrames;

@@ -99,6 +99,7 @@
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/VictoryConditions.h"
 
+#include "GameClient/FXList.h"
 #include "GameNetwork/GameInfo.h"
 
 
@@ -1567,6 +1568,10 @@ void Player::repairStructure(ObjectID structureID)
 	}
 }
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+ObjectBuiltRecorder TheObjectBuiltRecorder = nullptr;
+#endif
+
 //-------------------------------------------------------------------------------------------------
 /** A unit was just created and is ready to control */
 //-------------------------------------------------------------------------------------------------
@@ -1578,6 +1583,10 @@ void Player::onUnitCreated( Object *factory, Object *unit )
 
 	// increment our scorekeeper
 	m_scoreKeeper.addObjectBuilt(unit);
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	if( TheObjectBuiltRecorder != nullptr )
+		TheObjectBuiltRecorder( this, unit );
+#endif
 
 	// ai notification callback
 	if( m_ai )
@@ -1667,6 +1676,10 @@ void Player::onStructureConstructionComplete( Object *builder, Object *structure
 	if (isRebuild == FALSE) {
 		m_scoreKeeper.addObjectBuilt(structure);
 		m_scoreKeeper.addMoneySpent(structure->getTemplate()->calcCostToBuild(this));
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		if( TheObjectBuiltRecorder != nullptr )
+			TheObjectBuiltRecorder( this, structure );
+#endif
 	}
 
 	structure->friend_adjustPowerForPlayer(TRUE);
@@ -2779,6 +2792,10 @@ void Player::doBountyForKill(const Object* killer, const Object* victim)
 		pos.zero();
 		pos.add( *killer->getPosition() );
 		pos.z += 10.0f; //add a little z to make it show up above the unit.
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		if( TheMoneyTextRecorder != nullptr )
+			TheMoneyTextRecorder( bounty, this, TRUE );
+#endif
 		TheInGameUI->addFloatingText( moneyString, &pos, GameMakeColor( 255, 255, 0, 255 ) );
 	}
 }
@@ -2902,6 +2919,15 @@ Bool Player::addScience(ScienceType science)
 
 	}
 
+	// The upgrade that a science brings (GrantsUpgrade): on every unit of the player now and later, as one that was bought.
+	const AsciiString grantedUpgradeName = TheScienceStore->getGrantedUpgradeName(science);
+	if (grantedUpgradeName.isNotEmpty())
+	{
+		const UpgradeTemplate* grantedUpgrade = TheUpgradeCenter->findUpgrade(grantedUpgradeName);
+		if (grantedUpgrade != nullptr)
+			addUpgrade(grantedUpgrade, UPGRADE_STATUS_COMPLETE);
+	}
+
 	// notify the script engine
 	TheScriptEngine->notifyOfAcquiredScience(getPlayerIndex(), science);
 
@@ -2931,11 +2957,18 @@ Bool Player::attemptToPurchaseScience(ScienceType science)
 		return false;
 	}
 
-	Int cost = TheScienceStore->getSciencePurchaseCost(science);
-	addSciencePurchasePoints(-cost);
-	addScience(science);
+	if (isTalent(science))
+	{
+		addScience(science);
+	}
+	else
+	{
+		Int cost = TheScienceStore->getSciencePurchaseCost(science);
+		addSciencePurchasePoints(-cost);
+		addScience(science);
 
-	getAcademyStats()->recordGeneralsPointsSpent( cost );
+		getAcademyStats()->recordGeneralsPointsSpent( cost );
+	}
 
 	if( ThePlayerList->getLocalPlayer() == this )
 	{
@@ -2980,6 +3013,12 @@ Bool Player::isCapableOfPurchasingScience(ScienceType science) const
 		return false;
 	}
 
+	// A talent costs no points: its rank, asked for above, and its partner decide.
+	const ScienceVec& talents = getPlayerTemplate()->getTalentSciences();
+	const Int talent = findTalentIndex(talents, science);
+	if (talent >= 0)
+		return !hasScience(talents[talent ^ 1]);
+
 	Int cost = TheScienceStore->getSciencePurchaseCost(science);
 	// purchase cost of zero means "not purchasable!"
 	if (cost == 0 || cost > getSciencePurchasePoints())
@@ -2988,6 +3027,26 @@ Bool Player::isCapableOfPurchasingScience(ScienceType science) const
 	}
 
 	return true;
+}
+
+//=============================================================================
+Bool Player::isTalent(ScienceType science) const
+{
+	return getPlayerTemplate() != nullptr && findTalentIndex(getPlayerTemplate()->getTalentSciences(), science) >= 0;
+}
+
+//=============================================================================
+Bool Player::hasTalentWaiting() const
+{
+	if (getPlayerTemplate() == nullptr)
+		return false;
+	const ScienceVec& talents = getPlayerTemplate()->getTalentSciences();
+	for (size_t i = 0; i < talents.size(); ++i)
+	{
+		if (isCapableOfPurchasingScience(talents[i]))
+			return true;
+	}
+	return false;
 }
 
 //=============================================================================
@@ -4083,6 +4142,12 @@ void Player::getCurrentSelectionAsAIGroup(AIGroup *group) {
 	if (m_currentSelection != nullptr) {
 		m_currentSelection->aiGroupFromSquad(group);
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool Player::hasSelected(const Object *object) const
+{
+	return m_currentSelection != nullptr && object != nullptr && m_currentSelection->isOnSquad(object);
 }
 
 //-------------------------------------------------------------------------------------------------

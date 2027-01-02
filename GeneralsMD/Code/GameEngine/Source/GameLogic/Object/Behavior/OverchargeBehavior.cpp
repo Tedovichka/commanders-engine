@@ -41,6 +41,9 @@
 #include "GameLogic/Module/OverchargeBehavior.h"
 #include "GameLogic/Module/PowerPlantUpdate.h"
 #include "GameClient/InGameUI.h"
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+#include "GameNetwork/AuthoritativeServer.h"
+#endif
 
 
 
@@ -125,6 +128,10 @@ UpdateSleepTime OverchargeBehavior::update()
 			// turn off the overcharge
 			enable( FALSE );
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+			if( AuthoritativeServer::isRequested() )
+				AuthoritativeServer::recordNotice( *us, NOTICE_MESSAGE_AT, "GUI:OverchargeExhausted" );
+#endif
 			// do some UI info for the local user if this is theirs
 			if( us->isLocallyControlled() )
 			{

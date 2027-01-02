@@ -30,6 +30,7 @@
 // USER INCLUDES //////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/GameRules.h"
 #include "Common/CRCDebug.h"
 #include "Common/Player.h"
 #include "Common/RandomValue.h"
@@ -99,6 +100,7 @@ ParachuteContain::ParachuteContain( Thing *thing, const ModuleData *moduleData )
 	m_pitchRate = 0;
 	m_rollRate = 0;
 	m_isLandingOverrideSet = FALSE;
+	m_crateHoldFrames = 0;
 	m_startZ = NO_START_Z;
 
 	m_landingOverride.zero();
@@ -467,6 +469,7 @@ UpdateSleepTime ParachuteContain::update()
 				draw->setInstanceMatrix(&tmp);
 			}
 
+			holdCrateOffItsSpot(rider);
 			positionContainedObjectsRelativeToContainer();
 		}
 	}
@@ -677,6 +680,34 @@ void ParachuteContain::positionContainedObjectsRelativeToContainer()
 }
 
 //-------------------------------------------------------------------------------------------------
+// TheSuperHackers @feature tedovichka 30/12/2026 The rule SupplyLines: a crate that comes down beside the place it was
+// sent to stays in the air, low, until it is over that place, ten seconds at most.
+void ParachuteContain::holdCrateOffItsSpot( Object *rider )
+{
+	if( !GameRules::has(GameRules::SUPPLY_LINES) || !m_opened || !m_isLandingOverrideSet || rider == nullptr || !rider->isKindOf( KINDOF_CRATE ) )
+		return;
+
+	const Real HOLD_HEIGHT = 20.0f;
+	const Real HOLD_RADIUS = 15.0f;
+	const UnsignedInt HOLD_FRAMES = 10 * LOGICFRAMES_PER_SECOND;
+
+	Object *parachute = getObject();
+	Coord3D position = *parachute->getPosition();
+	const Real height = rider->getHeightAboveTerrain();
+	if( m_crateHoldFrames >= HOLD_FRAMES || height >= HOLD_HEIGHT
+			|| sqr( m_landingOverride.x - position.x ) + sqr( m_landingOverride.y - position.y ) <= sqr( HOLD_RADIUS ) )
+		return;
+
+	position.z += HOLD_HEIGHT - height;
+	parachute->setPosition( &position );
+	if( PhysicsBehavior *physics = parachute->getPhysics() )
+		physics->scrubVelocityZ( 0.0f );
+	AIUpdateInterface *ai = parachute->getAI();
+	if( ai != nullptr && ai->isIdle() )
+		ai->aiMoveToPosition( &m_landingOverride, CMD_FROM_AI );
+	++m_crateHoldFrames;
+}
+
 void ParachuteContain::setOverrideDestination( const Coord3D *dest )
 {
 	// Instead of trying to float straight down, I am going to nail this spot.

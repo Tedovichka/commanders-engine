@@ -426,6 +426,14 @@ public:
 	Real getWeaponSpeed() const { return m_weaponSpeed; }
 	Real getMinWeaponSpeed() const { return m_minWeaponSpeed; }
 	Bool isScaleWeaponSpeed() const { return m_isScaleWeaponSpeed; }
+
+	// TheSuperHackers @feature tedovichka 29/12/2026 BallisticRange: the shell flies a parabola under a gravity that lands a shot
+	// of 45 degrees at WeaponSpeed this far away. From Zero Hour Reforged (github.com/olcayseygan/CnCGeneralsZH-Reforged, GPL-3.0).
+	Bool isBallistic() const { return m_ballisticRange > 0.0f && m_weaponSpeed > 0.0f; }
+	Real getBallisticGravity() const { return m_weaponSpeed * m_weaponSpeed / m_ballisticRange; }
+	Real getBallisticPeakHeight(const Coord3D& from, const Coord3D& to, ObjectID shooterID) const;	///< Over the line, in the middle of the flight
+	Real getBallisticLaunchPitch(const Coord3D& from, const Coord3D& to, ObjectID shooterID) const;
+	Real getBallisticGroundPeakHeight(const Coord3D& from, const Coord3D& to) const;	///< The least peak that clears the ground between
 	Real getWeaponRecoilAmount() const { return m_weaponRecoil; }
 	Real getMinTargetPitch() const { return m_minTargetPitch; }
 	Real getMaxTargetPitch() const { return m_maxTargetPitch; }
@@ -537,6 +545,7 @@ private:
 	Real m_weaponSpeed;											///< speed of damage travel, in dist/frame
 	Real m_minWeaponSpeed;									///< speed of damage travel, in dist/frame
 	Bool m_isScaleWeaponSpeed;							///< Scale from min to normal based on range (for lobbers)
+	Real m_ballisticRange;									///< BallisticRange, or zero
 	Real m_weaponRecoil;										///< amt of recoil caused to firer, in rads
 	Real m_minTargetPitch;									///< min pitch from source->victim allowable in order to target
 	Real m_maxTargetPitch;									///< max pitch from source->victim allowable in order to target
@@ -712,6 +721,7 @@ public:
 
 	const WeaponTemplate* getTemplate() const { return m_template; }
 	WeaponSlotType getWeaponSlot() const { return m_wslot; }
+	Int getCurBarrel() const { return m_curBarrel; }
 	AsciiString getName() const { return m_template->getName(); }
 	UnsignedInt getLastShotFrame() const { return m_lastFireFrame; }						///< frame a shot was last fired on
 	// If we are "reloading", then m_ammoInClip is a lie.  It will say full.
@@ -778,6 +788,12 @@ public:
 		Matrix3D& worldTransform,
 		Coord3D& worldPos
 	);
+
+	/// A point of its own for a shot at that object, within its body.
+	static void randomPointOnBody(const Object* victim, Coord3D& point);
+	/// A point as an offset from the object, turned with it, and back.
+	static void bodyOffsetFromPoint(const Object* victim, const Coord3D& point, Coord3D& offset);
+	static void pointFromBodyOffset(const Object* victim, const Coord3D& offset, Coord3D& point);
 
 	static void positionProjectileForLaunch(
 		Object* projectile,
@@ -931,3 +947,11 @@ private:
 
 // EXTERNALS //////////////////////////////////////////////////////////////////////////////////////
 extern WeaponStore *TheWeaponStore;
+
+// TheSuperHackers @feature tedovichka 29/12/2026 The high ground of Zero Hour Reforged. What a flat range gains from the height
+// of the source above its target: a shell at 45 degrees, up to half the range more downhill and a quarter less uphill.
+Real Weapon_highGroundRangeBonus( Real range, Real heightAboveTarget );
+/// The range against a target at that height, or against this one, for a source where it stands or at from. The range itself
+/// without the rule HighGroundRange, for aircraft and against them.
+Real Weapon_elevatedRange( const Object *source, Real range, Real targetZ, const Coord3D *from = nullptr );
+Real Weapon_elevatedRange( const Object *source, Real range, const Object *target, const Coord3D *from = nullptr );

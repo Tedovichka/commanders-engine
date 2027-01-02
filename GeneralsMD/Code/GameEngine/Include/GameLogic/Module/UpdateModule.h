@@ -259,6 +259,8 @@ public:
 	virtual void onSlaverDie( const DamageInfo *info ) = 0;
 	virtual void onSlaverDamage( const DamageInfo *info ) = 0;
 	virtual	Bool isSelfTasking() const = 0;
+	/// The rule MobFormation: my slaver got an order that was not given to me.
+	virtual void onSlaverOrdered() {}
 
 };
 
@@ -271,6 +273,8 @@ public:
 	virtual Bool projectileIsArmed() const = 0;													///< return true if the projectile is armed and ready to explode
 	virtual ObjectID projectileGetLauncherID() const = 0;								///< All projectiles need to keep track of their firer
 	virtual Bool projectileHandleCollision(Object *other) = 0;
+	// TheSuperHackers @feature tedovichka 29/12/2026 BattleRules: a shot at a point goes to where its victim on the ground will be.
+	virtual void projectileLeadVictim( const Object *victim ) {}
 	// TheSuperHackers @performance tedovichka 04/12/2026 TRUE when projectileHandleCollision() of this projectile, given any
 	// projectile of a team that is not its enemy, returns TRUE and does nothing: its detonation weapon collides with
 	// neither allies nor projectiles, and it does not fly at a projectile. FALSE when unsure.
@@ -369,6 +373,7 @@ public:
 
 	virtual void setRallyPoint( const Coord3D *pos ) = 0;				///< define a "rally point" for units to move towards
 	virtual const Coord3D *getRallyPoint() const = 0;			///< define a "rally point" for units to move towards
+	virtual void setRallyPointTarget( ObjectID target ) {}	///< the building or transport at the rally point that units get into; setRallyPoint clears it
 	virtual Bool useSpawnRallyPoint() const { return FALSE; }
 	virtual Bool getNaturalRallyPoint( Coord3D& rallyPoint, Bool offset = TRUE ) const {rallyPoint.x=rallyPoint.y=rallyPoint.z=0; return false;}	///< get the natural "rally point" for units to move towards
 	virtual Bool getExitPosition( Coord3D& exitPosition ) const {exitPosition.x=exitPosition.y=exitPosition.z=0; return false;};					///< access to the "Door" position of the production object

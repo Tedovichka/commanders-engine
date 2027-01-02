@@ -513,8 +513,12 @@ void DynamicIBAccessClass::Allocate_Sorting_Dynamic_Buffer()
 	_DynamicSortingIndexArrayInUse=true;
 
 	unsigned new_index_count=_DynamicSortingIndexArrayOffset+IndexCount;
-	WWASSERT(new_index_count<65536);
-	if (new_index_count>_DynamicSortingIndexArraySize) {
+	// TheSuperHackers @bugfix tedovichka 31/12/2026 As the array of the vertices: a full one is followed by another.
+	if (new_index_count>65535) {
+		REF_PTR_RELEASE(_DynamicSortingIndexArray);
+		_DynamicSortingIndexArraySize=65535;
+	}
+	else if (new_index_count>_DynamicSortingIndexArraySize) {
 		REF_PTR_RELEASE(_DynamicSortingIndexArray);
 		_DynamicSortingIndexArraySize=new_index_count;
 		if (_DynamicSortingIndexArraySize<DEFAULT_IB_SIZE) _DynamicSortingIndexArraySize=DEFAULT_IB_SIZE;

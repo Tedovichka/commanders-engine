@@ -30,6 +30,7 @@
 
 #include "Common/BezierSegment.h"
 #include "Common/GameCommon.h"
+#include "Common/GameRules.h"
 #include "Common/GameState.h"
 #include "Common/Player.h"
 #include "Common/ThingTemplate.h"
@@ -67,7 +68,8 @@ DumbProjectileBehaviorModuleData::DumbProjectileBehaviorModuleData() :
 	m_secondPercentIndent(0.0f),
 	m_garrisonHitKillCount(0),
 	m_garrisonHitKillFX(nullptr),
-	m_flightPathAdjustDistPerFrame(0.0f)
+	m_flightPathAdjustDistPerFrame(0.0f),
+	m_straightWhenClear(FALSE)
 {
 }
 
@@ -94,6 +96,7 @@ void DumbProjectileBehaviorModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "GarrisonHitKillFX", INI::parseFXList, nullptr, offsetof( DumbProjectileBehaviorModuleData, m_garrisonHitKillFX ) },
 
 		{ "FlightPathAdjustDistPerSecond", INI::parseVelocityReal, nullptr, offsetof( DumbProjectileBehaviorModuleData, m_flightPathAdjustDistPerFrame ) },
+		{ "StraightWhenClear", INI::parseBool, nullptr, offsetof( DumbProjectileBehaviorModuleData, m_straightWhenClear ) },
 
 
 		{ nullptr, nullptr, nullptr, 0 }
@@ -119,6 +122,8 @@ DumbProjectileBehavior::DumbProjectileBehavior( Thing *thing, const ModuleData* 
 	m_flightPathStart.zero();
 	m_flightPathEnd.zero();
 	m_currentFlightPathStep = 0;
+	m_launchSlope = 0.0f;
+	m_aimOffset.zero();
 	m_extraBonusFlags = 0;
 
   m_hasDetonated = FALSE;
@@ -365,7 +370,17 @@ void DumbProjectileBehavior::projectileFireAtObjectOrPosition( const Object *vic
 	else
 		victimPosToUse = *victimPos;
 
-	if( detWeap  &&  detWeap->isScaleWeaponSpeed() )
+	// TheSuperHackers @feature tedovichka 30/12/2026 The rule ShotFlight (GameRules.h), from Zero Hour Reforged: the shell flies to the
+	// point that the weapon chose on the victim, and leaves at its speed at any range.
+	const Bool shotFlight = GameRules::has( GameRules::SHOT_FLIGHT );
+	if( shotFlight && victim != nullptr )
+	{
+		if( !victim->isKindOf( KINDOF_BRIDGE ) )
+			victimPosToUse = *victimPos;
+		Weapon::bodyOffsetFromPoint( victim, victimPosToUse, m_aimOffset );
+	}
+
+	if( detWeap  &&  detWeap->isScaleWeaponSpeed() && !detWeap->isBallistic() && !shotFlight )
 	{
 		// Some weapons want to scale their start speed to the range
 		Real minRange = detWeap->getMinimumAttackRange();
@@ -389,6 +404,10 @@ void DumbProjectileBehavior::projectileFireAtObjectOrPosition( const Object *vic
 
 	m_flightPathStart = *getObject()->getPosition();
 	m_flightPathEnd = victimPosToUse;
+	// The shell sits on the barrel here and points where the barrel points.
+	const Vector3 barrel = getObject()->getTransformMatrix()->Get_X_Vector();
+	const Real barrelRun = WWMath::Sqrt( sqr(barrel.X) + sqr(barrel.Y) );
+	m_launchSlope = (barrelRun > 0.0f) ? barrel.Z / barrelRun : 0.0f;
 	if (!calcFlightPath(true))
 	{
 		//Can only fail if wildly incorrect points
@@ -416,6 +435,36 @@ Bool DumbProjectileBehavior::calcFlightPath(Bool recalcNumSegments)
 		return false;
 	}
 
+	// TheSuperHackers @feature tedovichka 29/12/2026 A shell under gravity (Weapon BallisticRange): the curve with its inner points
+	// at the thirds of the run is the parabola exactly, at an even pace, one sample a frame. The barrel stands at the same pitch
+	// for the middle of the target; the peak takes up the difference to where the shot lands, a quarter at most, so that the
+	// shell leaves along the barrel. The time of the flight follows from the peak. From Zero Hour Reforged
+	// (github.com/olcayseygan/CnCGeneralsZH-Reforged, GPL-3.0).
+	if( m_detonationWeaponTmpl != nullptr && m_detonationWeaponTmpl->isBallistic() )
+	{
+		const Real PEAK_HEIGHT_SHIFT_LIMIT = 0.25f;
+		const Coord3D span = controlPoints[3] - controlPoints[0];
+		Real peakHeight = m_detonationWeaponTmpl->getBallisticPeakHeight( controlPoints[0], controlPoints[3], m_launcherID );
+		const Real barrelPeakHeight = 0.25f * ( m_launchSlope * WWMath::Sqrt( sqr(span.x) + sqr(span.y) ) - span.z );
+		peakHeight = clamp( peakHeight * ( 1.0f - PEAK_HEIGHT_SHIFT_LIMIT ), barrelPeakHeight, peakHeight * ( 1.0f + PEAK_HEIGHT_SHIFT_LIMIT ) );
+		// The barrel was raised for the ridge between as well.
+		peakHeight = max( peakHeight, m_detonationWeaponTmpl->getBallisticGroundPeakHeight( controlPoints[0], controlPoints[3] ) );
+		for( Int inner = 1; inner <= 2; ++inner )
+		{
+			const Real share = inner / 3.0f;
+			controlPoints[inner].x = controlPoints[0].x + share * span.x;
+			controlPoints[inner].y = controlPoints[0].y + share * span.y;
+			controlPoints[inner].z = controlPoints[0].z + share * span.z + peakHeight * 4.0f / 3.0f;
+		}
+		if( recalcNumSegments )
+		{
+			const Real flightFrames = WWMath::Sqrt( 8.0f * max( peakHeight, 0.0f ) / m_detonationWeaponTmpl->getBallisticGravity() );
+			m_flightPathSegments = max( 1, (Int)REAL_TO_INT_CEIL( flightFrames ) ) + 1;
+		}
+		BezierSegment( controlPoints ).getSegmentPoints( m_flightPathSegments, &m_flightPath );
+		return true;
+	}
+
 	// X and Y for inner points are along the line between us, so normalize and scale a vector between us, but
 	// only use the x and y of the result
 	Vector3 targetVector;// 0 origin vector between me and him
@@ -438,6 +487,27 @@ Bool DumbProjectileBehavior::calcFlightPath(Bool recalcNumSegments)
 	highestInterveningTerrain = max( highestInterveningTerrain, controlPoints[3].z );
 	controlPoints[1].z = highestInterveningTerrain + d->m_firstHeight;
 	controlPoints[2].z = highestInterveningTerrain + d->m_secondHeight;
+
+	// TheSuperHackers @feature tedovichka 29/12/2026 StraightWhenClear: a tank's shell flies the line to its victim when no ground
+	// rises into it, and one from a barrel raised over 8 degrees above that line keeps the barrel's arc. From Zero Hour Reforged.
+	if( d->m_straightWhenClear )
+	{
+		const Real STRAIGHT_SHOT_MAX_BARREL_SLOPE = 0.1405f;
+		const Real run = WWMath::Sqrt( sqr(targetVector.X) + sqr(targetVector.Y) );
+		const Real targetSlope = run > 0.0f ? targetVector.Z / run : 0.0f;
+		if( m_launchSlope < max( targetSlope, 0.0f ) + STRAIGHT_SHOT_MAX_BARREL_SLOPE
+			&& TheTerrainLogic->isClearLineOfSight( controlPoints[0], controlPoints[3] ) )
+		{
+			controlPoints[1].z = controlPoints[0].z + firstPointAlongLine.Z;
+			controlPoints[2].z = controlPoints[0].z + secondPointAlongLine.Z;
+		}
+		else if( m_launchSlope > 0.0f && d->m_orientToFlightPath && !d->m_tumbleRandomly )
+		{
+			controlPoints[1].z = controlPoints[0].z + m_launchSlope * WWMath::Sqrt( sqr(firstPointAlongLine.X) + sqr(firstPointAlongLine.Y) );
+			const Real lastRun = WWMath::Sqrt( sqr(controlPoints[3].x - controlPoints[2].x) + sqr(controlPoints[3].y - controlPoints[2].y) );
+			controlPoints[2].z = max( controlPoints[2].z, controlPoints[3].z + m_launchSlope * lastRun );
+		}
+	}
 
 	// With four control points, we have a curve.  We will decide how many frames we want to take to get to the target,
 	// and fill our vector with those curve points.
@@ -619,7 +689,11 @@ UpdateSleepTime DumbProjectileBehavior::update()
 		if (victim)
 		{
 			Coord3D newVictimPos;
-			victim->getGeometryInfo().getCenterPosition(*victim->getPosition(), newVictimPos);
+			const Bool shotFlight = GameRules::has( GameRules::SHOT_FLIGHT );
+			if( shotFlight )
+				Weapon::pointFromBodyOffset( victim, m_aimOffset, newVictimPos );
+			else
+				victim->getGeometryInfo().getCenterPosition(*victim->getPosition(), newVictimPos);
 			Coord3D delta;
 			delta.x = newVictimPos.x - m_flightPathEnd.x;
 			delta.y = newVictimPos.y - m_flightPathEnd.y;
@@ -634,7 +708,21 @@ UpdateSleepTime DumbProjectileBehavior::update()
 				m_flightPathEnd.x += distVictimMoved * delta.x;
 				m_flightPathEnd.y += distVictimMoved * delta.y;
 				m_flightPathEnd.z += distVictimMoved * delta.z;
-				if (!calcFlightPath(false))
+				if( shotFlight )
+				{
+					// The rest of the path bends towards the moved end. Made again from the muzzle, it flipped between the line
+					// and the arc near a crest, and the shell jumped in the air.
+					const Int left = static_cast<Int>( m_flightPath.size() ) - m_currentFlightPathStep;
+					for( Int i = 0; i < left; ++i )
+					{
+						const Real share = distVictimMoved * static_cast<Real>( i + 1 ) / static_cast<Real>( left );
+						Coord3D& point = m_flightPath[m_currentFlightPathStep + i];
+						point.x += share * delta.x;
+						point.y += share * delta.y;
+						point.z += share * delta.z;
+					}
+				}
+				else if (!calcFlightPath(false))
 				{
 					DEBUG_CRASH(("Hmm, recalc of flight path returned false... should this happen?"));
 					detonate();
@@ -728,6 +816,14 @@ UpdateSleepTime DumbProjectileBehavior::update()
 		}
 	}
 
+	// The path carries the shell. Its physics added the speed that gravity had gathered, so that it sank under the path.
+	PhysicsBehavior* shellPhysics = getObject()->getPhysics();
+	if( shellPhysics != nullptr && GameRules::has( GameRules::SHOT_FLIGHT ) )
+	{
+		shellPhysics->scrubVelocityZ( 0.0f );
+		shellPhysics->scrubVelocity2D( 0.0f );
+	}
+
 	++m_currentFlightPathStep;
 
 	return UPDATE_SLEEP_NONE;//This no longer flys with physics, so it needs to not sleep
@@ -775,7 +871,9 @@ void DumbProjectileBehavior::xfer( Xfer *xfer )
 	XferVersion currentVersion = 1;
 #else
 	// TheSuperHackers @feature tedovichka 21/12/2026 Version 3: its extra bonus flags and whether it detonated.
-	XferVersion currentVersion = 3;
+	// Version 4: the slope of the barrel it left. Version 5, with the rule ShotFlight only: its point on the victim and its path,
+	// which bends on the way.
+	XferVersion currentVersion = GameRules::has( GameRules::SHOT_FLIGHT ) ? 5 : 4;
 #endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
@@ -837,6 +935,26 @@ void DumbProjectileBehavior::xfer( Xfer *xfer )
 		xfer->xferUser( &m_extraBonusFlags, sizeof( m_extraBonusFlags ) );
 		xfer->xferBool( &m_hasDetonated );
 	}
+
+	if( version >= 4 )
+	{
+		xfer->xferReal( &m_launchSlope );
+	}
+
+	if( version >= 5 )
+	{
+		xfer->xferCoord3D( &m_aimOffset );
+		Int points = static_cast<Int>( m_flightPath.size() );
+		xfer->xferInt( &points );
+		if( xfer->getXferMode() == XFER_LOAD )
+		{
+			if( points < 0 || points > 100000 )
+				throw SC_INVALID_DATA;
+			m_flightPath.resize( points );
+		}
+		for( Int i = 0; i < points; ++i )
+			xfer->xferCoord3D( &m_flightPath[i] );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -848,7 +966,7 @@ void DumbProjectileBehavior::loadPostProcess()
 	// extend base class
 	UpdateModule::loadPostProcess();
 
-	if( m_flightPathSegments > 0 )
+	if( m_flightPathSegments > 0 && m_flightPath.empty() )
 	{
 		calcFlightPath( false );
 	}

@@ -26,8 +26,10 @@
 
 #include "gitinfo.h"
 
+#include "Common/GameRules.h"
 #include "Common/AudioEventInfo.h"
 #include "Common/AudioEventRTS.h"
+#include "Common/DrawModule.h"
 #include "Common/GlobalData.h"
 #include "Common/Energy.h"
 #include "Common/GameAudio.h"
@@ -53,23 +55,28 @@
 #include "GameClient/GameClient.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/ObjectCreationList.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/Weapon.h"
 #include "Common/PlayerTemplate.h"
 #include "Common/GameLog.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BattlePlanUpdate.h"
+#include "GameLogic/Module/ChinookAIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/DozerAIUpdate.h"
+#include "GameLogic/Module/SlowDeathBehavior.h"
 #include "GameLogic/Module/UpdateModule.h"
 #include "GameLogic/Module/LaserUpdate.h"
 #include "GameLogic/Module/OCLUpdate.h"
 #include "GameLogic/Module/ProjectileStreamUpdate.h"
 #include "GameLogic/Module/SpecialAbilityUpdate.h"
 #include "GameLogic/Module/StickyBombUpdate.h"
+#include "GameLogic/Module/SubObjectsUpgrade.h"
 #include "GameLogic/Module/SpecialPowerModule.h"
 #include "GameLogic/Module/SpecialPowerUpdateModule.h"
+#include "GameLogic/Module/StealthUpdate.h"
 #include "GameLogic/Module/SupplyWarehouseDockUpdate.h"
 #include "GameLogic/Module/UpgradeModule.h"
 #include "GameClient/ControlBar.h"
@@ -118,6 +125,12 @@ const uint32_t PUBLIC_STATUS_DISABLED = 1u << 30;
 const uint32_t PUBLIC_STATUS_HORDE_SHIFT = 28;
 const uint32_t PUBLIC_STATUS_HORDE = 3u << PUBLIC_STATUS_HORDE_SHIFT;
 enum HordeLook { HORDE_LOOK_NONE, HORDE_LOOK_HORDE, HORDE_LOOK_NATIONALISM, HORDE_LOOK_FANATICISM };
+// The same two bits of a dead object with the rule BodiesKeepMomentum, whose client draws the end of a body itself and burns it
+// away or leaves it lying where the logic sinks it into the ground: the body starts to go, it is a plane that lies where it came
+// down and leaves no hulk, or a helicopter that lies there until it blows up.
+enum DeathLook { DEATH_LOOK_NONE, DEATH_LOOK_GOING, DEATH_LOOK_DOWN_WITHOUT_HULK, DEATH_LOOK_LYING };
+// The burning takes 2.2 seconds, so that it starts that long before the body is gone.
+const UnsignedInt BODY_BURN_FRAMES = 66;
 // Four bits each for the projectiles that a launcher shows on its model, like the rocket of a Scorpion,
 // the missile of a Tomahawk or of a SCUD launcher and the missiles of a SCUD Storm: for the primary and
 // the secondary weapon, the rounds left in the clip and the size of the clip, 0 for none.
@@ -176,6 +189,26 @@ bool readString(ByteReader& reader, AsciiString& out)
 	return true;
 }
 
+uint32_t readDeathLook(const Object& object)
+{
+	uint32_t look = DEATH_LOOK_NONE;
+#if RTS_ZEROHOUR
+	for (BehaviorModule** module = object.getBehaviorModules(); *module != nullptr; ++module)
+	{
+		const SlowDeathBehaviorInterface* death = (*module)->getSlowDeathBehaviorInterface();
+		if (death == nullptr)
+			continue;
+		if (death->isBodyGoing(BODY_BURN_FRAMES))
+			return DEATH_LOOK_GOING;
+		if (death->isDownWithoutHulk())
+			look = DEATH_LOOK_DOWN_WITHOUT_HULK;
+	}
+#endif
+	if (look == DEATH_LOOK_NONE && object.isKindOf(KINDOF_AIRCRAFT) && object.isDisabledByType(DISABLED_HELD))
+		look = DEATH_LOOK_LYING;
+	return look;
+}
+
 uint32_t readPublicStatus(const Object& object)
 {
 	uint32_t bits = 0;
@@ -185,16 +218,20 @@ uint32_t readPublicStatus(const Object& object)
 			bits |= 1u << i;
 	}
 	if (object.isEffectivelyDead())
+	{
 		bits |= PUBLIC_STATUS_EFFECTIVELY_DEAD;
+		if (GameRules::has(GameRules::BODIES_KEEP_MOMENTUM))
+			bits |= readDeathLook(object) << PUBLIC_STATUS_HORDE_SHIFT;
+	}
 	if (object.isDisabledByType(DISABLED_EMP) || object.isDisabledByType(DISABLED_HACKED) || object.isDisabledByType(DISABLED_SUBDUED)
 		|| object.isDisabledByType(DISABLED_UNDERPOWERED))
 		bits |= PUBLIC_STATUS_DISABLED;
 	if (object.isDisabledByType(DISABLED_UNMANNED))
 		bits |= PUBLIC_STATUS_UNMANNED;
 	// HordeUpdate gives a unit in a horde the bonus of the horde and, under its drawable, the decal of
-	// the horde, of nationalism or of fanaticism; not to the riders of an overlord, and not when a
-	// script hid the icons.
-	if (object.testWeaponBonusCondition(WEAPONBONUSCONDITION_HORDE) && !object.isKindOf(KINDOF_PORTABLE_STRUCTURE)
+	// the horde, of nationalism or of fanaticism; not to the riders of an overlord, not when a
+	// script hid the icons, and not under the dead, who keep the bonus and lose the decal.
+	if (!object.isEffectivelyDead() && object.testWeaponBonusCondition(WEAPONBONUSCONDITION_HORDE) && !object.isKindOf(KINDOF_PORTABLE_STRUCTURE)
 		&& TheGameLogic->getDrawIconUI())
 	{
 		uint32_t look = HORDE_LOOK_HORDE;
@@ -871,14 +908,7 @@ void ReadReplicatedEntity(const Object& object, EntityInfo& out)
 	state.construction = quantizeConstruction(object.getConstructionPercent());
 	const Object* container = object.getContainedBy();
 	state.container = container != nullptr ? static_cast<EntityId>(container->getID()) : 0;
-	// The tooltip of a supply dock shows the money it has left. Only supply sources have one.
-	state.supply = 0;
-	if (object.isKindOf(KINDOF_SUPPLY_SOURCE))
-	{
-		const SupplyWarehouseDockUpdate* warehouse = findSupplyWarehouse(object);
-		if (warehouse != nullptr && warehouse->getBoxesStored() > 0)
-			state.supply = static_cast<uint32_t>(warehouse->getBoxesStored());
-	}
+	state.detail = ReadEntityDetail(object);
 	// The client lifts its fog from the vision of the objects, and also through the eyes it spies.
 	state.visionSpiedBy = static_cast<uint64_t>(object.getVisionSpiedMask());
 	// The logic changes how far some objects see, like a spy drone, whose vision grows from nothing,
@@ -891,7 +921,10 @@ void ReadReplicatedEntity(const Object& object, EntityInfo& out)
 	// Anything that does not move stays visible in the fog with its last seen state, like
 	// structures and also trees, rocks and other props of the map.
 	out.isStructure = object.isKindOf(KINDOF_STRUCTURE) || object.isKindOf(KINDOF_IMMOBILE);
-	out.isStealthed = object.testStatus(OBJECT_STATUS_STEALTHED);
+	// TheSuperHackers @bugfix tedovichka 09/11/2026 Disguisers are visible to all players whatever their stealth, as
+	// Object::isLogicallyVisible has it: a disguised bomb truck is stealthed so that enemies take it for one of theirs,
+	// and no enemy got it at all.
+	out.isStealthed = object.testStatus(OBJECT_STATUS_STEALTHED) && !object.isKindOf(KINDOF_DISGUISER);
 	// Detection is not tracked per player. A detected object is visible to every player who sees it.
 	out.detectedByPlayers = object.testStatus(OBJECT_STATUS_DETECTED) ? ~static_cast<uint64_t>(0) : 0u;
 	out.forAlliesOnly = IsBeacon(object);
@@ -981,11 +1014,153 @@ void CollectReplicatedEntities(std::vector<EntityInfo>& out, WorkerPool* workers
 }
 
 // ------------------------------------------------------------------------------------------------
-void ApplySupply(Object& object, uint32_t boxes)
+// TheSuperHackers @bugfix tedovichka 30/12/2026 The bits of EntityState::detail of what is no supply dock and no debris.
+namespace
 {
-	SupplyWarehouseDockUpdate* warehouse = findSupplyWarehouse(object);
-	if (warehouse != nullptr)
-		warehouse->friend_setReplicatedBoxes(static_cast<Int>(boxes));
+const uint32_t DETAIL_ROPES_OUT = 1u << 0;   ///< The ropes of a combat drop hang from the Chinook
+const uint32_t DETAIL_PARTS_SHIFT = 1;       ///< The SubObjectsUpgrade modules that have run, in their order
+const uint32_t DETAIL_PARTS_COUNT = 16;
+const uint32_t DETAIL_DISGUISED = 1u << 31;  ///< Of a disguiser: the rest is the player index + 1, and from bit 8 on the template that it poses as
+
+const DebrisDrawInterface* findDebrisDraw(const Object& object)
+{
+	static const ThingTemplate* const debris = TheThingFactory->findTemplate("GenericDebris");
+	const Drawable* drawable = object.getTemplate() == debris ? object.getDrawable() : nullptr;
+	if (drawable != nullptr)
+	{
+		for (const DrawModule** draw = drawable->getDrawModules(); *draw != nullptr; ++draw)
+		{
+			if ((*draw)->getDebrisDrawInterface() != nullptr)
+				return (*draw)->getDebrisDrawInterface();
+		}
+	}
+	return nullptr;
+}
+
+#if RTS_ZEROHOUR
+ChinookAIUpdate* findChinook(const Object& object)
+{
+	static const NameKeyType key = TheNameKeyGenerator->nameToKey("ChinookAIUpdate");
+	return static_cast<ChinookAIUpdate*>(object.findUpdateModule(key));
+}
+#endif
+}
+
+Bool IsSlaveWithWeapon(const Object& object)
+{
+	return object.isKindOf(KINDOF_INFANTRY) && (object.isKindOf(KINDOF_IGNORED_IN_GUI) || object.isKindOf(KINDOF_SPAWNS_ARE_THE_WEAPONS));
+}
+
+uint32_t ReadEntityDetail(const Object& object)
+{
+	if (object.isKindOf(KINDOF_SUPPLY_SOURCE))
+	{
+		const SupplyWarehouseDockUpdate* warehouse = findSupplyWarehouse(object);
+		return warehouse != nullptr && warehouse->getBoxesStored() > 0 ? static_cast<uint32_t>(warehouse->getBoxesStored()) : 0u;
+	}
+	if (IsSlaveWithWeapon(object))
+		return static_cast<uint32_t>(object.getProducerID());
+	const DebrisDrawInterface* debris = findDebrisDraw(object);
+	if (debris != nullptr)
+		return debris->getLookKey();
+	uint32_t detail = 0;
+#if RTS_ZEROHOUR
+	if (object.isKindOf(KINDOF_DISGUISER))
+	{
+		StealthUpdate* stealth = object.getStealth();
+		const ThingTemplate* disguise = stealth != nullptr ? stealth->getDisguisedTemplate() : nullptr;
+		if (disguise != nullptr && stealth->getDisguisedPlayerIndex() >= 0)
+			return DETAIL_DISGUISED | static_cast<uint32_t>(disguise->getTemplateID()) << 8 | static_cast<uint32_t>(stealth->getDisguisedPlayerIndex() + 1);
+	}
+	// A Chinook is held while its rangers go down the ropes.
+	if (object.isDisabledByType(DISABLED_HELD) && object.isKindOf(KINDOF_AIRCRAFT))
+	{
+		const ChinookAIUpdate* chinook = findChinook(object);
+		if (chinook != nullptr && chinook->friend_areRopesOut())
+			detail |= DETAIL_ROPES_OUT;
+	}
+#endif
+	// The upgrades of the players, which every client knows, show their parts there; an upgrade that an object got for
+	// itself only its owner knows.
+	if (object.getObjectCompletedUpgradeMask().any())
+	{
+		uint32_t index = 0;
+		for (BehaviorModule** module = object.getBehaviorModules(); *module != nullptr && index < DETAIL_PARTS_COUNT; ++module)
+		{
+			UpgradeModuleInterface* upgrade = (*module)->getUpgrade();
+			if (upgrade == nullptr || !upgrade->isSubObjectsUpgrade())
+				continue;
+			if (upgrade->isAlreadyUpgraded())
+				detail |= 1u << (DETAIL_PARTS_SHIFT + index);
+			++index;
+		}
+	}
+	return detail;
+}
+
+Bool ReadDisguiseOfDetail(const Object& object, uint32_t detail, const ThingTemplate*& disguise, Int& serverPlayerIndex)
+{
+	if (!object.isKindOf(KINDOF_DISGUISER) || (detail & DETAIL_DISGUISED) == 0)
+		return FALSE;
+	disguise = TheThingFactory->findByTemplateID(static_cast<UnsignedShort>((detail >> 8) & 0xFFFF));
+	serverPlayerIndex = static_cast<Int>(detail & 0xFF) - 1;
+	return disguise != nullptr;
+}
+
+Bool ApplyDisguise(Object& object, const ThingTemplate* disguise, Int playerIndex, Bool instantly)
+{
+	StealthUpdate* stealth = object.isKindOf(KINDOF_DISGUISER) ? object.getStealth() : nullptr;
+	return stealth != nullptr && stealth->friend_setReplicatedDisguise(disguise, playerIndex, instantly);
+}
+
+Bool StepDisguise(Object& object)
+{
+	StealthUpdate* stealth = object.isKindOf(KINDOF_DISGUISER) ? object.getStealth() : nullptr;
+	return stealth != nullptr && stealth->friend_stepReplicatedDisguise();
+}
+
+void ApplyEntityDetail(Object& object, uint32_t detail)
+{
+	if (object.isKindOf(KINDOF_SUPPLY_SOURCE))
+	{
+		SupplyWarehouseDockUpdate* warehouse = findSupplyWarehouse(object);
+		if (warehouse != nullptr)
+			warehouse->friend_setReplicatedBoxes(static_cast<Int>(detail));
+		return;
+	}
+	if (IsSlaveWithWeapon(object))
+		return;	// the client keeps the slaves of each together
+	if (object.isKindOf(KINDOF_DISGUISER) && (detail & DETAIL_DISGUISED) != 0)
+		return;	// see ApplyDisguise()
+	DebrisDrawInterface* debris = const_cast<DebrisDrawInterface*>(findDebrisDraw(object));
+	if (debris != nullptr)
+	{
+		const DebrisLook* look = detail != 0 ? FindDebrisLook(detail) : nullptr;
+		if (look != nullptr)
+		{
+			debris->setModelName(look->model, look->ownersColor ? object.getIndicatorColor() : 0, look->shadow);
+			if (look->initialAnim.isNotEmpty() || look->flyingAnim.isNotEmpty() || look->finalAnim.isNotEmpty())
+				debris->setAnimNames(look->initialAnim, look->flyingAnim, look->finalAnim, look->finalFX);
+		}
+		else if (detail != 0)
+			AuthorityLog("debris %u has a look that no list here has", static_cast<unsigned>(object.getID()));
+		return;
+	}
+#if RTS_ZEROHOUR
+	ChinookAIUpdate* chinook = findChinook(object);
+	if (chinook != nullptr)
+		chinook->friend_setRopesOnClient((detail & DETAIL_ROPES_OUT) != 0);
+	uint32_t index = 0;
+	for (BehaviorModule** module = object.getBehaviorModules(); *module != nullptr && index < DETAIL_PARTS_COUNT; ++module)
+	{
+		UpgradeModuleInterface* upgrade = (*module)->getUpgrade();
+		if (upgrade == nullptr || !upgrade->isSubObjectsUpgrade())
+			continue;
+		if (detail & (1u << (DETAIL_PARTS_SHIFT + index)))
+			static_cast<SubObjectsUpgrade*>(*module)->friend_showParts();
+		++index;
+	}
+#endif
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1181,8 +1356,13 @@ void ApplyPublicStatus(Object& object, uint32_t oldBits, uint32_t newBits)
 		// A spectator sees all stealthed units, like friends see theirs.
 		const Bool friendly = local != nullptr && (object.getControllingPlayer() == local || local->getRelationship(object.getTeam()) == ALLIES
 			|| local->isPlayerObserver());
+		// TheSuperHackers @bugfix tedovichka 09/11/2026 A disguiser is stealthed while it poses as another unit, and
+		// neither turns see-through for friends nor vanishes for enemies: StealthUpdate has its own rule for it.
+		StealthUpdate* disguiser = object.isKindOf(KINDOF_DISGUISER) ? object.getStealth() : nullptr;
 		StealthLookType look = STEALTHLOOK_NONE;
-		if (stealthed && friendly)
+		if (disguiser != nullptr)
+			look = disguiser->friend_calcReplicatedStealthLook();
+		else if (stealthed && friendly)
 			look = detected ? STEALTHLOOK_VISIBLE_FRIENDLY_DETECTED : STEALTHLOOK_VISIBLE_FRIENDLY;
 		else if (stealthed)
 			look = detected ? STEALTHLOOK_VISIBLE_DETECTED : STEALTHLOOK_INVISIBLE;
@@ -1258,6 +1438,12 @@ void ReadReplicatedAudioEvent(const AudioEventRTS& event, ReplicatedAudioEvent& 
 			const Drawable* drawable = TheGameClient->findDrawableByID(copy.getDrawableID());
 			if (drawable != nullptr)
 				object = drawable->getObject();
+			// a beam of the logic, which has no object
+			if (drawable != nullptr && object == nullptr)
+			{
+				out.hasPosition = TRUE;
+				out.position = *drawable->getPosition();
+			}
 			break;
 		}
 		default:
@@ -1348,12 +1534,13 @@ bool ReadAudioStopEvent(const std::vector<uint8_t>& event, UnsignedInt& handle)
 	return true;
 }
 
-void WritePlayerStateEvent(UnsignedInt money, Bool hasRadar, std::vector<uint8_t>& out)
+void WritePlayerStateEvent(UnsignedInt money, Bool hasRadar, Int moneyEarned, std::vector<uint8_t>& out)
 {
 	ByteWriter writer;
 	writer.writeU8(ENGINE_EVENT_PLAYER_STATE);
 	writer.writeVarU64(money);
 	writer.writeU8(hasRadar ? 1 : 0);
+	writer.writeVarU64(moneyEarned > 0 ? static_cast<uint64_t>(moneyEarned) : 0);
 	out.swap(writer.getBytes());
 }
 
@@ -1443,16 +1630,19 @@ bool ReadAudioEvent(const std::vector<uint8_t>& event, ReplicatedAudioEvent& out
 	return true;
 }
 
-bool ReadPlayerStateEvent(const std::vector<uint8_t>& event, UnsignedInt& money, Bool& hasRadar)
+bool ReadPlayerStateEvent(const std::vector<uint8_t>& event, UnsignedInt& money, Bool& hasRadar, Int& moneyEarned)
 {
 	ByteReader reader(event.data(), event.size());
 	uint8_t kind;
 	uint32_t value;
 	uint8_t radar;
+	uint32_t earned = 0;
+	// Recordings from before the server sent what the player earned end here.
 	if (!reader.readU8(kind) || kind != ENGINE_EVENT_PLAYER_STATE || !reader.readVarU32(value) || !reader.readU8(radar)
-		|| radar > 1 || !reader.isAtEnd())
+		|| radar > 1 || (!reader.isAtEnd() && !reader.readVarU32(earned)) || !reader.isAtEnd())
 		return false;
 	money = value;
+	moneyEarned = static_cast<Int>(earned);
 	hasRadar = radar != 0;
 	return true;
 }
@@ -1481,9 +1671,15 @@ bool ReadPlayerTableEvent(const std::vector<uint8_t>& event, std::vector<AsciiSt
 namespace
 {
 
-const size_t MAX_REPLICATED_QUEUE = 64;
+// The queue of the rule Factories has 100 entries (GameRules.h).
+const size_t MAX_REPLICATED_QUEUE = 128;
 const size_t MAX_REPLICATED_WAYPOINTS = 64;
 const size_t MAX_REPLICATED_LIST = 256;
+/// The last byte of the private state of an object, where it has any of them.
+const uint8_t OWNED_QUEUE_LOCKED = 1;
+const uint8_t OWNED_AGGRESSIVE = 2;
+const uint8_t OWNED_REPEATS = 4;       ///< The template of the unit follows
+const uint8_t OWNED_USES_ABILITY = 8;  ///< The name of the power, the target, the step and whether it got there follow
 const uint8_t PRODUCTION_KIND_UNIT = 1;
 const uint8_t PRODUCTION_KIND_UPGRADE = 2;
 
@@ -1644,6 +1840,7 @@ struct OwnedObjectModules
 	const BattlePlanUpdate* battlePlan = nullptr;
 	std::vector<SpecialPowerUpdateInterface*> powerUpdates;	///< For findSpecialPowerWithOverridableDestinationActive
 	const SpecialAbilityUpdate* chargeAbility = nullptr;	///< findSpecialAbilityUpdate(SPECIAL_REMOTE_CHARGES)
+	std::vector<const SpecialAbilityUpdate*> abilities;	///< All of the kind
 	const OCLUpdate* ocl = nullptr;
 	const StickyBombUpdate* bomb = nullptr;
 	// TheSuperHackers @performance tedovichka 08/11/2026 Object::getObjectExitInterface asked every behavior module of
@@ -1709,11 +1906,15 @@ void findOwnedObjectModules(Object& object, OwnedObjectModules& modules)
 	}
 	modules.battlePlan = findBattlePlanUpdate(object);
 	modules.powerUpdates.clear();
+	modules.abilities.clear();
 	for (BehaviorModule** module = object.getBehaviorModules(); *module != nullptr; ++module)
 	{
 		SpecialPowerUpdateInterface* update = (*module)->getSpecialPowerUpdateInterface();
-		if (update != nullptr)
-			modules.powerUpdates.push_back(update);
+		if (update == nullptr)
+			continue;
+		modules.powerUpdates.push_back(update);
+		if (update->isSpecialAbility())
+			modules.abilities.push_back(static_cast<const SpecialAbilityUpdate*>(update));
 	}
 	modules.chargeAbility = object.findSpecialAbilityUpdate(SPECIAL_REMOTE_CHARGES);
 	static const NameKeyType oclKey = TheNameKeyGenerator->nameToKey("OCLUpdate");
@@ -1841,11 +2042,27 @@ void WriteOwnedObjectBody(Object& object, Bool includeProgress, std::vector<uint
 	// The lock of the queue (GUI_COMMAND_LOCK_QUEUE), for its button. It goes last and only while it is on, so a
 	// game without the button sends what it always sent.
 	const Bool queueLocked = production != nullptr && production->isQueueLocked();
+	// The same with the stance and the unit on repeat, of the rule ExtraOrders.
+	const Bool aggressive = ai != nullptr && ai->hasAggressiveStance();
+	const ThingTemplate* repeatUnit = production != nullptr ? production->getRepeatUnit() : nullptr;
+
+	// TheSuperHackers @bugfix tedovichka 30/12/2026 The ability that a unit is using, from the order until it is done. The
+	// control bar grays the button of one that got to its target (SpecialAbilityUpdate::isPowerCurrentlyInUse), and a
+	// client never uses one, so the button of a capture that went on looked free.
+	const SpecialAbilityUpdate* ability = nullptr;
+	UnsignedInt abilityTarget = 0;
+	Int abilityPacking = 0;
+	Bool abilityInReach = FALSE;
+	for (size_t i = 0; i < modules.abilities.size() && ability == nullptr; ++i)
+	{
+		if (modules.abilities[i]->friend_getPower() != nullptr && modules.abilities[i]->friend_getUse(abilityTarget, abilityPacking, abilityInReach))
+			ability = modules.abilities[i];
+	}
 
 	out.clear();
 	if (queue.empty() && upgrades.empty() && powers.empty() && parkingFreeSpaces < 0 && rallyPoint == nullptr && waypoints.empty()
 		&& battlePlanOption == 0 && !idleWorker && ammo < 0 && !steerable && oclNext == 0 && stuckTo == nullptr && !hasDozerTasks
-		&& !queueLocked)
+		&& !queueLocked && !aggressive && repeatUnit == nullptr && ability == nullptr)
 		return;
 
 	ByteWriter writer;
@@ -1918,8 +2135,20 @@ void WriteOwnedObjectBody(Object& object, Bool includeProgress, std::vector<uint
 		for (Int task = 0; task < REPLICATED_DOZER_TASKS; ++task)
 			writer.writeVarU64(dozerTaskTargets[task]);
 	}
-	if (queueLocked)
-		writer.writeU8(1);
+	if (queueLocked || aggressive || repeatUnit != nullptr || ability != nullptr)
+	{
+		writer.writeU8((queueLocked ? OWNED_QUEUE_LOCKED : 0) | (aggressive ? OWNED_AGGRESSIVE : 0) | (repeatUnit != nullptr ? OWNED_REPEATS : 0)
+			| (ability != nullptr ? OWNED_USES_ABILITY : 0));
+		if (repeatUnit != nullptr)
+			writer.writeVarU64(repeatUnit->getTemplateID());
+		if (ability != nullptr)
+		{
+			writeString(writer, ability->friend_getPower()->getName());
+			writer.writeVarU64(abilityTarget);
+			writer.writeU8(static_cast<uint8_t>(abilityPacking));
+			writer.writeU8(abilityInReach ? 1 : 0);
+		}
+	}
 	out.swap(writer.getBytes());
 }
 
@@ -2046,10 +2275,30 @@ bool ReadOwnedObjectEvent(const std::vector<uint8_t>& event, ReplicatedOwnedObje
 	}
 	if (!reader.isAtEnd())
 	{
-		uint8_t queueLocked;
-		if (!reader.readU8(queueLocked) || queueLocked != 1)
+		uint8_t flags;
+		if (!reader.readU8(flags) || flags == 0 || (flags & ~(OWNED_QUEUE_LOCKED | OWNED_AGGRESSIVE | OWNED_REPEATS | OWNED_USES_ABILITY)) != 0)
 			return false;
-		result.queueLocked = TRUE;
+		result.queueLocked = (flags & OWNED_QUEUE_LOCKED) != 0;
+		result.aggressive = (flags & OWNED_AGGRESSIVE) != 0;
+		if ((flags & OWNED_REPEATS) != 0)
+		{
+			uint32_t templateID;
+			if (!reader.readVarU32(templateID) || templateID > 0xFFFF)
+				return false;
+			result.repeatUnit = TheThingFactory->findByTemplateID(static_cast<UnsignedShort>(templateID));
+		}
+		if ((flags & OWNED_USES_ABILITY) != 0)
+		{
+			AsciiString power;
+			uint8_t packing;
+			uint8_t inReach;
+			if (!readString(reader, power) || !reader.readVarU32(result.abilityTarget) || !reader.readU8(packing)
+				|| packing > SpecialAbilityUpdate::LAST_REPLICATED_STEP || !reader.readU8(inReach) || inReach > 1)
+				return false;
+			result.ability = TheSpecialPowerStore->findSpecialPowerTemplate(power);
+			result.abilityPacking = packing;
+			result.abilityInReach = inReach != 0;
+		}
 	}
 	if (!reader.isAtEnd())
 		return false;
@@ -2072,6 +2321,16 @@ Bool ApplyOwnedObject(Object& object, const ReplicatedOwnedObject& state, Bool a
 			production->setQueueLocked(state.queueLocked);
 			rebuildControlBar = TRUE;
 		}
+		if (production->getRepeatUnit() != state.repeatUnit)
+		{
+			production->setRepeatUnit(state.repeatUnit);
+			rebuildControlBar = TRUE;
+		}
+	}
+	if (object.getAI() != nullptr && object.getAI()->hasAggressiveStance() != state.aggressive)
+	{
+		object.getAI()->setAggressiveStance(state.aggressive);
+		rebuildControlBar = TRUE;
 	}
 
 	// TheSuperHackers @bugfix tedovichka 05/11/2026 Through the module that took an upgrade away on the server, where one
@@ -2164,6 +2423,16 @@ Bool ApplyOwnedObject(Object& object, const ReplicatedOwnedObject& state, Bool a
 	{
 		chargeAbility->friend_setReplicatedSpecialObjectCount(state.charges);
 		rebuildControlBar = TRUE;
+	}
+	for (BehaviorModule** module = object.getBehaviorModules(); *module != nullptr; ++module)
+	{
+		SpecialPowerUpdateInterface* update = (*module)->getSpecialPowerUpdateInterface();
+		if (update == nullptr || !update->isSpecialAbility())
+			continue;
+		SpecialAbilityUpdate* ability = static_cast<SpecialAbilityUpdate*>(update);
+		const Bool inUse = state.ability != nullptr && ability->friend_getPower() == state.ability;
+		if (ability->friend_setReplicatedUse(inUse, state.abilityTarget, state.abilityPacking, state.abilityInReach))
+			rebuildControlBar = TRUE;
 	}
 	// The icon of the bomb over its target, with the seconds left of a timed one.
 	static const NameKeyType bombKey = TheNameKeyGenerator->nameToKey("StickyBombUpdate");
@@ -2327,6 +2596,9 @@ void CollectPlayerStats(Player& player, ReplicatedPlayerStats& out)
 	out.buildingsDestroyed = score->getTotalBuildingsDestroyed();
 	out.moneyEarned = score->getTotalMoneyEarned();
 	out.score = score->calculateScore();
+	out.moneySpent = score->getTotalMoneySpent();
+	out.energyProduction = player.getEnergy()->getProduction();
+	out.energyConsumption = player.getEnergy()->getConsumption();
 }
 
 void WritePlayerStatsEvent(const std::vector<ReplicatedPlayerStats>& players, std::vector<uint8_t>& out)
@@ -2345,6 +2617,13 @@ void WritePlayerStatsEvent(const std::vector<ReplicatedPlayerStats>& players, st
 			p.buildingsLost, p.buildingsDestroyed, p.moneyEarned, p.score };
 		for (size_t n = 0; n < ARRAY_SIZE(numbers); ++n)
 			writer.writeVarS64(numbers[n]);
+	}
+	// After the list: recordings from before these numbers end there.
+	for (size_t i = 0; i < count; ++i)
+	{
+		writer.writeVarS64(players[i].moneySpent);
+		writer.writeVarS64(players[i].energyProduction);
+		writer.writeVarS64(players[i].energyConsumption);
 	}
 	out.swap(writer.getBytes());
 }
@@ -2376,6 +2655,12 @@ bool ReadPlayerStatsEvent(const std::vector<uint8_t>& event, std::vector<Replica
 			if (!readInt(reader, *numbers[n]))
 				return false;
 		}
+	}
+	const bool more = !reader.isAtEnd();
+	for (size_t i = 0; more && i < result.size(); ++i)
+	{
+		if (!readInt(reader, result[i].moneySpent) || !readInt(reader, result[i].energyProduction) || !readInt(reader, result[i].energyConsumption))
+			return false;
 	}
 	if (!reader.isAtEnd())
 		return false;
@@ -3004,7 +3289,9 @@ void WriteSuperweaponEvent(const ReplicatedSuperweapon& state, std::vector<uint8
 	writeString(writer, state.powerName);
 	writer.writeVarU64(state.serverFrame);
 	writer.writeVarU64(state.readyFrame);
-	writer.writeU8(static_cast<uint8_t>((state.ready ? 1 : 0) | (state.removed ? 2 : 0) | (state.built ? 4 : 0)));
+	writer.writeU8(static_cast<uint8_t>((state.ready ? 1 : 0) | (state.removed ? 2 : 0) | (state.built ? 4 : 0) | (state.buildingName.isEmpty() ? 0 : 8)));
+	if (!state.buildingName.isEmpty())
+		writeString(writer, state.buildingName);
 	out.swap(writer.getBytes());
 }
 
@@ -3017,7 +3304,8 @@ bool ReadSuperweaponEvent(const std::vector<uint8_t>& event, ReplicatedSuperweap
 	ReplicatedSuperweapon result;
 	if (!reader.readU8(kind) || kind != ENGINE_EVENT_SUPERWEAPON || !reader.readVarU32(result.objectID) || !reader.readVarS64(player)
 		|| player < -1 || player >= 64 || !readString(reader, result.powerName) || !reader.readVarU32(result.serverFrame)
-		|| !reader.readVarU32(result.readyFrame) || !reader.readU8(flags) || flags > 7 || !reader.isAtEnd())
+		|| !reader.readVarU32(result.readyFrame) || !reader.readU8(flags) || flags > 15
+		|| ((flags & 8) != 0 && !readString(reader, result.buildingName)) || !reader.isAtEnd())
 		return false;
 	result.playerIndex = static_cast<Int>(player);
 	result.ready = (flags & 1) != 0;
@@ -3123,6 +3411,117 @@ bool ReadFlashEvent(const std::vector<uint8_t>& event, ReplicatedFlash& out)
 	return true;
 }
 
+void WriteCaptureEvent(const ReplicatedCapture& capture, std::vector<uint8_t>& out)
+{
+	ByteWriter writer;
+	writer.writeU8(ENGINE_EVENT_CAPTURE);
+	writer.writeVarU64(capture.objectID);
+	writer.writeVarU64(capture.color);
+	writer.writeVarU64(capture.captorID);
+	writer.writeF32(capture.progress);
+	writer.writeF32(capture.progressPerFrame);
+	writer.writeU8(capture.won ? 1 : 0);
+	out.swap(writer.getBytes());
+}
+
+bool ReadCaptureEvent(const std::vector<uint8_t>& event, ReplicatedCapture& out)
+{
+	ByteReader reader(event.data(), event.size());
+	uint8_t kind;
+	uint8_t won;
+	ReplicatedCapture result;
+	if (!reader.readU8(kind) || kind != ENGINE_EVENT_CAPTURE || !reader.readVarU32(result.objectID) || !reader.readVarU32(result.color)
+		|| !reader.readVarU32(result.captorID)
+		|| !reader.readF32(result.progress) || !(result.progress >= 0.0f && result.progress <= 1.0f)
+		|| !reader.readF32(result.progressPerFrame) || !(result.progressPerFrame >= 0.0f && result.progressPerFrame <= 1.0f)
+		|| !reader.readU8(won) || won > 1 || !reader.isAtEnd())
+		return false;
+	result.won = won != 0;
+	out = result;
+	return true;
+}
+
+void WriteObjectLookEvent(const ReplicatedObjectLook& look, std::vector<uint8_t>& out)
+{
+	ByteWriter writer;
+	writer.writeU8(ENGINE_EVENT_OBJECT_LOOK);
+	writer.writeU8(static_cast<uint8_t>(look.kind));
+	writer.writeVarU64(look.objectID);
+	writer.writeVarU64(look.frames);
+	writeString(writer, look.part);
+	out.swap(writer.getBytes());
+}
+
+bool ReadObjectLookEvent(const std::vector<uint8_t>& event, ReplicatedObjectLook& out)
+{
+	ByteReader reader(event.data(), event.size());
+	uint8_t kind;
+	uint8_t look;
+	ReplicatedObjectLook result;
+	if (!reader.readU8(kind) || kind != ENGINE_EVENT_OBJECT_LOOK || !reader.readU8(look) || look >= ReplicatedObjectLook::LOOK_KIND_COUNT
+		|| !reader.readVarU32(result.objectID) || !reader.readVarU32(result.frames) || !readString(reader, result.part) || !reader.isAtEnd())
+		return false;
+	result.kind = look;
+	out = result;
+	return true;
+}
+
+bool PlayReplicatedObjectLook(const ReplicatedObjectLook& look)
+{
+	const Object* object = TheGameLogic->findObjectByID(static_cast<ObjectID>(look.objectID));
+	Drawable* drawable = object != nullptr ? object->getDrawable() : nullptr;
+	if (drawable == nullptr)
+		return false;
+	switch (look.kind)
+	{
+		case ReplicatedObjectLook::LOOK_FADE_IN:
+			drawable->fadeIn(look.frames);
+			break;
+		case ReplicatedObjectLook::LOOK_FADE_OUT:
+			drawable->fadeOut(look.frames);
+			break;
+		default:
+			drawable->showSubObject(look.part, look.kind == ReplicatedObjectLook::LOOK_PART_SHOWN);
+			drawable->updateSubObjects();
+			break;
+	}
+	return true;
+}
+
+void WriteGarrisonGunEvent(const ReplicatedGarrisonGun& gun, std::vector<uint8_t>& out)
+{
+	ByteWriter writer;
+	writer.writeU8(ENGINE_EVENT_GARRISON_GUN);
+	writer.writeVarU64(gun.gunID);
+	writer.writeU8(gun.gone ? 2 : gun.firing ? 1 : 0);
+	if (!gun.gone)
+	{
+		writer.writeVarU64(gun.buildingID);
+		writePosition(writer, gun.position);
+		writer.writeF32(gun.angle);
+	}
+	out.swap(writer.getBytes());
+}
+
+bool ReadGarrisonGunEvent(const std::vector<uint8_t>& event, ReplicatedGarrisonGun& out)
+{
+	ByteReader reader(event.data(), event.size());
+	uint8_t kind;
+	uint8_t state;
+	ReplicatedGarrisonGun result;
+	if (!reader.readU8(kind) || kind != ENGINE_EVENT_GARRISON_GUN || !reader.readVarU32(result.gunID) || !reader.readU8(state) || state > 2)
+		return false;
+	result.firing = state == 1;
+	result.gone = state == 2;
+	if (!result.gone && (!reader.readVarU32(result.buildingID) || !readPosition(reader, result.position)
+		|| !reader.readF32(result.angle) || !(result.angle >= -7.0f && result.angle <= 7.0f)))
+		return false;
+	if (!reader.isAtEnd())
+		return false;
+	out = result;
+	return true;
+}
+
 void WriteSelectionEvent(UnsignedInt objectID, std::vector<uint8_t>& out)
 {
 	ByteWriter writer;
@@ -3162,6 +3561,41 @@ bool ReadFormationEvent(const std::vector<uint8_t>& event, UnsignedInt& objectID
 	objectID = id;
 	formed = state != 0;
 	return true;
+}
+
+void WriteMatchRecordEvents(const MatchRecord& record, std::vector<std::vector<uint8_t> >& out)
+{
+	ByteWriter whole;
+	writeMatchRecord(whole, record);
+	out.clear();
+	const size_t parts = (whole.getSize() + MATCH_RECORD_PART - 1) / MATCH_RECORD_PART;
+	if (parts > MAX_MATCH_RECORD_PARTS)
+		return;
+	for (size_t i = 0; i < parts; ++i)
+	{
+		const size_t start = i * MATCH_RECORD_PART;
+		const size_t size = whole.getSize() - start < MATCH_RECORD_PART ? whole.getSize() - start : MATCH_RECORD_PART;
+		ByteWriter writer;
+		writer.writeU8(ENGINE_EVENT_MATCH_RECORD);
+		writer.writeVarU64(i);
+		writer.writeVarU64(parts);
+		writer.writeBytes(whole.getBytes().data() + start, size);
+		out.push_back(std::vector<uint8_t>());
+		out.back().swap(writer.getBytes());
+	}
+}
+
+bool ReadMatchRecordEvent(const std::vector<uint8_t>& event, MatchRecordParts& parts, MatchRecord& out)
+{
+	ByteReader reader(event.data(), event.size());
+	uint8_t kind;
+	uint32_t part;
+	uint32_t count;
+	const uint8_t* bytes;
+	if (!reader.readU8(kind) || kind != ENGINE_EVENT_MATCH_RECORD || !reader.readVarU32(part) || !reader.readVarU32(count))
+		return false;
+	const size_t size = reader.getRemaining();
+	return reader.readBytes(size, bytes) && parts.add(part, count, bytes, size, out);
 }
 
 void WriteExploredEvent(const ExploredRows& rows, std::vector<uint8_t>& out)
@@ -3533,6 +3967,406 @@ void ApplyScriptUI(const ReplicatedScriptUI& ui)
 	}
 }
 
+void WriteSignalEvent(const ReplicatedSignal& signal, std::vector<uint8_t>& out)
+{
+	ByteWriter writer;
+	writer.writeU8(ENGINE_EVENT_SIGNAL);
+	writer.writeVarU64(static_cast<uint64_t>(signal.playerIndex));
+	writer.writeVarU64(static_cast<uint64_t>(signal.kind));
+	writePosition(writer, signal.position);
+	writePosition(writer, signal.origin);
+	writer.writeVarU64(signal.targetID);
+	out.swap(writer.getBytes());
+}
+
+bool ReadSignalEvent(const std::vector<uint8_t>& event, ReplicatedSignal& out)
+{
+	ByteReader reader(event.data(), event.size());
+	uint8_t kind;
+	uint32_t player;
+	uint32_t signalKind;
+	ReplicatedSignal result;
+	if (!reader.readU8(kind) || kind != ENGINE_EVENT_SIGNAL || !reader.readVarU32(player) || player >= MAX_PLAYER_COUNT
+		|| !reader.readVarU32(signalKind) || signalKind > 0xFF || !readPosition(reader, result.position) || !readPosition(reader, result.origin)
+		|| !reader.readVarU32(result.targetID) || !reader.isAtEnd())
+		return false;
+	result.playerIndex = static_cast<Int>(player);
+	result.kind = static_cast<Int>(signalKind);
+	out = result;
+	return true;
+}
+
+void WriteMoneyTransferEvent(const ReplicatedMoneyTransfer& transfer, std::vector<uint8_t>& out)
+{
+	ByteWriter writer;
+	writer.writeU8(ENGINE_EVENT_MONEY_TRANSFER);
+	writer.writeVarU64(static_cast<uint64_t>(transfer.fromIndex));
+	writer.writeVarU64(static_cast<uint64_t>(transfer.toIndex));
+	writer.writeVarU64(transfer.amount);
+	out.swap(writer.getBytes());
+}
+
+bool ReadMoneyTransferEvent(const std::vector<uint8_t>& event, ReplicatedMoneyTransfer& out)
+{
+	ByteReader reader(event.data(), event.size());
+	uint8_t kind;
+	uint32_t from;
+	uint32_t to;
+	ReplicatedMoneyTransfer result;
+	if (!reader.readU8(kind) || kind != ENGINE_EVENT_MONEY_TRANSFER || !reader.readVarU32(from) || from >= MAX_PLAYER_COUNT
+		|| !reader.readVarU32(to) || to >= MAX_PLAYER_COUNT || !reader.readVarU32(result.amount) || !reader.isAtEnd())
+		return false;
+	result.fromIndex = static_cast<Int>(from);
+	result.toIndex = static_cast<Int>(to);
+	out = result;
+	return true;
+}
+
+// ------------------------------------------------------------------------------------------------
+UnsignedInt HashParticleTemplateName(const AsciiString& name)
+{
+	UnsignedInt hash = 2166136261u;
+	for (const char* c = name.str(); *c != 0; ++c)
+		hash = (hash ^ static_cast<UnsignedByte>(*c)) * 16777619u;
+	return hash;
+}
+
+namespace
+{
+enum LogicParticlesFlag
+{
+	LOGIC_PARTICLES_ENDED = 1,
+	LOGIC_PARTICLES_LIFETIME = 2,
+	LOGIC_PARTICLES_PARTICLE_LIFETIME = 4,
+	LOGIC_PARTICLES_ROTATION = 8,
+	LOGIC_PARTICLES_FLAGS = 15
+};
+
+/// The template of a hash: the names are the same on both sides, the order of the templates is not.
+const ParticleSystemTemplate* findParticleTemplateByHash(UnsignedInt hash)
+{
+	static std::map<UnsignedInt, AsciiString> names;
+	std::map<UnsignedInt, AsciiString>::const_iterator found = names.find(hash);
+	if (found == names.end())
+	{
+		names.clear();
+		for (ParticleSystemManager::TemplateMap::iterator it = TheParticleSystemManager->beginParticleSystemTemplate();
+			it != TheParticleSystemManager->endParticleSystemTemplate(); ++it)
+			names[HashParticleTemplateName(it->first)] = it->first;
+		found = names.find(hash);
+		if (found == names.end())
+		{
+			names[hash] = AsciiString::TheEmptyString;
+			return nullptr;
+		}
+	}
+	return found->second.isEmpty() ? nullptr : TheParticleSystemManager->findTemplate(found->second);
+}
+} // namespace
+
+void WriteLogicParticlesEvent(const ReplicatedLogicParticles& event, std::vector<uint8_t>& out)
+{
+	ByteWriter writer;
+	writer.writeU8(ENGINE_EVENT_LOGIC_PARTICLES);
+	writer.writeU8(static_cast<uint8_t>((event.ended ? LOGIC_PARTICLES_ENDED : 0) | (event.hasLifetime ? LOGIC_PARTICLES_LIFETIME : 0)
+		| (event.hasParticleLifetime ? LOGIC_PARTICLES_PARTICLE_LIFETIME : 0) | (event.hasRotation ? LOGIC_PARTICLES_ROTATION : 0)));
+	writer.writeVarU64(event.firstID);
+	if (!event.ended)
+	{
+		writer.writeU32(event.templateHash);
+		writer.writeVarU64(event.objectID);
+		if (event.hasLifetime)
+			writer.writeVarU64(event.lifetime);
+		if (event.hasParticleLifetime)
+		{
+			writer.writeF32(event.minParticleLifetime);
+			writer.writeF32(event.maxParticleLifetime);
+		}
+		if (event.hasRotation)
+		{
+			for (Int i = 0; i < 9; ++i)
+				writer.writeF32(event.rotation[i]);
+		}
+		writer.writeVarU64(event.systems.size());
+		for (size_t i = 0; i < event.systems.size(); ++i)
+		{
+			writePosition(writer, event.systems[i].position);
+			writer.writeVarU64(event.systems[i].delay);
+		}
+	}
+	out.swap(writer.getBytes());
+}
+
+bool ReadLogicParticlesEvent(const std::vector<uint8_t>& event, ReplicatedLogicParticles& out)
+{
+	ByteReader reader(event.data(), event.size());
+	uint8_t kind;
+	uint8_t flags;
+	ReplicatedLogicParticles result;
+	if (!reader.readU8(kind) || kind != ENGINE_EVENT_LOGIC_PARTICLES || !reader.readU8(flags) || (flags & ~LOGIC_PARTICLES_FLAGS) != 0
+		|| !reader.readVarU32(result.firstID))
+		return false;
+	result.ended = (flags & LOGIC_PARTICLES_ENDED) != 0;
+	if (!result.ended)
+	{
+		result.hasLifetime = (flags & LOGIC_PARTICLES_LIFETIME) != 0;
+		result.hasParticleLifetime = (flags & LOGIC_PARTICLES_PARTICLE_LIFETIME) != 0;
+		result.hasRotation = (flags & LOGIC_PARTICLES_ROTATION) != 0;
+		if (!reader.readU32(result.templateHash) || !reader.readVarU32(result.objectID))
+			return false;
+		if (result.hasLifetime && !reader.readVarU32(result.lifetime))
+			return false;
+		if (result.hasParticleLifetime && (!reader.readF32(result.minParticleLifetime) || !reader.readF32(result.maxParticleLifetime)))
+			return false;
+		if (result.hasRotation)
+		{
+			for (Int i = 0; i < 9; ++i)
+			{
+				if (!reader.readF32(result.rotation[i]))
+					return false;
+			}
+		}
+		uint32_t count;
+		if (!reader.readVarU32(count) || count > MAX_LOGIC_PARTICLES_OF_EVENT)
+			return false;
+		result.systems.resize(count);
+		for (uint32_t i = 0; i < count; ++i)
+		{
+			if (!readPosition(reader, result.systems[i].position) || !reader.readVarU32(result.systems[i].delay))
+				return false;
+		}
+	}
+	if (!reader.isAtEnd())
+		return false;
+	out = result;
+	return true;
+}
+
+Bool PlayReplicatedLogicParticles(const ReplicatedLogicParticles& event, LogicParticleMap& live)
+{
+	if (event.ended)
+	{
+		const LogicParticleMap::iterator it = live.find(event.firstID);
+		if (it != live.end())
+		{
+			TheParticleSystemManager->destroyParticleSystemByID(it->second);
+			live.erase(it);
+		}
+		return TRUE;
+	}
+	const Object* object = nullptr;
+	if (event.objectID != 0)
+	{
+		object = TheGameLogic->findObjectByID(static_cast<ObjectID>(event.objectID));
+		if (object == nullptr)
+			return FALSE;
+	}
+	const ParticleSystemTemplate* tmpl = findParticleTemplateByHash(event.templateHash);
+	if (tmpl == nullptr)
+		return TRUE;
+	// Only what is not attached is ended by an event, the rest ends with its object or its lifetime.
+	if (live.size() > 256)
+	{
+		for (LogicParticleMap::iterator it = live.begin(); it != live.end();)
+		{
+			if (TheParticleSystemManager->findParticleSystem(it->second) == nullptr)
+				live.erase(it++);
+			else
+				++it;
+		}
+	}
+	for (size_t i = 0; i < event.systems.size(); ++i)
+	{
+		ParticleSystem* system = TheParticleSystemManager->createParticleSystem(tmpl);
+		if (system == nullptr)
+			continue;
+		const Coord3D& position = event.systems[i].position;
+		if (object != nullptr)
+			system->attachToObject(object);
+		if (event.hasRotation)
+		{
+			const Real* r = event.rotation;
+			const Matrix3D transform(r[0], r[1], r[2], position.x, r[3], r[4], r[5], position.y, r[6], r[7], r[8], position.z);
+			system->setLocalTransform(&transform);
+		}
+		else if (object == nullptr || position.x != 0.0f || position.y != 0.0f || position.z != 0.0f)
+			system->setPosition(&position);
+		if (event.hasLifetime)
+			system->setSystemLifetime(event.lifetime);
+		if (event.hasParticleLifetime)
+			system->setLifetimeRange(event.minParticleLifetime, event.maxParticleLifetime);
+		if (event.systems[i].delay != 0)
+			system->setInitialDelay(event.systems[i].delay);
+		if (object == nullptr)
+			live[event.firstID + static_cast<UnsignedInt>(i)] = system->getSystemID();
+	}
+	return TRUE;
+}
+
+// ------------------------------------------------------------------------------------------------
+void WriteStealthRevealedEvent(const ReplicatedStealthRevealed& event, std::vector<uint8_t>& out)
+{
+	ByteWriter writer;
+	writer.writeU8(ENGINE_EVENT_STEALTH_REVEALED);
+	writer.writeU8(static_cast<uint8_t>((event.own ? 1 : 0) | (event.trap ? 2 : 0)));
+	writePosition(writer, event.position);
+	writeString(writer, event.evaMessage);
+	out.swap(writer.getBytes());
+}
+
+bool ReadStealthRevealedEvent(const std::vector<uint8_t>& event, ReplicatedStealthRevealed& out)
+{
+	ByteReader reader(event.data(), event.size());
+	uint8_t kind;
+	uint8_t flags;
+	ReplicatedStealthRevealed result;
+	if (!reader.readU8(kind) || kind != ENGINE_EVENT_STEALTH_REVEALED || !reader.readU8(flags) || flags > 3
+		|| !readPosition(reader, result.position) || !readString(reader, result.evaMessage) || !reader.isAtEnd())
+		return false;
+	result.own = (flags & 1) != 0;
+	result.trap = (flags & 2) != 0;
+	out = result;
+	return true;
+}
+
+void WriteScorchEvent(const ReplicatedScorch& scorch, std::vector<uint8_t>& out)
+{
+	ByteWriter writer;
+	writer.writeU8(ENGINE_EVENT_SCORCH);
+	writer.writeU8(static_cast<uint8_t>(scorch.type));
+	writePosition(writer, scorch.position);
+	writer.writeF32(scorch.radius);
+	out.swap(writer.getBytes());
+}
+
+bool ReadScorchEvent(const std::vector<uint8_t>& event, ReplicatedScorch& out)
+{
+	ByteReader reader(event.data(), event.size());
+	uint8_t kind;
+	uint8_t type;
+	ReplicatedScorch result;
+	if (!reader.readU8(kind) || kind != ENGINE_EVENT_SCORCH || !reader.readU8(type) || type >= SCORCH_COUNT
+		|| !readPosition(reader, result.position) || !reader.readF32(result.radius) || !(result.radius >= 0.0f) || !reader.isAtEnd())
+		return false;
+	result.type = type;
+	out = result;
+	return true;
+}
+
+void WriteFoliageHitEvent(const ReplicatedFoliageHit& hit, std::vector<uint8_t>& out)
+{
+	ByteWriter writer;
+	writer.writeU8(ENGINE_EVENT_FOLIAGE_HIT);
+	writer.writeU8(hit.fire ? 1 : 0);
+	writePosition(writer, hit.position);
+	writer.writeF32(hit.radius);
+	writer.writeVarU64(hit.ago);
+	out.swap(writer.getBytes());
+}
+
+bool ReadFoliageHitEvent(const std::vector<uint8_t>& event, ReplicatedFoliageHit& out)
+{
+	ByteReader reader(event.data(), event.size());
+	uint8_t kind;
+	uint8_t fire;
+	uint32_t ago;
+	ReplicatedFoliageHit result;
+	if (!reader.readU8(kind) || kind != ENGINE_EVENT_FOLIAGE_HIT || !reader.readU8(fire) || fire > 1 || !readPosition(reader, result.position)
+		|| !reader.readF32(result.radius) || !(result.radius >= 0.0f && result.radius < 1.0e6f) || !reader.readVarU32(ago) || !reader.isAtEnd())
+		return false;
+	result.fire = fire != 0;
+	result.ago = ago;
+	out = result;
+	return true;
+}
+
+void WriteAbilityEvent(const ReplicatedAbility& ability, std::vector<uint8_t>& out)
+{
+	ByteWriter writer;
+	writer.writeU8(ENGINE_EVENT_ABILITY);
+	writer.writeVarU64(ability.objectID);
+	writer.writeVarS64(ability.ownerIndex);
+	writeString(writer, ability.power);
+	writePosition(writer, ability.position);
+	writer.writeU8(ability.hasTarget ? 1 : 0);
+	if (ability.hasTarget)
+		writePosition(writer, ability.target);
+	out.swap(writer.getBytes());
+}
+
+bool ReadAbilityEvent(const std::vector<uint8_t>& event, ReplicatedAbility& out)
+{
+	ByteReader reader(event.data(), event.size());
+	uint8_t kind;
+	uint8_t hasTarget;
+	uint32_t objectID;
+	ReplicatedAbility result;
+	if (!reader.readU8(kind) || kind != ENGINE_EVENT_ABILITY || !reader.readVarU32(objectID) || !readInt(reader, result.ownerIndex)
+		|| !readString(reader, result.power) || !readPosition(reader, result.position) || !reader.readU8(hasTarget) || hasTarget > 1
+		|| (hasTarget != 0 && !readPosition(reader, result.target)) || !reader.isAtEnd())
+		return false;
+	result.objectID = objectID;
+	result.hasTarget = hasTarget != 0;
+	out = result;
+	return true;
+}
+
+void WriteNoticeEvent(const ReplicatedNotice& notice, std::vector<uint8_t>& out)
+{
+	ByteWriter writer;
+	writer.writeU8(ENGINE_EVENT_NOTICE);
+	writer.writeU8(notice.notice);
+	writer.writeVarS64(notice.playerIndex);
+	writeString(writer, notice.text);
+	writePosition(writer, notice.position);
+	writer.writeU8(notice.isStructure ? 1 : 0);
+	writer.writeVarS64(notice.radarEvent);
+	out.swap(writer.getBytes());
+}
+
+bool ReadNoticeEvent(const std::vector<uint8_t>& event, ReplicatedNotice& out)
+{
+	ByteReader reader(event.data(), event.size());
+	uint8_t kind;
+	uint8_t isStructure;
+	ReplicatedNotice result;
+	if (!reader.readU8(kind) || kind != ENGINE_EVENT_NOTICE || !reader.readU8(result.notice) || result.notice > LAST_NOTICE
+		|| !readInt(reader, result.playerIndex) || !readString(reader, result.text) || !readPosition(reader, result.position)
+		|| !reader.readU8(isStructure) || isStructure > 1 || !readInt(reader, result.radarEvent)
+		|| result.radarEvent < RADAR_EVENT_INVALID || result.radarEvent >= RADAR_EVENT_NUM_EVENTS || !reader.isAtEnd())
+		return false;
+	result.isStructure = isStructure != 0;
+	out = result;
+	return true;
+}
+
+void WriteMatchNoteEvent(const ReplicatedMatchNote& note, std::vector<uint8_t>& out)
+{
+	ByteWriter writer;
+	writer.writeU8(ENGINE_EVENT_MATCH_NOTE);
+	writer.writeU8(note.kind);
+	writer.writeVarS64(note.playerIndex);
+	if (note.kind == ReplicatedMatchNote::RANK)
+		writer.writeVarS64(note.number);
+	else
+		writePosition(writer, note.position);
+	out.swap(writer.getBytes());
+}
+
+bool ReadMatchNoteEvent(const std::vector<uint8_t>& event, ReplicatedMatchNote& out)
+{
+	ByteReader reader(event.data(), event.size());
+	uint8_t kind;
+	ReplicatedMatchNote result;
+	if (!reader.readU8(kind) || kind != ENGINE_EVENT_MATCH_NOTE || !reader.readU8(result.kind) || result.kind > ReplicatedMatchNote::LAST_KIND
+		|| !readInt(reader, result.playerIndex))
+		return false;
+	if (!(result.kind == ReplicatedMatchNote::RANK ? readInt(reader, result.number) : readPosition(reader, result.position)) || !reader.isAtEnd())
+		return false;
+	out = result;
+	return true;
+}
+
 void WriteFloatingTextEvent(const ReplicatedFloatingText& text, std::vector<uint8_t>& out)
 {
 	ByteWriter writer;
@@ -3545,6 +4379,12 @@ void WriteFloatingTextEvent(const ReplicatedFloatingText& text, std::vector<uint
 	writer.writeVarU64(static_cast<uint64_t>(length));
 	for (Int i = 0; i < length; ++i)
 		writer.writeVarU64(static_cast<uint16_t>(text.text.getCharAt(i)));
+	if (text.moneyOwner >= 0)
+	{
+		writer.writeVarS64(text.moneyOwner);
+		writer.writeVarS64(text.money);
+		writer.writeU8(text.isBounty ? 1 : 0);
+	}
 	out.swap(writer.getBytes());
 }
 
@@ -3570,7 +4410,12 @@ bool ReadFloatingTextEvent(const std::vector<uint8_t>& event, ReplicatedFloating
 	}
 	units[length] = 0;
 	if (!reader.isAtEnd())
-		return false;
+	{
+		uint8_t isBounty;
+		if (!readInt(reader, result.moneyOwner) || !readInt(reader, result.money) || !reader.readU8(isBounty) || isBounty > 1 || !reader.isAtEnd())
+			return false;
+		result.isBounty = isBounty != 0;
+	}
 	result.text = UnicodeString(units);
 	result.position.x = dequantizePosition(static_cast<int32_t>(x));
 	result.position.y = dequantizePosition(static_cast<int32_t>(y));

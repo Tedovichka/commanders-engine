@@ -725,6 +725,11 @@ void GameEngine::init()
 			char mark[] = "Rules = Generals";
 			xferCRC.xferUser(mark, sizeof(mark) - 1);
 		}
+		if (GameRules::rules() != 0)
+		{
+			UnsignedInt rules = GameRules::rules();
+			xferCRC.xferUnsignedInt(&rules);
+		}
 
 		xferCRC.close();
 		TheWritableGlobalData->m_iniCRC = xferCRC.getCRC();

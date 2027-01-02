@@ -204,6 +204,7 @@ class GameTextManager : public GameTextInterface
 		Bool						parseCSF(  const Char *filename );
 		Bool						parseStringFile( const char *filename );
 		Bool						parseMapStringFile( const char *filename );
+		void						putStringsOver( const char *filename );
 		Bool						readLine( char *buffer, Int max, File *file );
 		Char						readChar( File *file );
 };
@@ -293,6 +294,18 @@ GameTextManager::~GameTextManager()
 extern const Char *g_strFile;
 extern const Char *g_csfFile;
 
+/// The string files of the mod, in the order of its mod.ini.
+static std::vector<AsciiString>& stringsOver()
+{
+	static std::vector<AsciiString> files;
+	return files;
+}
+
+void GameTextInterface::addStrings( const char *filename )
+{
+	stringsOver().push_back( filename );
+}
+
 void GameTextManager::init()
 {
 	AsciiString csfFile;
@@ -376,6 +389,9 @@ void GameTextManager::init()
 		}
 	}
 
+	for ( size_t i = 0; i < stringsOver().size(); ++i )
+		putStringsOver( stringsOver()[i].str() );
+
 	m_stringLUT = NEW StringLookUp[m_textCount];
 
 	StringLookUp *lut = m_stringLUT;
@@ -394,6 +410,62 @@ void GameTextManager::init()
 	// The keys of the control bar by the scheme of the player's options, before the control bar reads them.
 	if ( TheGlobalData != nullptr && TheGlobalData->m_hotkeyScheme != HOTKEY_SCHEME_STANDARD )
 		setHotkeyScheme( TheGlobalData->m_hotkeyScheme );
+}
+
+//============================================================================
+// GameTextManager::putStringsOver
+//============================================================================
+
+void GameTextManager::putStringsOver( const char *filename )
+{
+	Int count = 0;
+	if ( !getStringCount( filename, count ) )
+	{
+		printf( "The string file %s of the mod is not there\n", filename );
+		return;
+	}
+	// The same reader as for the strings of a map, whose place is free before any map.
+	m_mapStringInfo = NEW StringInfo[count];
+	parseMapStringFile( filename );
+
+	std::map<std::string, Int> places;
+	for ( Int i = 0; i < m_textCount; ++i )
+	{
+		AsciiString label = m_stringInfo[i].label;
+		label.toLower();
+		places[label.str()] = i;
+	}
+	std::vector<Int> fresh;
+	Int replaced = 0;
+	for ( Int i = 0; i < count; ++i )
+	{
+		AsciiString label = m_mapStringInfo[i].label;
+		if ( label.isEmpty() )
+			continue;
+		label.toLower();
+		const std::map<std::string, Int>::const_iterator place = places.find( label.str() );
+		if ( place == places.end() )
+		{
+			fresh.push_back( i );
+			continue;
+		}
+		m_stringInfo[place->second].text = m_mapStringInfo[i].text;
+		m_stringInfo[place->second].speech = m_mapStringInfo[i].speech;
+		++replaced;
+	}
+
+	StringInfo *whole = NEW StringInfo[m_textCount + fresh.size()];
+	for ( Int i = 0; i < m_textCount; ++i )
+		whole[i] = m_stringInfo[i];
+	for ( size_t i = 0; i < fresh.size(); ++i )
+		whole[m_textCount + i] = m_mapStringInfo[fresh[i]];
+	delete [] m_stringInfo;
+	m_stringInfo = whole;
+	m_textCount += static_cast<Int>( fresh.size() );
+
+	delete [] m_mapStringInfo;
+	m_mapStringInfo = nullptr;
+	printf( "The string file %s over the texts of the game: %d labels replaced, %d new\n", filename, replaced, static_cast<Int>( fresh.size() ) );
 }
 
 //============================================================================

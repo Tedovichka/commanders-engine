@@ -91,7 +91,7 @@ TEST(NetAuthorityProgress, ConstructionRisesBetweenWholePercents)
 }
 
 // A production that waits, as for power or money: the server sends nothing new. The clock stops one step ahead at
-// worst, and goes back to the server's value when the next one comes.
+// worst, and goes on once the server passed that.
 TEST(NetAuthorityProgress, WaitingStopsWithinOneStep)
 {
 	ProgressSmoother smoother;
@@ -100,9 +100,36 @@ TEST(NetAuthorityProgress, WaitingStopsWithinOneStep)
 	EXPECT_FLOAT_EQ(smoother.shown(14), 14.0f);
 	EXPECT_FLOAT_EQ(smoother.shown(100), 14.0f);
 	smoother.set(12.5f, 100);
-	EXPECT_FLOAT_EQ(smoother.shown(100), 12.5f);
+	EXPECT_FLOAT_EQ(smoother.shown(100), 14.0f);
 	// The new rate: half a percent in 93 frames.
-	EXPECT_NEAR(smoother.shown(193), 13.0f, 1e-4f);
+	EXPECT_FLOAT_EQ(smoother.shown(193), 14.0f);
+	smoother.set(14.5f, 200);
+	EXPECT_FLOAT_EQ(smoother.shown(200), 14.5f);
+}
+
+// Values that come late and early by a frame or two, as the network brings them: the clock never goes back.
+TEST(NetAuthorityProgress, NeverGoesBackWithUnevenValues)
+{
+	ProgressSmoother smoother;
+	const uint32_t late[] = { 0, 2, 0, 3, 1, 0, 2, 1 };
+	float last = 0.0f;
+	uint32_t next = 0;
+	for (uint32_t frame = 0; frame <= 290; ++frame)
+	{
+		if (frame == next * INTERVAL + late[next % 8])
+		{
+			smoother.set(production(next * INTERVAL), frame);
+			++next;
+		}
+		for (const double phase : { 0.0, 0.5 })
+		{
+			const float shown = smoother.shown(frame + phase);
+			EXPECT_GE(shown, last) << "frame " << frame;
+			EXPECT_LE(shown, production(frame) + 2.0f * RATE * INTERVAL) << "frame " << frame;
+			last = shown;
+		}
+	}
+	EXPECT_GE(last, 90.0f);
 }
 
 // The same value again, as with every snapshot of a construction between two whole percents, keeps the rate.

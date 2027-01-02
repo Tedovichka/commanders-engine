@@ -781,7 +781,11 @@ looping sounds, power only from the server. Remaining, in order of visibility:
 9. Sight changes: spy drone, scans, the sight bonus of the "Search and Destroy" battle plan.
 10. The idle workers button: on the client it does not exclude busy workers.
 11. Object upgrades are visible only to the owner: subobjects and decals for allies and enemies.
-12. Disguise as another player's vehicles.
+12. ~~Disguise as another player's vehicles.~~ Done: the `detail` of its state (`ReadEntityDetail`)
+    carries what a disguiser, like a bomb truck, poses as from the order on (`StealthUpdate::disguiseAsObject`). The client
+    runs the transition of `StealthUpdate::update` itself: the drawable fades out, turns into the disguise at the half,
+    and fades in, in the disguise player's color for enemies and its own for allies; the sound and the effect come from
+    the server. The server no longer hides a stealthed disguiser from enemies, as `Object::isLogicallyVisible` has it.
 
 ### Stage 7. Tests (2–4 person-months)
 

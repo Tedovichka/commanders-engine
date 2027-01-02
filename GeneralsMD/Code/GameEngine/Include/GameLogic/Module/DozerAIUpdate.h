@@ -204,6 +204,8 @@ class DozerAIUpdate : public AIUpdateInterface, public DozerAIInterface
 	MAKE_STANDARD_MODULE_MACRO_WITH_MODULE_DATA( DozerAIUpdate, DozerAIUpdateModuleData )
 
 public:
+	static Bool keepsCurrentJob( DozerAIInterface *dozer, const Player *owner );
+	static void showPlan( Object *plan );
 	static Bool findGoodBuildOrRepairPosition(const Object* me, const Object* target, Coord3D& positionOut);
 	static Object* findGoodBuildOrRepairPositionAndTarget(Object* me, Object* target, Coord3D& positionOut);
 

@@ -23,7 +23,8 @@
 // in the last frames. On a straight line the last is the most exact, and the track lasts the longest.
 // So a unit on a straight stretch of its path, or a turret that turns evenly, keeps one state from frame
 // to frame, and the snapshots need not carry it. Checked every frame, the track is never further from the object
-// than the tolerance in any frame the clients show. Tilts and the pitch of the turret, which have no
+// than the tolerance in any frame the clients show. What brakes gets a new track before the old one is far
+// ahead of it, at the rate of its last two frames: it drove past its place and was set back; so does a turn that ends. Tilts and the pitch of the turret, which have no
 // rates, change only by more than their tolerance.
 
 #pragma once
@@ -107,6 +108,13 @@ private:
 	void update(uint32_t frame, Track& t, EntityState& state, Counts& counts) const;
 	/// The same for some of the objects of trackAll().
 	void updateRange(uint32_t frame, std::vector<EntityInfo>& entities, size_t begin, size_t end, Counts& counts);
+	/// The rate of an axis over the last SLOWING_FRAMES, of a track that holds more frames than that.
+	static int64_t recentRate(const Track& t, uint32_t frame, int axis);
+	static constexpr uint32_t SLOWING_FRAMES = 2;
+	/// Half a position step a frame, a sixteenth of a world unit: what goes slower stops within a step or two.
+	static constexpr int32_t SLOWING_RATE = MOTION_RATE_STEPS / 2;
+	/// The same for a turn: seven tenths of a degree a frame.
+	static constexpr int32_t SLOWING_TURN_RATE = 128 * MOTION_RATE_STEPS;
 
 	Tolerances m_tolerances;
 	Tolerances m_looseTolerances;

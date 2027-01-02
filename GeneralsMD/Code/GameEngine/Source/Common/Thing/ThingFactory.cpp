@@ -393,6 +393,10 @@ AsciiString TheThingTemplateBeingParsedName;
 			thingTemplate->markAsOverride();
 		}
 	}
+	else if( ini->getLoadType() == INI_LOAD_MULTIFILE )
+	{
+		// A patch (INI::addAfter): the fields that it names go over those of the game's object.
+	}
 	else if( ini->getLoadType() != INI_LOAD_CREATE_OVERRIDES )
 	{
 		//Holy crap, this sucks to debug!!!

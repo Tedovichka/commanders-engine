@@ -30,6 +30,7 @@
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/GameRules.h"
 #include "Common/GlobalData.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
@@ -38,6 +39,7 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/JetSlowDeathBehavior.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Object.h"
@@ -132,6 +134,8 @@ JetSlowDeathBehavior::JetSlowDeathBehavior( Thing *thing, const ModuleData *modu
 	m_timerDeathFrame = 0;
 	m_timerOnGroundFrame = 0;
 	m_rollRate = 0.0f;
+	m_fallDeadlineFrame = 0;
+	m_glideSupport = 1.0f;
 
 }
 
@@ -209,7 +213,31 @@ void JetSlowDeathBehavior::beginSlowDeath( const DamageInfo *damageInfo )
 
 	// set the locomotor so that the plane starts falling
 	Locomotor *locomotor = us->getAIUpdateInterface()->getCurLocomotor();
-	locomotor->setMaxLift( -TheGlobalData->m_gravity * (1.0f - modData->m_fallHowFast) );
+	if( GameRules::has(GameRules::BODIES_KEEP_MOMENTUM) )
+	{
+		// The wings do not stop when the engine does. It keeps the speed it died at, for the dead engine neither pushes nor brakes, and
+		// the lift goes with the square of its share of the top speed: at full speed it comes down a long way on, at stall speed nearly
+		// where it was hit. update() takes the lift away over the next seconds. A roof is ground for it, see update().
+		const UnsignedInt MAX_FALL_SECONDS = 15;
+		m_fallDeadlineFrame = m_timerDeathFrame + MAX_FALL_SECONDS * LOGICFRAMES_PER_SECOND;
+		PhysicsBehavior *physics = us->getPhysics();
+		if( physics )
+		{
+			physics->setNoStructureCrash( TRUE );
+			const Coord3D *vel = physics->getVelocity();
+			const Real speed = WWMath::Sqrtf( vel->x * vel->x + vel->y * vel->y );
+			const Real topSpeed = locomotor->getMaxSpeedForCondition( BODY_PRISTINE );
+			const Real share = topSpeed > 0.0f ? min( speed / topSpeed, 1.0f ) : 1.0f;
+			m_glideSupport = share * share;
+			locomotor->setMaxAcceleration( 0.0f );
+			locomotor->setMaxBraking( 0.0f );
+		}
+		locomotor->setMaxLift( -TheGlobalData->m_gravity * m_glideSupport );
+	}
+	else
+	{
+		locomotor->setMaxLift( -TheGlobalData->m_gravity * (1.0f - modData->m_fallHowFast) );
+	}
 
 	// do not allow the jet to turn anymore
 	locomotor->setMaxTurnRate( 0.0f );
@@ -242,9 +270,35 @@ UpdateSleepTime JetSlowDeathBehavior::update()
 	// adjust the roll rate over time
 	m_rollRate *= modData->m_rollRateDelta;
 
+	const Bool bodiesKeepMomentum = GameRules::has(GameRules::BODIES_KEEP_MOMENTUM);
+
 	// do effects for death while in the air
 	if( m_timerOnGroundFrame == 0 )
 	{
+		AIUpdateInterface *ai = us->getAIUpdateInterface();
+		Locomotor *locomotor = bodiesKeepMomentum && ai ? ai->getCurLocomotor() : nullptr;
+		if( locomotor )
+		{
+			// A tenth of what is left goes a frame, a quarter of that at top speed. At least half the gravity pulls in the end: the planes
+			// that deliver something name no FallHowFast, and flew on at their height in Zero Hour until the timer blew them up there.
+			const Real LIFT_BLEED_PER_FRAME = 0.1f;
+			const Real GLIDE_HOLD = 3.0f;
+			const Real MIN_FALL_FRACTION = 0.5f;
+			const Real bleed = LIFT_BLEED_PER_FRAME / (1.0f + GLIDE_HOLD * m_glideSupport);
+			const Real fallingLift = -TheGlobalData->m_gravity * (1.0f - max( MIN_FALL_FRACTION, modData->m_fallHowFast )) * m_glideSupport;
+			const Real currentLift = locomotor->getMaxLift( us->getBodyModule()->getDamageState() );
+			locomotor->setMaxLift( currentLift + (fallingLift - currentLift) * bleed );
+
+			// Its AI still runs, takes another locomotor or turns the flight on rails back on, that has three times the lift.
+			locomotor->setUltraAccurate( FALSE );
+			locomotor->setMaxAcceleration( 0.0f );
+			locomotor->setMaxBraking( 0.0f );
+		}
+
+		// The explosion waits for the ground, up to the deadline.
+		const UnsignedInt now = TheGameLogic->getFrame();
+		if( bodiesKeepMomentum && now < m_fallDeadlineFrame && now + 1 >= getDestructionFrame() )
+			setDestructionFrame( now + 2 );
 
 		PathfindLayerEnum layer = TheTerrainLogic->getLayerForDestination(us->getPosition());
 		us->setLayer(layer);
@@ -264,6 +318,17 @@ UpdateSleepTime JetSlowDeathBehavior::update()
 				height = 0.0f;
 		}
 
+		Object *roof = nullptr;
+		if( bodiesKeepMomentum )
+		{
+			Real roofZ = 0.0f;
+			roof = findStructureUnder( us, *us->getPosition(), roofZ );
+			const Real roofHeight = us->getPosition()->z - roofZ;
+			if( roof != nullptr && isOverRoof( us, *us->getPosition(), roofZ ) && roofHeight < height )
+				height = roofHeight <= 1.0f ? 0.0f : roofHeight;
+			else
+				roof = nullptr;
+		}
 
 
 		Bool hitATree = FALSE;
@@ -285,6 +350,8 @@ UpdateSleepTime JetSlowDeathBehavior::update()
 		// when we've hit the ground, we're totally done
 		if( height <= 0.0f || hitATree )
 		{
+			if( roof != nullptr && height <= 0.0f )
+				crashIntoStructure( us, roof );
 
 			// stop the death looping sound at the right time
 			TheAudio->removeAudioEvent( m_deathLoopSound.getPlayingHandle() );
@@ -292,6 +359,8 @@ UpdateSleepTime JetSlowDeathBehavior::update()
 			// do some effects
 			FXList::doFXObj( modData->m_fxHitGround, us );
 			ObjectCreationList::create( modData->m_oclHitGround, us, nullptr );
+			if( bodiesKeepMomentum && physics )
+				doImpactFX( us, physics->getVelocity()->length() );
 
 			// we are now on the ground
 			m_timerOnGroundFrame = TheGameLogic->getFrame();
@@ -319,6 +388,13 @@ UpdateSleepTime JetSlowDeathBehavior::update()
 	}
 	else
 	{
+		// Nothing else slows the wreck of a plane with a dead engine: it skids to a stop within a second or so.
+		if( bodiesKeepMomentum && physics )
+		{
+			const Coord3D *vel = physics->getVelocity();
+			physics->scrubVelocity2D( WWMath::Sqrtf( vel->x * vel->x + vel->y * vel->y ) * 0.93f );
+		}
+
 		// we are on the ground, pay attention to the final explosion timers
 		if( TheGameLogic->getFrame() - m_timerOnGroundFrame >= modData->m_delayFinalBlowUpFromHitGround )
 		{
@@ -352,13 +428,14 @@ void JetSlowDeathBehavior::crc( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Xfer method
 	* Version Info:
-	* 1: Initial version */
+	* 1: Initial version
+	* 2: The fall, with the rule BodiesKeepMomentum only */
 // ------------------------------------------------------------------------------------------------
 void JetSlowDeathBehavior::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 1;
+	XferVersion currentVersion = GameRules::has(GameRules::BODIES_KEEP_MOMENTUM) ? 2 : 1;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -373,6 +450,12 @@ void JetSlowDeathBehavior::xfer( Xfer *xfer )
 
 	// roll rate
 	xfer->xferReal( &m_rollRate );
+
+	if( version >= 2 )
+	{
+		xfer->xferUnsignedInt( &m_fallDeadlineFrame );
+		xfer->xferReal( &m_glideSupport );
+	}
 
 }
 

@@ -45,6 +45,25 @@ class FXListStore;
 typedef void (*FXListRecorder)(const FXList& fx, const Coord3D* primary, const Matrix3D* primaryMtx, Real primarySpeed,
 	const Coord3D* secondary, Real overrideRadius, const Object* primaryObject, const Object* secondaryObject);
 extern FXListRecorder TheFXListRecorder;
+
+class Player;
+
+/// A scorch mark that the game logic makes itself, not through an FXList, like those of a Particle Uplink Cannon. The
+/// headless server has no ground to show them on: it hands them to its clients.
+typedef void (*ScorchRecorder)(const Coord3D& position, Real radius, Int type);
+extern ScorchRecorder TheScorchRecorder;
+
+/// Set with the rule ShowsMore: the blast or the flame of a weapon, for the trees and the grass of the clients.
+typedef void (*FoliageHitRecorder)(const Coord3D& position, Real radius, Bool fire);
+extern FoliageHitRecorder TheFoliageHitRecorder;
+
+/// Set with the rule ShowsMore: the text that is floated next is money of a player, less than none for what he lost.
+typedef void (*MoneyTextRecorder)(Int amount, const Player* owner, Bool isBounty);
+extern MoneyTextRecorder TheMoneyTextRecorder;
+
+/// Set with the rule ShowsMore: a superweapon hits a place.
+typedef void (*SuperweaponHitRecorder)(const Player* owner, const Coord3D& position, Bool goesOn);
+extern SuperweaponHitRecorder TheSuperweaponHitRecorder;
 #endif
 class INI;
 class Object;

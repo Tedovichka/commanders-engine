@@ -33,6 +33,9 @@
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "GameLogic/GameLogic.h"
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+#include "GameNetwork/AuthoritativeServer.h"
+#endif
 
 
 //-------------------------------------------------------------------------------------------------
@@ -376,6 +379,22 @@ void Eva::setShouldPlay(EvaMessage messageToPlay)
 	CLIENT_TRACE(("EVA name=%s", TheEvaMessageNames[messageToPlay]));
 
   // DEBUG_LOG( ( "Eva message %s play requested", messageToName( messageToPlay).str() ) );
+}
+
+//-------------------------------------------------------------------------------------------------
+void Eva::tellOwner(const Object *object, EvaMessage messageToPlay)
+{
+	if (object == nullptr)
+		return;
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	if (AuthoritativeServer::isRequested())
+	{
+		AuthoritativeServer::recordNotice(*object, NOTICE_EVA, TheEvaMessageNames[messageToPlay]);
+		return;
+	}
+#endif
+	if (object->isLocallyViewed())
+		TheEva->setShouldPlay(messageToPlay);
 }
 
 //-------------------------------------------------------------------------------------------------

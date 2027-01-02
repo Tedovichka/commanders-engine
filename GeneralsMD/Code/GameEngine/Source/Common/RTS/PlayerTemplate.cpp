@@ -88,6 +88,7 @@
 		{ "ProductionTimeChange",			PlayerTemplate::parseProductionTimeChange,			nullptr, 0 },
 		{ "ProductionVeterancyLevel",	PlayerTemplate::parseProductionVeterancyLevel,	nullptr, 0 },
 		{ "IntrinsicSciences",				INI::parseScienceVector,												nullptr, offsetof( PlayerTemplate, m_intrinsicSciences ) },
+		{ "TalentSciences",						PlayerTemplate::parseTalentSciences,						nullptr, offsetof( PlayerTemplate, m_talentSciences ) },
 		{ "PurchaseScienceCommandSetRank1",INI::parseAsciiString,													nullptr, offsetof( PlayerTemplate, m_purchaseScienceCommandSetRank1 ) },
 		{ "PurchaseScienceCommandSetRank3",INI::parseAsciiString,													nullptr, offsetof( PlayerTemplate, m_purchaseScienceCommandSetRank3 ) },
 		{ "PurchaseScienceCommandSetRank8",INI::parseAsciiString,													nullptr, offsetof( PlayerTemplate, m_purchaseScienceCommandSetRank8 ) },
@@ -183,6 +184,18 @@ AsciiString PlayerTemplate::getStartingUnit( Int i ) const
 	theMoney->init();
 	theMoney->setStartingCash(money);
 
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The talents of the general, in pairs: none, or all of them (Science.h) */
+//-------------------------------------------------------------------------------------------------
+/*static*/ void PlayerTemplate::parseTalentSciences( INI* ini, void *instance, void *store, const void* /*userData*/ )
+{
+	ScienceVec talents;
+	INI::parseScienceVector( ini, instance, &talents, nullptr );
+	if( !talents.empty() && talents.size() != TALENT_SCIENCE_COUNT )
+		throw INI_INVALID_DATA;
+	*(ScienceVec *)store = talents;
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////

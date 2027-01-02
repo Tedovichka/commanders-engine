@@ -33,6 +33,7 @@
 #include "Common/BitFlagsIO.h"
 #include "Common/BuildAssistant.h"
 #include "Common/CRCDebug.h"
+#include "Common/GameRules.h"
 #include "Common/GameState.h"
 #include "Common/Player.h"
 #include "Common/Radar.h"
@@ -97,6 +98,10 @@ static_assert(ARRAY_SIZE(theWaitingToCloseFlags) == DOOR_COUNT_MAX, "Incorrect a
 /// How often the lock of the queue tries again the units that could not be queued again, as for money: half a second.
 static const UnsignedInt LOCK_RETRY_FRAMES = LOGICFRAMES_PER_SECOND / 2;
 
+static const Int DEFAULT_QUEUE_ENTRIES = 9;
+/// Of a player with the rule Factories. MAX_REPLICATED_QUEUE of NetAuthorityEngine.cpp must hold as many.
+static const Int LONG_QUEUE_ENTRIES = 100;
+
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 ProductionUpdateModuleData::ProductionUpdateModuleData()
@@ -108,7 +113,8 @@ ProductionUpdateModuleData::ProductionUpdateModuleData()
 	m_doorClosingTime = 0;
 	m_constructionCompleteDuration = 0;
 	m_quantityModifiers.clear();
-	m_maxQueueEntries = 9;
+	// TheSuperHackers @feature tedovichka 29/12/2026 The rule Factories: the queue of a player, see getMaxQueueEntries.
+	m_maxQueueEntries = GameRules::has(GameRules::FACTORIES) ? LONG_QUEUE_ENTRIES : DEFAULT_QUEUE_ENTRIES;
 	m_disabledTypesToProcess = MAKE_DISABLED_MASK(DISABLED_HELD);
 }
 
@@ -166,6 +172,7 @@ ProductionEntry::ProductionEntry()
 	m_next = nullptr;
 	m_prev = nullptr;
 	m_productionQuantityProduced = 0;
+	m_costPaid = 0;
 	m_productionQuantityTotal = 0;
 }
 
@@ -204,6 +211,7 @@ ProductionUpdate::ProductionUpdate( Thing *thing, const ModuleData* moduleData )
 	m_specialPowerConstructionCommandButton = nullptr;
 	m_queueLocked = FALSE;
 	m_lockRetryFrame = 0;
+	m_repeatUnit = nullptr;
 
 }
 
@@ -227,10 +235,35 @@ ProductionUpdate::~ProductionUpdate()
 }
 
 //-------------------------------------------------------------------------------------------------
+/** The long queue of the rule Factories is a player's: the computer keeps the length its plans count on. */
+//-------------------------------------------------------------------------------------------------
+Int ProductionUpdate::getMaxQueueEntries() const
+{
+	const Int entries = getProductionUpdateModuleData()->m_maxQueueEntries;
+	if( !GameRules::has(GameRules::FACTORIES) )
+		return entries;
+	const Player *owner = getObject()->getControllingPlayer();
+	return owner != nullptr && owner->getPlayerType() == PLAYER_COMPUTER ? min<Int>( entries, DEFAULT_QUEUE_ENTRIES ) : entries;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The rule Factories: no research in a building that is not finished or is being sold. A selection that mixes
+	* it with finished ones offers the upgrade for all of them. */
+//-------------------------------------------------------------------------------------------------
+Bool ProductionUpdate::canResearch() const
+{
+	return !GameRules::has(GameRules::FACTORIES)
+		|| !getObject()->getStatusBits().testForAny( MAKE_OBJECT_STATUS_MASK2( OBJECT_STATUS_UNDER_CONSTRUCTION, OBJECT_STATUS_SOLD ) );
+}
+
+//-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 CanMakeType ProductionUpdate::canQueueUpgrade( const UpgradeTemplate *upgrade ) const
 {
-	if (m_productionCount >= getProductionUpdateModuleData()->m_maxQueueEntries)
+	if( !canResearch() )
+		return CANMAKE_FACTORY_IS_DISABLED;
+
+	if (m_productionCount >= getMaxQueueEntries())
 		return CANMAKE_QUEUE_FULL;
 
 	return CANMAKE_OK;
@@ -253,7 +286,7 @@ CanMakeType ProductionUpdate::canQueueCreateUnit( const ThingTemplate *unitType 
 		}
 	}
 
-	if (m_productionCount >= getProductionUpdateModuleData()->m_maxQueueEntries)
+	if (m_productionCount >= getMaxQueueEntries())
 		return CANMAKE_QUEUE_FULL;
 
 	return CANMAKE_OK;
@@ -268,6 +301,9 @@ Bool ProductionUpdate::queueUpgrade( const UpgradeTemplate *upgrade )
 
 	// sanity
 	if( upgrade == nullptr )
+		return FALSE;
+
+	if( !canResearch() )
 		return FALSE;
 
 	// get the player
@@ -298,7 +334,7 @@ Bool ProductionUpdate::queueUpgrade( const UpgradeTemplate *upgrade )
       (player->hasUpgradeComplete( upgrade ) || player->hasUpgradeInProduction( upgrade )) )
 		return FALSE;
 
-	if (m_productionCount >= getProductionUpdateModuleData()->m_maxQueueEntries)
+	if (m_productionCount >= getMaxQueueEntries())
 	{
 		DEBUG_CRASH(("Production Queue is full... how did we get here?"));
 		return FALSE;
@@ -306,7 +342,7 @@ Bool ProductionUpdate::queueUpgrade( const UpgradeTemplate *upgrade )
 
 	// take the cost for the build away from the player
 	Money *money = player->getMoney();
-	money->withdraw( upgrade->calcCostToBuild( player ) );
+	const UnsignedInt costPaid = money->withdraw( upgrade->calcCostToBuild( player ) );
 
 	// allocate a new production entry
 	ProductionEntry *production = newInstance(ProductionEntry);
@@ -314,6 +350,7 @@ Bool ProductionUpdate::queueUpgrade( const UpgradeTemplate *upgrade )
 	// assign production entry data
 	production->m_type = PRODUCTION_UPGRADE;
 	production->m_upgradeToResearch = upgrade;
+	production->m_costPaid = costPaid;
 	production->m_productionID = PRODUCTIONID_INVALID;  // not needed for upgrades, you can only have one of
 																	 // this type in the queue
 
@@ -394,7 +431,7 @@ Bool ProductionUpdate::queueCreateUnit( const ThingTemplate *unitType, Productio
 		}
 	}
 
-	if (m_productionCount >= getProductionUpdateModuleData()->m_maxQueueEntries)
+	if (m_productionCount >= getMaxQueueEntries())
 	{
 		DEBUG_CRASH(("Production Queue is full... how did we get here?"));
 		return FALSE;
@@ -403,7 +440,7 @@ Bool ProductionUpdate::queueCreateUnit( const ThingTemplate *unitType, Productio
 	// take the cost for the build away from the player
 	Player *player = getObject()->getControllingPlayer();
 	Money *money = player->getMoney();
-	money->withdraw( unitType->calcCostToBuild( player ) );
+	const UnsignedInt costPaid = money->withdraw( unitType->calcCostToBuild( player ) );
 
 	// allocate a new production entry
 	ProductionEntry *production = newInstance(ProductionEntry);
@@ -427,6 +464,7 @@ Bool ProductionUpdate::queueCreateUnit( const ThingTemplate *unitType, Productio
 	// assign production entry data
 	production->m_type = PRODUCTION_UNIT;
 	production->m_objectToProduce = unitType;
+	production->m_costPaid = costPaid;
 	production->m_productionID = productionID;
 	production->m_exitDoor = exitDoor;
 
@@ -495,10 +533,59 @@ void ProductionUpdate::cancelAllUnitsOfType( const ThingTemplate *unitType)
 }
 
 //-------------------------------------------------------------------------------------------------
+/** The rule Factories: whether the unit at the head of the queue is done before a door that shuts now could open
+	* again for it. The door stays open for that one. */
+//-------------------------------------------------------------------------------------------------
+Bool ProductionUpdate::isNextUnitDue() const
+{
+	const ProductionEntry *production = m_productionQueue;
+	const Player *player = getObject()->getControllingPlayer();
+	if( !GameRules::has(GameRules::FACTORIES) || production == nullptr || production->m_type != PRODUCTION_UNIT || player == nullptr )
+		return FALSE;
+	const ProductionUpdateModuleData *d = getProductionUpdateModuleData();
+	const Int framesRemaining = production->m_objectToProduce->calcTimeToBuild( player ) - production->m_framesUnderConstruction;
+	// a door is shut one frame after its time, and its early opening is asked for another frame later
+	return framesRemaining <= (Int)(d->m_doorClosingTime + d->m_doorOpeningTime) + 2;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The rule Factories: the door starts to open so long before the unit is done that it is open by then. The
+	* reservation of the door is held until the unit comes out, or its entry leaves the queue. */
+//-------------------------------------------------------------------------------------------------
+void ProductionUpdate::openDoorEarly( ProductionEntry *production, Int totalProductionFrames )
+{
+	const ProductionUpdateModuleData *d = getProductionUpdateModuleData();
+	const Int framesRemaining = totalProductionFrames - production->m_framesUnderConstruction;
+	if( !GameRules::has(GameRules::FACTORIES) || production->m_type != PRODUCTION_UNIT || d->m_numDoorAnimations <= 0
+			|| framesRemaining <= 0 || framesRemaining > (Int)d->m_doorOpeningTime + 1 )
+		return;
+
+	ExitInterface *exitInterface = getObject()->getObjectExitInterface();
+	if( exitInterface == nullptr )
+		return;
+	ExitDoorType exitDoor = production->getExitDoor();
+	if( exitDoor == DOOR_NONE_AVAILABLE )
+		exitDoor = exitInterface->reserveDoorForExit( production->m_objectToProduce, nullptr );
+	if( exitDoor < DOOR_1 || exitDoor >= DOOR_COUNT_MAX )
+		return;
+	production->setExitDoor( exitDoor );
+
+	// only a shut door: one that closes now finishes that first, there is no animation of a door that turns back
+	DoorInfo &door = m_doors[ exitDoor ];
+	if( door.m_doorOpenedFrame == 0 && door.m_doorWaitOpenFrame == 0 && door.m_doorClosedFrame == 0 )
+	{
+		door.m_doorOpenedFrame = TheGameLogic->getFrame();
+		m_setFlags.set( theOpeningFlags[ exitDoor ] );
+		m_flagsDirty = TRUE;
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
 /** Update the door behavior */
 //-------------------------------------------------------------------------------------------------
 void ProductionUpdate::updateDoors()
 {
+	const Bool nextUnitDue = isNextUnitDue();
 	const ProductionUpdateModuleData *d = getProductionUpdateModuleData();
 
 	UnsignedInt now = TheGameLogic->getFrame();
@@ -532,7 +619,7 @@ void ProductionUpdate::updateDoors()
 		else if( m_doors[i].m_doorWaitOpenFrame )
 		{
 
-			if( now - m_doors[i].m_doorWaitOpenFrame > d->m_doorWaitOpenTime && !m_doors[i].m_holdOpen )
+			if( now - m_doors[i].m_doorWaitOpenFrame > d->m_doorWaitOpenTime && !m_doors[i].m_holdOpen && !nextUnitDue )
 			{
 
 				// set our frame marker for closing
@@ -627,6 +714,13 @@ UpdateSleepTime ProductionUpdate::update()
 		production = m_productionQueue;
 	}
 
+	// the unit on repeat takes the empty queue; its production starts with the next frame
+	if( production == nullptr && m_repeatUnit != nullptr )
+	{
+		queueRepeatUnit();
+		return UPDATE_SLEEP_NONE;
+	}
+
 	// if nothing in the queue get outta here
 	if( production == nullptr )
 		return UPDATE_SLEEP_NONE;
@@ -689,6 +783,8 @@ UpdateSleepTime ProductionUpdate::update()
 	production->m_percentComplete = INT_TO_REAL( production->m_framesUnderConstruction ) /
 																	INT_TO_REAL( totalProductionFrames ) *
 																	100.0f;
+
+	openDoorEarly( production, totalProductionFrames );
 
 	// if we've reached 100% or more we're done, tada!
 	if( production->m_percentComplete >= 100.0f )
@@ -1004,6 +1100,19 @@ void ProductionUpdate::queueWaitingAgain()
 }
 
 //-------------------------------------------------------------------------------------------------
+/** Queue the unit on repeat, as it would be ordered: it costs its price. What is missing for now, as money
+	* or power, is waited for; a unit whose requirements are gone is off the repeat. */
+//-------------------------------------------------------------------------------------------------
+void ProductionUpdate::queueRepeatUnit()
+{
+	const CanMakeType canMake = TheBuildAssistant->canMakeUnit( getObject(), m_repeatUnit );
+	if( canMake == CANMAKE_OK )
+		queueCreateUnit( m_repeatUnit, requestUniqueUnitID() );
+	else if( canMake == CANMAKE_NO_PREREQ )
+		m_repeatUnit = nullptr;
+}
+
+//-------------------------------------------------------------------------------------------------
 /** Add the production entry to the *END* of the production queue list */
 //-------------------------------------------------------------------------------------------------
 void ProductionUpdate::addToProductionQueue( ProductionEntry *production )
@@ -1126,7 +1235,7 @@ Bool ProductionUpdate::cancelUpgrade( ProductionEntry *production )
 
 	// refund money back to the player
 	Money *money = player->getMoney();
-	money->deposit( production->m_upgradeToResearch->calcCostToBuild( player ), TRUE, FALSE );
+	money->deposit( GameRules::has(GameRules::FACTORIES) ? production->m_costPaid : production->m_upgradeToResearch->calcCostToBuild( player ), TRUE, FALSE );
 
 	// remove this production from the queue
 	removeFromProductionQueue( production );
@@ -1160,7 +1269,7 @@ Bool ProductionUpdate::cancelUnitCreate( ProductionEntry *production )
 
 	// give the player the cost of the object back
 	Money *money = player->getMoney();
-	money->deposit( production->m_objectToProduce->calcCostToBuild( player ), TRUE, FALSE );
+	money->deposit( GameRules::has(GameRules::FACTORIES) ? production->m_costPaid : production->m_objectToProduce->calcCostToBuild( player ), TRUE, FALSE );
 
 	// remove from queue list
 	removeFromProductionQueue( production );
@@ -1219,6 +1328,9 @@ void ProductionUpdate::onDie( const DamageInfo *damageInfo )
 // ------------------------------------------------------------------------------------------------
 void ProductionUpdate::cancelAndRefundAllProduction()
 {
+	// the building dies, is sold or changes hands: nothing is left on repeat
+	m_repeatUnit = nullptr;
+
 	// Empirically, in release the code can loop forever.  So we limit to 100 passes. jba. [8/31/2003]
 	const Int productionLimit = 100;// With luck, we never queue up 100 units. [8/31/2003]
 	Int i;
@@ -1320,7 +1432,8 @@ void ProductionUpdate::crc( Xfer *xfer )
 /** Xfer method
 	* Version Info:
 	* 1: Initial version
-	* 2: The lock of the queue */
+	* 2: The lock of the queue
+	* 4: What each entry cost, for the rule Factories */
 // ------------------------------------------------------------------------------------------------
 void ProductionUpdate::xfer( Xfer *xfer )
 {
@@ -1330,7 +1443,7 @@ void ProductionUpdate::xfer( Xfer *xfer )
 	XferVersion currentVersion = 2;
 #else
 	// TheSuperHackers @feature tedovichka 21/12/2026 Version 3: the frames of its doors.
-	XferVersion currentVersion = 3;
+	XferVersion currentVersion = 5;
 #endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
@@ -1534,6 +1647,24 @@ void ProductionUpdate::xfer( Xfer *xfer )
 			xfer->xferUnsignedInt( &m_doors[ door ].m_doorClosedFrame );
 			xfer->xferBool( &m_doors[ door ].m_holdOpen );
 		}
+	}
+
+	Player *owner = getObject()->getControllingPlayer();
+	for( production = m_productionQueue; production; production = production->m_next )
+	{
+		if( version >= 4 )
+			xfer->xferUnsignedInt( &production->m_costPaid );
+		else if( GameRules::has(GameRules::FACTORIES) && owner != nullptr )
+			production->m_costPaid = production->m_type == PRODUCTION_UNIT ? production->m_objectToProduce->calcCostToBuild( owner )
+				: production->m_upgradeToResearch->calcCostToBuild( owner );
+	}
+
+	if( version >= 5 )
+	{
+		AsciiString repeats = m_repeatUnit != nullptr ? m_repeatUnit->getName() : AsciiString::TheEmptyString;
+		xfer->xferAsciiString( &repeats );
+		if( xfer->getXferMode() == XFER_LOAD )
+			m_repeatUnit = repeats.isEmpty() ? nullptr : TheThingFactory->findTemplate( repeats );
 	}
 }
 

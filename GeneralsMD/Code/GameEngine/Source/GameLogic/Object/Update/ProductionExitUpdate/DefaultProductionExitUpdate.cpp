@@ -30,6 +30,7 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/GameRules.h"
 #include "Common/RandomValue.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
@@ -45,6 +46,7 @@ DefaultProductionExitUpdate::DefaultProductionExitUpdate( Thing *thing, const Mo
 {
 	// no rally point has been set
 	m_rallyPointExists = false;
+	m_rallyTargetID = INVALID_ID;
 	m_rallyPoint.zero();
 	setWakeFrame(getObject(), UPDATE_SLEEP_FOREVER);
 }
@@ -104,7 +106,14 @@ void DefaultProductionExitUpdate::exitObjectViaDoor( Object *newObj, ExitDoorTyp
 			tmp = m_rallyPoint;
 			if (ai && ai->isDoingGroundMovement())
 			{
-				if (TheAI->pathfinder()->adjustDestination(newObj, ai->getLocomotorSet(), &tmp))
+				const Bool reachable = TheAI->pathfinder()->adjustDestination(newObj, ai->getLocomotorSet(), &tmp);
+				if (GameRules::has(GameRules::RALLY_ORDERS))
+				{
+					// not a leg of the exit path: the unit goes there when it is out (AIUpdateInterface::takeUpAfterExit)
+					if (reachable || m_rallyTargetID != INVALID_ID)
+						ai->friend_setExitProductionRallyPoint( &tmp, m_rallyTargetID );
+				}
+				else if (reachable)
 					exitPath.push_back(tmp);
 
 			}
@@ -184,13 +193,18 @@ void DefaultProductionExitUpdate::crc( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Xfer method
 	* Version Info:
-	* 1: Initial version */
+	* 1: Initial version
+	* 2: TheSuperHackers @feature tedovichka 29/12/2026 What units get into at the rally point */
 // ------------------------------------------------------------------------------------------------
 void DefaultProductionExitUpdate::xfer( Xfer *xfer )
 {
 
 	// version
+#if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
+#else
+	XferVersion currentVersion = 2;
+#endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -202,6 +216,9 @@ void DefaultProductionExitUpdate::xfer( Xfer *xfer )
 
 	// rally point exists
 	xfer->xferBool( &m_rallyPointExists );
+
+	if( version >= 2 )
+		xfer->xferObjectID( &m_rallyTargetID );
 
 }
 

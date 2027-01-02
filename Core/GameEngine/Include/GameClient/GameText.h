@@ -86,6 +86,10 @@ class GameTextInterface : public SubsystemInterface
 
 		virtual void					initMapStringFile( const AsciiString& filename ) = 0;
 
+		// TheSuperHackers @feature tedovichka 29/12/2026 A string file of a mod (mod.ini Strings) over the texts of the game:
+		// its labels take the place of the game's or are new. Named before the texts are read.
+		static void						addStrings( const char *filename );
+
 		// TheSuperHackers @feature tedovichka 09/11/2026 The keys of the control bar by a hotkey scheme
 		// (GameClient/HotkeySchemes.h): its letters marked in the texts of the control bar, or their own again for the
 		// standard keys. The control bar takes them when it fills its buttons again.

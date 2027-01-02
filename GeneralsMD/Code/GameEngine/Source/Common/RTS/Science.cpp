@@ -168,6 +168,7 @@ const ScienceInfo* ScienceStore::findScienceInfo(ScienceType st) const
 			{ "IsGrantable", INI::parseBool, nullptr, offsetof( ScienceInfo, m_grantable ) },
 			{ "DisplayName", INI::parseAndTranslateLabel, nullptr, offsetof( ScienceInfo, m_name) },
 			{ "Description", INI::parseAndTranslateLabel, nullptr, offsetof( ScienceInfo, m_description) },
+			{ "GrantsUpgrade", INI::parseAsciiString, nullptr, offsetof( ScienceInfo, m_grantedUpgradeName) },
 			{ nullptr, nullptr, nullptr, 0 }
 		};
 
@@ -213,17 +214,39 @@ const ScienceInfo* ScienceStore::findScienceInfo(ScienceType st) const
 		{
 			if (info != nullptr)
 			{
-				DEBUG_CRASH(("duplicate science %s!",c));
-				throw INI_INVALID_DATA;
+				// A patch (INI::addAfter) edits the science in place.
+				if (ini->getLoadType() != INI_LOAD_MULTIFILE)
+				{
+					DEBUG_CRASH(("duplicate science %s!",c));
+					throw INI_INVALID_DATA;
+				}
+				info->m_rootSciences.clear();
 			}
-			info = newInstance(ScienceInfo);
-			TheScienceStore->m_sciences.push_back(info);
+			else
+			{
+				info = newInstance(ScienceInfo);
+				TheScienceStore->m_sciences.push_back(info);
+			}
 		}
 
 		ini->initFromINI(info, myFieldParse);
 		info->m_science = st;
 		info->addRootSciences(info->m_rootSciences);
 	}
+}
+
+//-----------------------------------------------------------------------------
+Int findTalentIndex(const ScienceVec& talents, ScienceType science)
+{
+	const ScienceVec::const_iterator it = std::find(talents.begin(), talents.end(), science);
+	return it == talents.end() ? -1 : (Int)(it - talents.begin());
+}
+
+//-----------------------------------------------------------------------------
+AsciiString ScienceStore::getGrantedUpgradeName(ScienceType st) const
+{
+	const ScienceInfo* si = findScienceInfo(st);
+	return si != nullptr ? si->m_grantedUpgradeName : AsciiString::TheEmptyString;
 }
 
 //-----------------------------------------------------------------------------

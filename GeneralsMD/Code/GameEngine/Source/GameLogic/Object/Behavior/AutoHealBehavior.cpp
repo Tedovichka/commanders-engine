@@ -299,7 +299,7 @@ void AutoHealBehavior::pulseHealObject( Object *obj )
 		obj->attemptHealingFromSoleBenefactor( data->m_healingAmount, getObject(), data->m_healingDelay );
 
 
-	ParticleSystem *system = TheParticleSystemManager->createParticleSystem( data->m_unitHealPulseParticleSystemTmpl );
+	ParticleSystem *system = TheParticleSystemManager->createLogicParticleSystem( data->m_unitHealPulseParticleSystemTmpl );
 	if( system )
 	{
 		system->setPosition( obj->getPosition() );
@@ -373,7 +373,7 @@ void AutoHealBehavior::createEmitters()
 	if( m_radiusParticleSystemID == INVALID_PARTICLE_SYSTEM_ID )
 	{
 		const AutoHealBehaviorModuleData *d = getAutoHealBehaviorModuleData();
-		ParticleSystem *particleSystem = TheParticleSystemManager->createParticleSystem(d->m_radiusParticleSystemTmpl);
+		ParticleSystem *particleSystem = TheParticleSystemManager->createLogicParticleSystem(d->m_radiusParticleSystemTmpl);
 		if( particleSystem )
 		{
 			particleSystem->setPosition( getObject()->getPosition() );

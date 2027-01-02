@@ -132,6 +132,8 @@ public:
 	Int getDisguisedPlayerIndex() const { return m_disguiseAsPlayerIndex; }
 	const ThingTemplate *getDisguisedTemplate() { return m_disguiseAsTemplate; }
 	void markAsDetected( UnsignedInt numFrames = 0 );
+	/// Detected for so many frames more, and nothing else: it keeps a disguise, and nobody wakes up for it.
+	void keepDetected( UnsignedInt numFrames );
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	/// How a revealed unit wakes the idle enemies that see it. Bounded looks at the objects with an
 	/// AI around it (Object::visitAIObjectsAround); the full way walks every object of every enemy;
@@ -144,6 +146,17 @@ public:
 		UnsignedInt disagreements;	///< Reveals where the bounded way would have woken others
 	};
 	static WakeStats takeWakeStats();
+
+	// TheSuperHackers @bugfix tedovichka 09/11/2026 The client of the authoritative server runs no update. The server
+	// tells what the unit poses as since the order (disguiseAsObject), and as one of whom; the client runs the
+	// transition of its look as update() does, the drawable swapped at the half of it, without the sound, the effect
+	// and the stats of the logic, which come from the server. instantly: no transition, for a unit that comes into view
+	// disguised. Returns TRUE while a transition runs, which friend_stepReplicatedDisguise() then runs a frame at a time
+	// until it returns FALSE.
+	Bool friend_setReplicatedDisguise( const ThingTemplate *disguiseAs, Int playerIndex, Bool instantly );
+	Bool friend_stepReplicatedDisguise();
+	/// The stealth look for the player the screen shows, as update() gives it to the drawable.
+	StealthLookType friend_calcReplicatedStealthLook();
 #endif
 	void disguiseAsObject( const Object *target ); //wrapper function for ease.
 	Real getFriendlyOpacity() const;
@@ -167,6 +180,9 @@ protected:
 	void hintDetectableWhileUnstealthed() ;
 
 	void changeVisualDisguise();
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	void showReplicatedDisguise();	///< The drawable part of changeVisualDisguise(), on the client of the authoritative server
+#endif
 
 	UpdateSleepTime calcSleepTime() const;
 

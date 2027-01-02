@@ -29,10 +29,12 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"
+#include "Common/GameRules.h"
 #include "Common/RandomValue.h"
 #include "Common/Xfer.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/Module/CollideModule.h"
 #include "GameLogic/Module/DeletionUpdate.h"
 
 //-------------------------------------------------------------------------------------------------
@@ -81,6 +83,17 @@ UnsignedInt DeletionUpdate::calcSleepDelay(UnsignedInt minFrames, UnsignedInt ma
 //-------------------------------------------------------------------------------------------------
 UpdateSleepTime DeletionUpdate::update()
 {
+	// The rule SalvageForAll: a salvage crate lies until somebody takes it.
+	if( GameRules::has(GameRules::SALVAGE_FOR_ALL) )
+	{
+		for( BehaviorModule **module = getObject()->getBehaviorModules(); *module; ++module )
+		{
+			CollideModuleInterface *collide = (*module)->getCollide();
+			if( collide != nullptr && collide->isSalvageCrateCollide() )
+				return UPDATE_SLEEP_FOREVER;
+		}
+	}
+
 	// Destroy (NOT kill) if time is up
 #if defined RTS_DEBUG  && defined CRISS_CROSS_GEOMETRY
 	Object *obj = getObject();

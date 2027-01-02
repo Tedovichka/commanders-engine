@@ -99,6 +99,7 @@ private:
 	void swing(Locomotor* locomotor);	///< the spring and damper of the sway, one frame
 	void setSwayMatrices();
 	Bool isChuteShown() const;	///< it opened, or its model condition says so (the client of an authoritative server)
+	void holdCrateOffItsSpot( Object *rider );	///< The rule SupplyLines
 
 	Real m_pitch;
 	Real m_roll;
@@ -118,4 +119,5 @@ private:
 	Bool m_needToUpdateRiderBones;
 	Bool m_needToUpdateParaBones;
 	Bool m_opened;
+	UnsignedInt m_crateHoldFrames;	///< how long it held its crate up, see holdCrateOffItsSpot
 };

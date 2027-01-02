@@ -244,6 +244,7 @@ set(GAMEENGINE_SRC
     Include/GameLogic/ExperienceTracker.h
     Include/GameLogic/FiringTracker.h
     Include/GameLogic/FPUControl.h
+    Include/GameLogic/FogOrder.h
     Include/GameLogic/GameLogic.h
     Include/GameLogic/GhostObject.h
     Include/GameLogic/Locomotor.h
@@ -339,6 +340,7 @@ set(GAMEENGINE_SRC
     Include/GameLogic/Module/HijackerUpdate.h
     Include/GameLogic/Module/HiveStructureBody.h
     Include/GameLogic/Module/HordeUpdate.h
+    Include/GameLogic/Module/IdleHackerUpdate.h
     Include/GameLogic/Module/ImmortalBody.h
     Include/GameLogic/Module/InactiveBody.h
     Include/GameLogic/Module/InstantDeathBehavior.h
@@ -968,6 +970,7 @@ set(GAMEENGINE_SRC
     Source/GameLogic/Object/Update/AIUpdate/DozerAIUpdate.cpp
     Source/GameLogic/Object/Update/AIUpdate/HackInternetAIUpdate.cpp
     Source/GameLogic/Object/Update/AIUpdate/JetAIUpdate.cpp
+    Source/GameLogic/Object/Update/AIUpdate/JetRunway.cpp
     Source/GameLogic/Object/Update/AIUpdate/MissileAIUpdate.cpp
     Source/GameLogic/Object/Update/AIUpdate/POWTruckAIUpdate.cpp
     Source/GameLogic/Object/Update/AIUpdate/RailedTransportAIUpdate.cpp
@@ -1008,6 +1011,7 @@ set(GAMEENGINE_SRC
     Source/GameLogic/Object/Update/HelicopterSlowDeathUpdate.cpp
     Source/GameLogic/Object/Update/HijackerUpdate.cpp
     Source/GameLogic/Object/Update/HordeUpdate.cpp
+    Source/GameLogic/Object/Update/IdleHackerUpdate.cpp
     Source/GameLogic/Object/Update/LaserUpdate.cpp
     Source/GameLogic/Object/Update/LifetimeUpdate.cpp
     Source/GameLogic/Object/Update/MissileLauncherBuildingUpdate.cpp
@@ -1077,6 +1081,7 @@ set(GAMEENGINE_SRC
 #    Source/GameLogic/System/CaveSystem.cpp
 #    Source/GameLogic/System/CrateSystem.cpp
 #    Source/GameLogic/System/Damage.cpp
+    Source/GameLogic/System/FogOrder.cpp
     Source/GameLogic/System/GameLogic.cpp
 #    Source/GameLogic/System/GameLogicDispatch.cpp
 #    Source/GameLogic/System/RankInfo.cpp

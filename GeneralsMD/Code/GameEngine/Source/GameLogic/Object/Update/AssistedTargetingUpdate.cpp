@@ -34,6 +34,7 @@
 #include "Common/Player.h"
 #include "Common/ThingFactory.h"
 #include "Common/Xfer.h"
+#include "Common/GameRules.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/WeaponSet.h"
@@ -69,6 +70,7 @@ AssistedTargetingUpdate::AssistedTargetingUpdate( Thing *thing, const ModuleData
 
 	m_laserFromAssisted = TheThingFactory->findTemplate(d->m_laserFromAssistedName);
 	m_laserToTarget = TheThingFactory->findTemplate(d->m_laserToTargetName);
+	m_assistVictimID = INVALID_ID;
 #if RTS_GENERALS || !RETAIL_COMPATIBLE_CRC
 	// TheSuperHackers @info Zero Hour needs the update to run once to avoid mismatches with retail.
 	setWakeFrame(getObject(), UPDATE_SLEEP_FOREVER);
@@ -83,7 +85,7 @@ AssistedTargetingUpdate::~AssistedTargetingUpdate()
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
-Bool AssistedTargetingUpdate::isFreeToAssist() const
+Bool AssistedTargetingUpdate::isFreeToAssist( const Object *victimObject ) const
 {
 	// The reload times of my two weapons are tied together, so Ready is indicative of either.
 	const Object *me = getObject();
@@ -91,6 +93,20 @@ Bool AssistedTargetingUpdate::isFreeToAssist() const
 		return FALSE;// This will cover under construction among other things
 
 	Bool ready = me->getCurrentWeapon() && me->getCurrentWeapon()->getStatus() == READY_TO_FIRE;
+
+	// TheSuperHackers @bugfix tedovichka 30/12/2026 The rule BattleRules: a battery that is without power or has a target
+	// drew the beams and never fired, and the weapon it assists with has to reach the victim from here.
+	if( ready && GameRules::has(GameRules::BATTLE_RULES) )
+	{
+		if( me->isDisabled() || me->testStatus( OBJECT_STATUS_IS_ATTACKING ) )
+			return FALSE;
+		Weapon *weapon = me->getWeaponInWeaponSlot( getAssistedTargetingUpdateModuleData()->m_weaponSlot );
+		return weapon != nullptr
+			&& ( weapon->getAntiMask() & WeaponSet::getVictimAntiMask( victimObject ) ) != 0
+			&& weapon->isWithinTargetPitch( me, victimObject )
+			&& weapon->isWithinAttackRange( me, victimObject )
+			&& weapon->estimateWeaponDamage( me, victimObject ) > 0.0f;
+	}
 	return ready;
 }
 
@@ -106,6 +122,11 @@ void AssistedTargetingUpdate::assistAttack( const Object *requestingObject, Obje
 	// lock it just till the weapon is empty or the attack is "done"
 	me->setWeaponLock( md->m_weaponSlot, LOCKED_TEMPORARILY );
 	me->getAI()->aiAttackObject( victimObject, md->m_clipSize, CMD_FROM_AI );
+	if( GameRules::has(GameRules::BATTLE_RULES) )
+	{
+		m_assistVictimID = victimObject->getID();
+		setWakeFrame( me, UPDATE_SLEEP_NONE );
+	}
 
 	if( m_laserFromAssisted )
 		makeFeedbackLaser( m_laserFromAssisted, requestingObject, me );
@@ -144,6 +165,22 @@ void AssistedTargetingUpdate::makeFeedbackLaser( const ThingTemplate *laserTempl
 //-------------------------------------------------------------------------------------------------
 UpdateSleepTime AssistedTargetingUpdate::update()
 {
+	if( m_assistVictimID == INVALID_ID )
+		return UPDATE_SLEEP_FOREVER;
+
+	// The last shot of the clip lets go of the weapon. When the victim dies before that, this does: the battery went on
+	// against its own targets with the weapon it assists with.
+	Object *me = getObject();
+	WeaponSlotType slot = PRIMARY_WEAPON;
+	me->getCurrentWeapon( &slot );
+	if( me->isCurWeaponLocked() && slot == getAssistedTargetingUpdateModuleData()->m_weaponSlot )
+	{
+		const Object *goal = me->getAI() != nullptr ? me->getAI()->getGoalObject() : nullptr;
+		if( me->testStatus( OBJECT_STATUS_IS_ATTACKING ) && goal != nullptr && goal->getID() == m_assistVictimID )
+			return UPDATE_SLEEP_NONE;
+		me->releaseWeaponLock( LOCKED_TEMPORARILY );
+	}
+	m_assistVictimID = INVALID_ID;
 	return UPDATE_SLEEP_FOREVER;
 }
 

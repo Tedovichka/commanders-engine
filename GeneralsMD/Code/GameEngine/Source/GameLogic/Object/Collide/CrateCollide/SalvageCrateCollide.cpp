@@ -33,6 +33,7 @@
 #include "GameLogic/Module/SalvageCrateCollide.h"
 
 #include "Common/AudioEventRTS.h"
+#include "Common/GameRules.h"
 #include "Common/MiscAudio.h"
 #include "Common/KindOf.h"
 #include "Common/RandomValue.h"
@@ -40,6 +41,7 @@
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
 #include "GameClient/GameText.h"
+#include "GameClient/FXList.h"
 #include "GameClient/InGameUI.h"
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/Object.h"
@@ -64,8 +66,8 @@ Bool SalvageCrateCollide::isValidToExecute( const Object *other ) const
 	if( ! CrateCollide::isValidToExecute( other ) )
 		return FALSE;
 
-	// Only salvage units can pick up a Salvage crate
-	if( ! other->getTemplate()->isKindOf( KINDOF_SALVAGER ) )
+	// Only salvage units can pick up a Salvage crate, unless the rule SalvageForAll lets everybody take its money
+	if( !GameRules::has(GameRules::SALVAGE_FOR_ALL) && ! other->getTemplate()->isKindOf( KINDOF_SALVAGER ) )
 		return FALSE;
 
 	return TRUE;
@@ -74,7 +76,10 @@ Bool SalvageCrateCollide::isValidToExecute( const Object *other ) const
 //-------------------------------------------------------------------------------------------------
 Bool SalvageCrateCollide::executeCrateBehavior( Object *other )
 {
-	if( eligibleForArmorSet(other) )// No percent chance on this one, if you can get it, you get it.
+	// The rule SalvageForAll: the parts are for salvagers only.
+	const Bool takesParts = !GameRules::has(GameRules::SALVAGE_FOR_ALL) || other->isKindOf( KINDOF_SALVAGER );
+
+	if( takesParts && eligibleForArmorSet(other) )// No percent chance on this one, if you can get it, you get it.
 	{
 		doArmorSet(other);
 
@@ -83,7 +88,7 @@ Bool SalvageCrateCollide::executeCrateBehavior( Object *other )
 		soundToPlay.setObjectID( other->getID() );
 		TheAudio->addAudioEvent( &soundToPlay );
 	}
-	else if( eligibleForWeaponSet( other ) && testWeaponChance() )
+	else if( takesParts && eligibleForWeaponSet( other ) && testWeaponChance() )
 	{
 		doWeaponSet( other );
 
@@ -99,7 +104,7 @@ Bool SalvageCrateCollide::executeCrateBehavior( Object *other )
 		//soundToPlay.setObjectID( other->getID() );
 		//TheAudio->addAudioEvent( &soundToPlay );
 	}
-	else if( eligibleForLevel( other ) && testLevelChance() )
+	else if( takesParts && eligibleForLevel( other ) && testLevelChance() )
 	{
 		doLevelGain( other );
 
@@ -255,6 +260,10 @@ void SalvageCrateCollide::doMoney( Object *other )
 		pos.set( *getObject()->getPosition() );
 		pos.z += 10.0f; //add a little z to make it show up above the unit.
 		Color color = other->getControllingPlayer()->getPlayerColor() | GameMakeColor( 0, 0, 0, 230 );
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		if( TheMoneyTextRecorder != nullptr )
+			TheMoneyTextRecorder( money, other->getControllingPlayer(), FALSE );
+#endif
 		TheInGameUI->addFloatingText( moneyString, &pos, color );
 	}
 }

@@ -25,10 +25,12 @@
 
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 
+#include <map>
 #include <atomic>
 #include <memory>
 #include <vector>
 
+#include "GameNetwork/AuthoritativeServer.h"
 #include "Common/AsciiString.h"
 #include "Common/MessageStream.h"
 #include "Common/Science.h"
@@ -37,7 +39,9 @@
 #include "ExploredRows.h"
 #include "GameServer.h"
 #include "InterestManager.h"
+#include "MatchRecord.h"
 #include "WorkerPool.h"
+#include "GameClient/ParticleSys.h"
 
 class AudioEventRTS;
 class Drawable;
@@ -184,8 +188,23 @@ void ApplyPublicStatus(Object& object, uint32_t oldBits, uint32_t newBits);
 void ApplyHordeDecalSize(Object& object, uint32_t publicStatus);
 /// Shows the projectiles left in the clips of a launcher on its model, again after a new model state.
 void ApplyProjectileClips(Object& object, uint32_t publicStatus);
-/// The boxes a supply dock has left, for its tooltip.
-void ApplySupply(Object& object, uint32_t boxes);
+/// What EntityState::detail tells of an object: the boxes a supply dock has left, for its tooltip; the model and the
+/// animations of a piece of debris (FindDebrisLook); of any other whether the ropes of a combat drop hang from it and which
+/// of its SubObjectsUpgrade modules have shown their parts, like the bombs under a Helix.
+/// TheSuperHackers @bugfix tedovichka 30/12/2026 One of an angry mob and the soldier of a stinger site tell whom they belong to:
+/// a click on one of a mob chose him alone, whom no order reaches, and a stinger site did not know that it can attack.
+Bool IsSlaveWithWeapon(const Object& object);
+uint32_t ReadEntityDetail(const Object& object);
+void ApplyEntityDetail(Object& object, uint32_t detail);
+/// TheSuperHackers @bugfix tedovichka 30/12/2026 The detail of a disguiser, like a bomb truck, tells what it poses as and as
+/// one of whose units, from the order to disguise on (StealthUpdate::disguiseAsObject): TRUE when it does, with the template
+/// and the server's index of that player.
+Bool ReadDisguiseOfDetail(const Object& object, uint32_t detail, const ThingTemplate*& disguise, Int& serverPlayerIndex);
+/// Gives the disguise to the client's object, nullptr for none, as one of the player of the client's playerIndex. Its look
+/// turns over the transition of StealthUpdate, or at once when instantly. Returns TRUE while the transition runs:
+/// StepDisguise() then runs it a frame at a time until it returns FALSE.
+Bool ApplyDisguise(Object& object, const ThingTemplate* disguise, Int playerIndex, Bool instantly);
+Bool StepDisguise(Object& object);
 /// How the game logic made the drawable of an object look, which the client runs no logic for (EntityState::look):
 /// hidden, like a hijacker in a car, a plane turning off the map or a train waiting in the wings; without shadows,
 /// like a dying unit; tinted, like a unit in a frenzy or gaining subdual damage; and its decal on the ground, like the
@@ -232,7 +251,20 @@ enum EngineEventKind
 	ENGINE_EVENT_PLAYBACK = 29,       ///< The broadcast is the playback of a replay: its length, and how it plays (ReplicatedPlayback)
 	ENGINE_EVENT_FORMATION = 30,      ///< A unit of the receiving player joined or left a formation that the player made (Ctrl+F)
 	ENGINE_EVENT_EXPLORED = 31,       ///< What the receiving player explored of the map and what is shown to him for good, some rows of cells (ExploredRows.h)
-	ENGINE_EVENT_GROUP = 32           ///< The units of a group that the receiving player made with Ctrl and a number, as he connects
+	ENGINE_EVENT_GROUP = 32,          ///< The units of a group that the receiving player made with Ctrl and a number, as he connects
+	ENGINE_EVENT_MATCH_RECORD = 33,   ///< How the match went, at its end or as a player leaves it: a part of MatchRecord
+	ENGINE_EVENT_SIGNAL = 34,         ///< A signal that a player gave its allies (MSG_PLACE_SIGNAL)
+	ENGINE_EVENT_MONEY_TRANSFER = 35, ///< Money that a player gave an ally (MSG_TRANSFER_MONEY), for the two of them
+	ENGINE_EVENT_LOGIC_PARTICLES = 36, ///< Particle systems that the game logic made itself, or the end of one (ReplicatedLogicParticles)
+	ENGINE_EVENT_STEALTH_REVEALED = 37, ///< A detector of the receiving player found a stealthed unit, or a unit of the player was found
+	ENGINE_EVENT_SCORCH = 38,         ///< A scorch mark that the game logic made itself
+	ENGINE_EVENT_CAPTURE = 39,        ///< How far the capture of a building is, with the rule CapturesShow
+	ENGINE_EVENT_OBJECT_LOOK = 40,    ///< What the game logic did to the drawable of an object at one moment (ReplicatedObjectLook)
+	ENGINE_EVENT_GARRISON_GUN = 41,   ///< The barrel of a soldier at the window of a building (ReplicatedGarrisonGun)
+	ENGINE_EVENT_FOLIAGE_HIT = 42,    ///< A blast or a flame that trees and grass answer, with the rule ShowsMore (ReplicatedFoliageHit)
+	ENGINE_EVENT_ABILITY = 43,        ///< An object uses a special power, with the rule ShowsMore (ReplicatedAbility)
+	ENGINE_EVENT_MATCH_NOTE = 44,     ///< What the side of a player is told of him, with the rule ShowsMore (ReplicatedMatchNote)
+	ENGINE_EVENT_NOTICE = 45          ///< What the logic tells the owner of an object (ReplicatedNotice)
 };
 
 /// What a script of the map shows on the screen. The scripts run on the server only.
@@ -314,7 +346,7 @@ void ReadReplicatedAudioEvent(const AudioEventRTS& event, ReplicatedAudioEvent& 
 NetAuthority::GameEventInfo GetAudioEventScope(const ReplicatedAudioEvent& event);
 
 void WriteAudioEvent(const ReplicatedAudioEvent& event, std::vector<uint8_t>& out);
-void WritePlayerStateEvent(UnsignedInt money, Bool hasRadar, std::vector<uint8_t>& out);
+void WritePlayerStateEvent(UnsignedInt money, Bool hasRadar, Int moneyEarned, std::vector<uint8_t>& out);
 void WritePlayerTableEvent(std::vector<uint8_t>& out);
 /// The server frame of the first frame of the game, after the wait for the players, which the player
 /// table tells every connection: a client that joins again counts the time of the match from it.
@@ -327,7 +359,7 @@ Int GetEventKind(const std::vector<uint8_t>& event);
 Bool IsStateEvent(const std::vector<uint8_t>& event);
 
 bool ReadAudioEvent(const std::vector<uint8_t>& event, ReplicatedAudioEvent& out);
-bool ReadPlayerStateEvent(const std::vector<uint8_t>& event, UnsignedInt& money, Bool& hasRadar);
+bool ReadPlayerStateEvent(const std::vector<uint8_t>& event, UnsignedInt& money, Bool& hasRadar, Int& moneyEarned);
 
 /// Fills serverIndexToName with the player names, indexed by the server's player index, and the server
 /// frame the game started on, 0 while it waits for the players.
@@ -372,9 +404,16 @@ struct ReplicatedOwnedObject
 	Int dozerTask;                    ///< The task a dozer or a worker attends to now, a DozerTask, -1 for none
 	UnsignedInt dozerTaskTargets[REPLICATED_DOZER_TASKS]; ///< The object of each task it has to do, by DozerTask, 0 for none
 	Bool queueLocked;                 ///< The lock of the production queue is on (GUI_COMMAND_LOCK_QUEUE)
+	Bool aggressive;                  ///< The stance of a unit (MSG_SET_STANCE)
+	const ThingTemplate* repeatUnit;  ///< The unit that the producer builds again and again (MSG_SET_REPEAT_UNIT), or null
+	const SpecialPowerTemplate* ability; ///< The special ability that the unit is using, like the capture of a building, or null
+	UnsignedInt abilityTarget;        ///< The object it uses it on, or 0
+	Int abilityPacking;               ///< The step of it, SpecialAbilityUpdate::PackingState
+	Bool abilityInReach;              ///< It got to the target: from then on its button is gray
 
 	ReplicatedOwnedObject() : objectID(0), serverFrame(0), localFrame(0), parkingFreeSpaces(-1), hasRallyPoint(FALSE), battlePlan(0), idleWorker(FALSE),
-		ammo(-1), oclStarted(0), oclNext(0), steerable(FALSE), charges(0), stuckTo(0), detonationFrame(0), dozerTask(-1), dozerTaskTargets(), queueLocked(FALSE) { rallyPoint.zero(); }
+		ammo(-1), oclStarted(0), oclNext(0), steerable(FALSE), charges(0), stuckTo(0), detonationFrame(0), dozerTask(-1), dozerTaskTargets(), queueLocked(FALSE),
+		aggressive(FALSE), repeatUnit(nullptr), ability(nullptr), abilityTarget(0), abilityPacking(0), abilityInReach(FALSE) { rallyPoint.zero(); }
 };
 
 /// Writes the private state of an object without the event header. Writes nothing for objects without it.
@@ -426,15 +465,20 @@ struct ReplicatedPlayerStats
 	Int buildingsDestroyed;
 	Int moneyEarned;
 	Int score;
+	Int moneySpent;
+	Int energyProduction;
+	Int energyConsumption;
 
 	ReplicatedPlayerStats() : playerIndex(-1), money(0), moneyPerMinute(0), rankLevel(1), unitsNow(0), buildingsNow(0), unitsBuilt(0),
-		unitsLost(0), unitsDestroyed(0), buildingsBuilt(0), buildingsLost(0), buildingsDestroyed(0), moneyEarned(0), score(0) {}
+		unitsLost(0), unitsDestroyed(0), buildingsBuilt(0), buildingsLost(0), buildingsDestroyed(0), moneyEarned(0), score(0),
+		moneySpent(0), energyProduction(0), energyConsumption(0) {}
 	bool operator==(const ReplicatedPlayerStats& o) const
 	{
 		return playerIndex == o.playerIndex && money == o.money && moneyPerMinute == o.moneyPerMinute && rankLevel == o.rankLevel
 			&& unitsNow == o.unitsNow && buildingsNow == o.buildingsNow && unitsBuilt == o.unitsBuilt && unitsLost == o.unitsLost
 			&& unitsDestroyed == o.unitsDestroyed && buildingsBuilt == o.buildingsBuilt && buildingsLost == o.buildingsLost
-			&& buildingsDestroyed == o.buildingsDestroyed && moneyEarned == o.moneyEarned && score == o.score;
+			&& buildingsDestroyed == o.buildingsDestroyed && moneyEarned == o.moneyEarned && score == o.score
+			&& moneySpent == o.moneySpent && energyProduction == o.energyProduction && energyConsumption == o.energyConsumption;
 	}
 };
 
@@ -621,6 +665,7 @@ struct ReplicatedSuperweapon
 	Bool ready;
 	Bool removed;                ///< Destroyed, sold or no longer a superweapon of this player
 	Bool built;                  ///< Construction just finished: EVA announces it
+	AsciiString buildingName;    ///< The template of one that was built, with the rule ShowsMore
 
 	ReplicatedSuperweapon() : objectID(0), playerIndex(-1), serverFrame(0), readyFrame(0), ready(FALSE), removed(FALSE), built(FALSE) {}
 };
@@ -639,9 +684,44 @@ struct ReplicatedFloatingText
 	Coord3D position;
 	UnsignedInt color;
 	UnsignedInt sourceID;             ///< The object the text is about, or 0. Server only.
+	Int moneyOwner;                   ///< With the rule ShowsMore the server player whose money it is, or -1
+	Int money;                        ///< Less than none for what he lost
+	Bool isBounty;
 
-	ReplicatedFloatingText() : color(0), sourceID(0) { position.zero(); }
+	ReplicatedFloatingText() : color(0), sourceID(0), moneyOwner(-1), money(0), isBounty(FALSE) { position.zero(); }
 };
+
+/// TheSuperHackers @bugfix tedovichka 30/12/2026 EVA never said that a building is being captured or was captured or sabotaged,
+/// that money or a vehicle was stolen, and the warning of an infiltration never came.
+struct ReplicatedNotice
+{
+	uint8_t notice;                   ///< EngineNotice
+	Int playerIndex;                  ///< Server player index
+	AsciiString text;
+	Coord3D position;
+	Bool isStructure;
+	Int radarEvent;                   ///< RadarEventType of NOTICE_PLAYER_RADAR
+
+	ReplicatedNotice() : notice(NOTICE_EVA), playerIndex(-1), isStructure(FALSE), radarEvent(0) { position.zero(); }
+};
+
+void WriteNoticeEvent(const ReplicatedNotice& notice, std::vector<uint8_t>& out);
+bool ReadNoticeEvent(const std::vector<uint8_t>& event, ReplicatedNotice& out);
+
+/// What the side of a player is told of him, and the spectators.
+struct ReplicatedMatchNote
+{
+	enum Kind { RANK = 0, SUPERWEAPON_HIT = 1, SUPERWEAPON_BEAM = 2, LAST_KIND = SUPERWEAPON_BEAM };
+	uint8_t kind;
+	Int playerIndex;                  ///< Server player index
+	Int number;                       ///< The new rank
+	Coord3D position;                 ///< Of a hit
+
+	ReplicatedMatchNote() : kind(RANK), playerIndex(-1), number(0) { position.zero(); }
+};
+
+void WriteMatchNoteEvent(const ReplicatedMatchNote& note, std::vector<uint8_t>& out);
+bool ReadMatchNoteEvent(const std::vector<uint8_t>& event, ReplicatedMatchNote& out);
 
 /// A marker that a player puts on the map for the allies. Enemies never see it.
 Bool IsBeacon(const Object& object);
@@ -661,6 +741,61 @@ struct ReplicatedFlash
 
 void WriteFlashEvent(const ReplicatedFlash& flash, std::vector<uint8_t>& out);
 bool ReadFlashEvent(const std::vector<uint8_t>& event, ReplicatedFlash& out);
+
+/// The server tells how far a capture is once in so many frames; without news of it a client takes it for broken off.
+const UnsignedInt CAPTURE_REPORT_FRAMES = 5;
+
+struct ReplicatedCapture
+{
+	UnsignedInt objectID;             ///< The building
+	UnsignedInt color;                ///< Of the unit that captures it, with the alpha on top like Color
+	UnsignedInt captorID;             ///< That unit
+	Real progress;                    ///< 0 to 1
+	Real progressPerFrame;
+	Bool won;                         ///< It has just changed hands
+	Coord3D position;                 ///< Where the building is, for who sees it. Server only.
+
+	ReplicatedCapture() : objectID(0), color(0), captorID(0), progress(0.0f), progressPerFrame(0.0f), won(FALSE) { position.zero(); }
+};
+
+void WriteCaptureEvent(const ReplicatedCapture& capture, std::vector<uint8_t>& out);
+bool ReadCaptureEvent(const std::vector<uint8_t>& event, ReplicatedCapture& out);
+
+/// An object that fades in, like the rebels of an ambush, or out, or a part of its model that is shown or hidden, like a
+/// missile that an A-10 lets go. The object may come with the next snapshot only.
+struct ReplicatedObjectLook
+{
+	enum Kind { LOOK_FADE_IN, LOOK_FADE_OUT, LOOK_PART_SHOWN, LOOK_PART_HIDDEN, LOOK_KIND_COUNT };
+	Int kind;
+	UnsignedInt objectID;
+	UnsignedInt frames;               ///< Of a fade
+	AsciiString part;                 ///< The sub-object of the model
+	UnsignedInt localFrame;           ///< Client frame when the event came
+
+	ReplicatedObjectLook() : kind(LOOK_FADE_IN), objectID(0), frames(0), localFrame(0) {}
+};
+
+void WriteObjectLookEvent(const ReplicatedObjectLook& look, std::vector<uint8_t>& out);
+bool ReadObjectLookEvent(const std::vector<uint8_t>& event, ReplicatedObjectLook& out);
+/// False while the object is not there.
+bool PlayReplicatedObjectLook(const ReplicatedObjectLook& look);
+
+/// The barrel at a window of a garrisoned building, a drawable with no object that shows that somebody shoots from there:
+/// where it points, whether it fires, or that it is gone.
+struct ReplicatedGarrisonGun
+{
+	UnsignedInt gunID;                ///< The id of the server's drawable
+	UnsignedInt buildingID;
+	Coord3D position;
+	Real angle;
+	Bool firing;
+	Bool gone;
+
+	ReplicatedGarrisonGun() : gunID(0), buildingID(0), angle(0.0f), firing(FALSE), gone(FALSE) { position.zero(); }
+};
+
+void WriteGarrisonGunEvent(const ReplicatedGarrisonGun& gun, std::vector<uint8_t>& out);
+bool ReadGarrisonGunEvent(const std::vector<uint8_t>& event, ReplicatedGarrisonGun& out);
 
 void WriteSelectionEvent(UnsignedInt objectID, std::vector<uint8_t>& out);
 bool ReadSelectionEvent(const std::vector<uint8_t>& event, UnsignedInt& objectID);
@@ -688,6 +823,12 @@ struct ReplicatedGroup
 };
 void WriteGroupEvent(const ReplicatedGroup& group, std::vector<uint8_t>& out);
 bool ReadGroupEvent(const std::vector<uint8_t>& event, ReplicatedGroup& group);
+
+/// TheSuperHackers @feature tedovichka 29/12/2026 How the match went, for the score screen of a client that has one. The record
+/// takes several events, which go one after the other; what a client put together of them is in MatchRecordParts.
+void WriteMatchRecordEvents(const NetAuthority::MatchRecord& record, std::vector<std::vector<uint8_t> >& out);
+/// True once the event was the last part of a record, which is in out then.
+bool ReadMatchRecordEvent(const std::vector<uint8_t>& event, NetAuthority::MatchRecordParts& parts, NetAuthority::MatchRecord& out);
 
 /// The lock-on of a jet (JetAIUpdate, LockonTime): the frames it lasts from now, or 0 when it ended early.
 void WriteLockonEvent(UnsignedInt objectID, UnsignedInt frames, std::vector<uint8_t>& out);
@@ -776,6 +917,136 @@ void WriteStreamProjectileEvent(const ReplicatedStreamProjectile& shot, std::vec
 bool ReadStreamProjectileEvent(const std::vector<uint8_t>& event, ReplicatedStreamProjectile& out);
 /// Adds the projectile to the client's stream. Returns FALSE while the stream or the projectile has not come yet.
 Bool PlayReplicatedStreamProjectile(const ReplicatedStreamProjectile& shot);
+
+/// TheSuperHackers @feature tedovichka 29/12/2026 A signal of a player to its allies, and money that it gave one of them:
+/// the orders of the rule ExtraOrders (GameRules.h). The players are numbers of the server's list.
+struct ReplicatedSignal
+{
+	Int playerIndex;
+	Int kind;
+	Coord3D position;
+	Coord3D origin;                   ///< Where the units of the player are, for "on my way"; elsewhere the position
+	UnsignedInt targetID;             ///< The object that it was put on, or 0
+
+	ReplicatedSignal() : playerIndex(-1), kind(0), targetID(0) { position.zero(); origin.zero(); }
+};
+
+struct ReplicatedMoneyTransfer
+{
+	Int fromIndex;
+	Int toIndex;
+	UnsignedInt amount;
+
+	ReplicatedMoneyTransfer() : fromIndex(-1), toIndex(-1), amount(0) {}
+};
+
+void WriteSignalEvent(const ReplicatedSignal& signal, std::vector<uint8_t>& out);
+bool ReadSignalEvent(const std::vector<uint8_t>& event, ReplicatedSignal& out);
+void WriteMoneyTransferEvent(const ReplicatedMoneyTransfer& transfer, std::vector<uint8_t>& out);
+bool ReadMoneyTransferEvent(const std::vector<uint8_t>& event, ReplicatedMoneyTransfer& out);
+
+/// TheSuperHackers @bugfix tedovichka 29/12/2026 Particle systems that the game logic makes itself, not through an FXList:
+/// the sparks of a vehicle that an EMP hit, the trail of a piece of debris, the smoke of a helicopter that falls, the
+/// sparks of a repair drone, the flares of a Particle Uplink Cannon. The headless server shows none of them, and the
+/// clients never made them. Those of one template on one object go in one event, with consecutive IDs.
+struct ReplicatedLogicParticles
+{
+	struct System
+	{
+		Coord3D position;               ///< On the object, or in the world without one
+		UnsignedInt delay;              ///< Frames until it starts
+	};
+
+	Bool ended;                       ///< The logic ended the system firstID: nothing else is set
+	UnsignedInt firstID;
+	UnsignedInt templateHash;         ///< HashParticleTemplateName of its name
+	UnsignedInt objectID;             ///< What the systems are attached to, 0 for nothing
+	Bool hasLifetime;
+	UnsignedInt lifetime;             ///< Frames that the systems last, with hasLifetime, instead of the template's
+	Bool hasParticleLifetime;
+	Real minParticleLifetime;
+	Real maxParticleLifetime;
+	Bool hasRotation;
+	Real rotation[9];                 ///< Row by row
+	std::vector<System> systems;
+	UnsignedInt localFrame;           ///< Client frame when the event arrived, set by the client
+
+	ReplicatedLogicParticles() : ended(FALSE), firstID(0), templateHash(0), objectID(0), hasLifetime(FALSE), lifetime(0),
+		hasParticleLifetime(FALSE), minParticleLifetime(0.0f), maxParticleLifetime(0.0f), hasRotation(FALSE), localFrame(0) {}
+};
+
+const size_t MAX_LOGIC_PARTICLES_OF_EVENT = 128;
+
+UnsignedInt HashParticleTemplateName(const AsciiString& name);
+void WriteLogicParticlesEvent(const ReplicatedLogicParticles& event, std::vector<uint8_t>& out);
+bool ReadLogicParticlesEvent(const std::vector<uint8_t>& event, ReplicatedLogicParticles& out);
+
+/// The client's systems, by the server's ID.
+typedef std::map<UnsignedInt, ParticleSystemID> LogicParticleMap;
+
+/// Makes or ends the client's systems. Returns FALSE when the object does not exist yet.
+Bool PlayReplicatedLogicParticles(const ReplicatedLogicParticles& event, LogicParticleMap& live);
+
+/// TheSuperHackers @bugfix tedovichka 29/12/2026 StealthDetectorUpdate tells the local player that its detector found a
+/// stealthed unit, or that its unit was found: on the server no player is local, so no player was ever told.
+struct ReplicatedStealthRevealed
+{
+	Int playerIndex;                  ///< Whom it is for, not sent
+	Bool own;                         ///< The player's own unit was found
+	Bool trap;                        ///< A mine or a booby trap: no more than one event for many near each other
+	Coord3D position;
+	AsciiString evaMessage;           ///< What EVA says, or empty
+
+	ReplicatedStealthRevealed() : playerIndex(-1), own(FALSE), trap(FALSE) { position.zero(); }
+};
+
+void WriteStealthRevealedEvent(const ReplicatedStealthRevealed& event, std::vector<uint8_t>& out);
+bool ReadStealthRevealedEvent(const std::vector<uint8_t>& event, ReplicatedStealthRevealed& out);
+
+/// TheSuperHackers @bugfix tedovichka 29/12/2026 The scorch marks that the game logic makes itself, not through an FXList:
+/// those of a Particle Uplink Cannon, a nuclear missile and a firestorm never came to the clients.
+struct ReplicatedScorch
+{
+	Coord3D position;
+	Real radius;
+	Int type;                         ///< Scorches
+
+	ReplicatedScorch() : radius(0.0f), type(0) { position.zero(); }
+};
+
+void WriteScorchEvent(const ReplicatedScorch& scorch, std::vector<uint8_t>& out);
+bool ReadScorchEvent(const std::vector<uint8_t>& event, ReplicatedScorch& out);
+
+/// With the rule ShowsMore: the blast or the flame of a weapon, which throws down or lights the trees and the grass that
+/// only the clients draw.
+struct ReplicatedFoliageHit
+{
+	Coord3D position;
+	Real radius;
+	Bool fire;
+	UnsignedInt ago;                  ///< Logic frames since it happened: a player learns of it as he sees the place
+
+	ReplicatedFoliageHit() : radius(0.0f), fire(FALSE), ago(0) { position.zero(); }
+};
+
+void WriteFoliageHitEvent(const ReplicatedFoliageHit& hit, std::vector<uint8_t>& out);
+bool ReadFoliageHitEvent(const std::vector<uint8_t>& event, ReplicatedFoliageHit& out);
+
+/// With the rule ShowsMore: an object uses a special power, whose name rises over it.
+struct ReplicatedAbility
+{
+	UnsignedInt objectID;
+	Int ownerIndex;
+	AsciiString power;
+	Coord3D position;                 ///< Of the object
+	Bool hasTarget;                   ///< Only for those who watch: the camera of the match goes to see it
+	Coord3D target;
+
+	ReplicatedAbility() : objectID(0), ownerIndex(-1), hasTarget(FALSE) { position.zero(); target.zero(); }
+};
+
+void WriteAbilityEvent(const ReplicatedAbility& ability, std::vector<uint8_t>& out);
+bool ReadAbilityEvent(const std::vector<uint8_t>& event, ReplicatedAbility& out);
 
 void WriteFloatingTextEvent(const ReplicatedFloatingText& text, std::vector<uint8_t>& out);
 bool ReadFloatingTextEvent(const std::vector<uint8_t>& event, ReplicatedFloatingText& out);

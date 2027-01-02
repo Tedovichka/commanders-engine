@@ -1021,6 +1021,8 @@ void ModelConditionInfo::clear()
 W3DModelDrawModuleData::W3DModelDrawModuleData() :
 	m_validated(0),
 	m_okToChangeModelColor(false),
+	m_stabilizedTurretPitch(false),
+	m_barrelArtPitch(0.0f),
   m_particlesAttachedToAnimatedBones(false),
 	m_animationsRequirePower(true),
 #ifdef CACHE_ATTACH_BONE
@@ -1205,6 +1207,8 @@ void W3DModelDrawModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "RecoilDamping",	INI::parseReal, nullptr, offsetof(W3DModelDrawModuleData, m_recoilDamping) },
 		{ "RecoilSettleSpeed",	INI::parseVelocityReal, nullptr, offsetof(W3DModelDrawModuleData, m_recoilSettle) },
 		{ "OkToChangeModelColor",	INI::parseBool, nullptr, offsetof(W3DModelDrawModuleData, m_okToChangeModelColor) },
+		{ "StabilizedTurretPitch",	INI::parseBool, nullptr, offsetof(W3DModelDrawModuleData, m_stabilizedTurretPitch) },
+		{ "BarrelArtPitch",	INI::parseAngleReal, nullptr, offsetof(W3DModelDrawModuleData, m_barrelArtPitch) },
 		{ "AnimationsRequirePower",	INI::parseBool, nullptr, offsetof(W3DModelDrawModuleData, m_animationsRequirePower) },
 		{ "ParticlesAttachedToAnimatedBones",	INI::parseBool, nullptr, offsetof(W3DModelDrawModuleData, m_particlesAttachedToAnimatedBones) },
 		{ "MinLODRequired",		INI::parseStaticGameLODLevel,	nullptr,	offsetof(W3DModelDrawModuleData, m_minLODRequired) },
@@ -2463,6 +2467,20 @@ void W3DModelDraw::handleClientTurretPositioning()
 			{
 				if (m_curState)
 					turretPitch += tur.m_turretArtPitch;
+				// TheSuperHackers @feature tedovichka 29/12/2026 The logic aims from a hull that never tilts, and the drawn one lies on
+				// the ground and rocks with its shots: a stabilized gun takes that tilt along its heading off, and the angle its barrel
+				// is modelled at, so that it lies on the line its shell flies. From Zero Hour Reforged
+				// (github.com/olcayseygan/CnCGeneralsZH-Reforged, GPL-3.0).
+				const W3DModelDrawModuleData* pitchData = getW3DModelDrawModuleData();
+				if (pitchData->m_stabilizedTurretPitch && m_renderObject != nullptr && getDrawable()->getObject() != nullptr)
+				{
+					const Vector3 heading(WWMath::Cos(turretAngle), WWMath::Sin(turretAngle), 0.0f);
+					const Vector3 drawn = m_renderObject->Get_Transform().Rotate_Vector(heading);
+					const Vector3 logic = getDrawable()->getObject()->getTransformMatrix()->Rotate_Vector(heading);
+					turretPitch -= WWMath::Atan2(drawn.Z, WWMath::Sqrt(drawn.X * drawn.X + drawn.Y * drawn.Y))
+						- WWMath::Atan2(logic.Z, WWMath::Sqrt(logic.X * logic.X + logic.Y * logic.Y));
+					turretPitch -= pitchData->m_barrelArtPitch;
+				}
 				Matrix3D turretPitchXfrm(1);
 				turretPitchXfrm.Rotate_Y(-turretPitch);
 				if (m_renderObject)

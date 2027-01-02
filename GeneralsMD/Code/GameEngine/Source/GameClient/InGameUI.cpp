@@ -1085,7 +1085,6 @@ InGameUI::InGameUI()
 
 	}
 
-	m_controlBarWindow = nullptr;
 	m_replayWindow = nullptr;
 	m_messagesOn = TRUE;
 
@@ -1466,7 +1465,7 @@ void InGameUI::setRadiusCursor(RadiusCursorType cursorType, const SpecialPowerTe
 		case RADIUSCURSOR_RADAR:
 		case RADIUSCURSOR_SPYDRONE:
 		case RADIUSCURSOR_AMBULANCE:
-			radius = specPowTempl ? specPowTempl->getRadiusCursorRadius() : 0.0f;
+			radius = specPowTempl ? specPowTempl->getRadiusCursorRadius( controller ) : 0.0f;
 			break;
 
 	}
@@ -4176,7 +4175,9 @@ void InGameUI::expireHint( HintType type, UnsignedInt hintIndex )
 void InGameUI::createControlBar()
 {
 
-	m_controlBarWindow = TheWindowManager->winCreateFromScript( "ControlBar.wnd" );
+	WindowLayoutInfo info;
+	TheWindowManager->winCreateFromScript( "ControlBar.wnd", &info );
+	m_controlBarWindows = info.windows;
 	HideControlBar();
 /*
 	// hide all windows created from this layout
@@ -4189,10 +4190,12 @@ void InGameUI::createControlBar()
 
 void InGameUI::destroyControlBar()
 {
-	if (m_controlBarWindow != nullptr)
+	if (!m_controlBarWindows.empty())
 	{
-		TheWindowManager->winDestroy(m_controlBarWindow);
-		m_controlBarWindow = nullptr;
+		// TheSuperHackers @bugfix tedovichka 30/12/2026 The other top windows stayed on the screen under the new control bar.
+		for (GameWindow *window : m_controlBarWindows)
+			TheWindowManager->winDestroy(window);
+		m_controlBarWindows.clear();
 		m_idleWorkerWin = nullptr; // This window belongs to the Control Bar and is implicitly deleted as well.
 	}
 }

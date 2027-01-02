@@ -121,6 +121,7 @@ public:
 	AsciiString getMedallionSelected() const { return m_strMedallionSelected; }
 
 	const ScienceVec& getIntrinsicSciences() const { return m_intrinsicSciences; }
+	const ScienceVec& getTalentSciences() const { return m_talentSciences; } ///< None, or TALENT_SCIENCE_COUNT (Science.h)
 	Int getIntrinsicSciencePurchasePoints() const { return m_intrinsicSPP; }
 	AsciiString getPurchaseScienceCommandSetRank1() const {return m_purchaseScienceCommandSetRank1;	}
 	AsciiString getPurchaseScienceCommandSetRank3() const {return m_purchaseScienceCommandSetRank3;	}
@@ -142,6 +143,7 @@ protected:
 
 	// for parsing from INI
 	static void parseStartMoney( INI* ini, void *instance, void *store, const void* /*userData*/ );
+	static void parseTalentSciences( INI* ini, void *instance, void *store, const void* /*userData*/ );
 	static void parseProductionCostChange( INI* ini, void *instance, void *store, const void* /*userData*/ );
 	static void parseProductionTimeChange( INI* ini, void *instance, void *store, const void* /*userData*/ );
 	static void parseProductionVeterancyLevel( INI* ini, void *instance, void *store, const void* /*userData*/ );
@@ -160,6 +162,7 @@ private:
 	ProductionChangeMap			m_productionTimeChanges;
 	ProductionVeterancyMap	m_productionVeterancyLevels;
 	ScienceVec				m_intrinsicSciences;	///< sciences that this Player will always know
+	ScienceVec				m_talentSciences;			///< TalentSciences
 	AsciiString				m_purchaseScienceCommandSetRank1;		///< the command set we'll use when we want to purchase sciences
 	AsciiString				m_purchaseScienceCommandSetRank3;		///< the command set we'll use when we want to purchase sciences
 	AsciiString				m_purchaseScienceCommandSetRank8;		///< the command set we'll use when we want to purchase sciences

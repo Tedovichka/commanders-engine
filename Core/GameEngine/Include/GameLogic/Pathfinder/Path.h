@@ -60,7 +60,10 @@ public:
 	void peekCachedPointOnPath( Coord3D& pos ) const {pos = m_cpopOut.posOnPath;}
 
 	/// Given a flight path, compute the distance to goal (0 if we are past it) & return the goal pos.
-	Real computeFlightDistToGoal( const Coord3D *pos, Coord3D& goalPos );
+	/// A node is passed once no more than nodeReachedDist of the way to it is left.
+	Real computeFlightDistToGoal( const Coord3D *pos, Coord3D& goalPos, Real nodeReachedDist = 0.0f );
+	/// What is left of such a path, and the distance to its next bend with the cosine of it. Call computeFlightDistToGoal first.
+	Real computeFlightRouteLeft( const Coord3D *pos, Real *bendDist, Real *bendCos ) const;
 
 	/// Given a location, return closest location on path, and along-path dist to end as function result
 	void markOptimized() {m_isOptimized = true;}

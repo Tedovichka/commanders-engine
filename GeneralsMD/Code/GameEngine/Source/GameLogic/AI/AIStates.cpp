@@ -28,6 +28,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 
+#include "Common/GameRules.h"
 #include "Common/ActionManager.h"
 #include "Common/AudioHandleSpecialValues.h"
 #include "Common/CRCDebug.h"
@@ -1451,6 +1452,7 @@ StateReturnType AIIdleState::update()
 				if (enemy)
 				{
 	 				ai->aiAttackObject(enemy, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
+					ai->noteIdleChase();
 					// weird but true. return state_continue, because if we're here, we're actually an attack state
 					// since we just changed the state, it doesn't really matter what we return here.
 					return STATE_CONTINUE;
@@ -2635,7 +2637,8 @@ StateReturnType AIAttackApproachTargetState::onEnter()
 		// Kris (July 2003): If we are retaliating... don't fail out!
 		if( ai->getCurrentStateID() != AI_GUARD_RETALIATE )
 		{
-			if (source->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN)
+			// A player's unit on the aggressive stance chases as a computer player's does.
+			if (source->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN && !ai->hasAggressiveStance())
 			{
 				if (ai->getLastCommandSource() == CMD_FROM_AI && !ai->isAllowedToChase() )
 				{
@@ -3017,7 +3020,7 @@ StateReturnType AIAttackPursueTargetState::onEnter()
 	// Kris (July 2003): If we are retaliating... don't succeed out!
 	if( ai->getCurrentStateID() != AI_GUARD_RETALIATE )
 	{
-		if (source->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN)
+		if (source->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN && !ai->hasAggressiveStance())
 		{
 			if (ai->getLastCommandSource() == CMD_FROM_AI)
 			{
@@ -3574,6 +3577,7 @@ AIAttackMoveToState::AIAttackMoveToState( StateMachine *machine ) : AIMoveToStat
 	setName("AIAttackMoveToState");
 #endif	// set up the state
 	m_isMoveTo = false;
+	m_commandSrc = CMD_FROM_PLAYER;
 	m_frameToSleepUntil = 0;
 	m_retryCount = ATTACK_RETRY_COUNT;
 	m_attackMoveMachine = newInstance(AIAttackMoveStateMachine)(getMachineOwner(), "AIAttackMoveMachine");
@@ -3599,7 +3603,13 @@ void AIAttackMoveToState::crc( Xfer *xfer )
 void AIAttackMoveToState::xfer( Xfer *xfer )
 {
   // version
+#if RETAIL_COMPATIBLE_XFER_SAVE
   XferVersion currentVersion = 2;
+#else
+  // TheSuperHackers @bugfix tedovichka 29/12/2026 Version 3: the source of the order, which the unit takes again after a target
+  // it found by itself. A loaded unit took any other, and a hunt or a power that asks for the source went otherwise.
+  XferVersion currentVersion = 3;
+#endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 
@@ -3609,6 +3619,9 @@ void AIAttackMoveToState::xfer( Xfer *xfer )
 	if (version>=2) {
 		xfer->xferUnsignedInt(&m_frameToSleepUntil);
 		xfer->xferInt(&m_retryCount);
+	}
+	if (version>=3) {
+		xfer->xferUser(&m_commandSrc, sizeof(m_commandSrc));
 	}
 	xfer->xferSnapshot(m_attackMoveMachine);
 }
@@ -5133,6 +5146,20 @@ StateReturnType AIAttackAimAtTargetState::update()
 		// solely to allow for attacking-on-the-move...)
 		if (sourceAI->getTurretTurnRate(tur) != 0.0f)
 		{
+			// The body turns as far as brings the target into the turret's arc (TurretYawLimit), and no further.
+			if (m_canTurnInPlace)
+			{
+				const Real relAngle = m_isAttackingObject ?
+					ThePartitionManager->getRelativeAngle2D( source, victim ) :
+					ThePartitionManager->getRelativeAngle2D( source, getMachineGoalPosition() );
+				const Real shortfall = sourceAI->getTurretArcShortfall(tur, relAngle);
+				if (shortfall != 0.0f)
+				{
+					sourceAI->setLocomotorGoalOrientation(source->getOrientation() + shortfall);
+					m_setLocomotor = true;
+				}
+			}
+
 			// The Body can never return Success if the weapon is on the turret, or else we end
 			// up shooting the current weapon (which is on the turret) in the wrong direction.
 			// We always say Continue, so the Turret can do its own Aiming state.
@@ -5283,6 +5310,41 @@ StateReturnType AIAttackFireWeaponState::onEnter()
 }
 
 //----------------------------------------------------------------------------------------------------------
+// TheSuperHackers @feature tedovichka 29/12/2026 The rule BattleRules (GameRules.h), from Zero Hour Reforged: the men who fire out of the
+// same transport or building with the same weapon take turns, instead of all on the frame when the order came. After the
+// last shot of the group the others wait for the reload of that shooter divided by the size of the group.
+static Bool isWaitingForPassengerTurn( const Object *passenger, const Weapon *weapon )
+{
+	const Object *container = passenger->getContainedBy();
+	const ContainModuleInterface *contain = container != nullptr ? container->getContain() : nullptr;
+	if (contain == nullptr || !contain->isPassengerAllowedToFire( passenger->getID() ))
+		return FALSE;
+
+	const ContainedItemsList *passengers = contain->getContainedItemsList();
+	if (passengers == nullptr)
+		return FALSE;
+	UnsignedInt groupSize = 0;
+	UnsignedInt lastShot = 0;
+	UnsignedInt reload = 0;
+	for (ContainedItemsList::const_iterator it = passengers->begin(); it != passengers->end(); ++it)
+	{
+		const Weapon *other = (*it)->getCurrentWeapon();
+		if (other == nullptr || other->getTemplate() != weapon->getTemplate())
+			continue;
+		++groupSize;
+		// one without ammunition has its next shot at the end of time
+		if (*it == passenger || other->getStatus() == OUT_OF_AMMO)
+			continue;
+		if (other->getLastShotFrame() > lastShot)
+		{
+			lastShot = other->getLastShotFrame();
+			reload = other->getPossibleNextShotFrame() - lastShot;
+		}
+	}
+	return lastShot != 0 && groupSize != 0 && TheGameLogic->getFrame() - lastShot < reload / groupSize;
+}
+
+//----------------------------------------------------------------------------------------------------------
 /**
  * Fire the owner's weapon once and exit.
  */
@@ -5316,6 +5378,10 @@ StateReturnType AIAttackFireWeaponState::update()
 	{
 		return STATE_FAILURE;
 	}
+
+	// back to the aiming, as a reload waits
+	if (GameRules::has( GameRules::BATTLE_RULES ) && isWaitingForPassengerTurn( obj, weapon ))
+		return STATE_FAILURE;
 
 	/**
 		this is the weird case where we have multi turrets, and turret 'a' wants
@@ -5745,6 +5811,12 @@ StateReturnType AIAttackState::update()
 	}
 
 	Object* source = getMachineOwner();
+
+	// a victim that left the circle an aggressive unit took it in is let go (AIUpdateInterface::isPastLeash)
+	if (m_isAttackingObject && source->getAI()->isPastLeash(getMachineGoalObject()))
+	{
+		return STATE_SUCCESS;
+	}
 
 	// if all of our weapons are out of ammo, can't attack.
 	// (this can happen for units which never auto-reload, like the Raptor)

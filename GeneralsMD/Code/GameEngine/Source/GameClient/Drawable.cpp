@@ -1076,6 +1076,10 @@ const Vector3 * Drawable::getSelectionColor()	const
 //-------------------------------------------------------------------------------------------------
 void Drawable::fadeOut( UnsignedInt frames )		///< cloak object
 {
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	if (AuthoritativeServer::isRequested() && getObject() != nullptr)
+		AuthoritativeServer::recordFade(*getObject(), FALSE, frames);
+#endif
 	setDrawableOpacity(1.0);
 	m_fadeMode = FADING_OUT;
 	m_timeToFade = frames;
@@ -1087,6 +1091,10 @@ void Drawable::fadeOut( UnsignedInt frames )		///< cloak object
 //-------------------------------------------------------------------------------------------------
 void Drawable::fadeIn( UnsignedInt frames )		///< decloak object
 {
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	if (AuthoritativeServer::isRequested() && getObject() != nullptr)
+		AuthoritativeServer::recordFade(*getObject(), TRUE, frames);
+#endif
 	setDrawableOpacity(0.0);
 	m_fadeMode = FADING_IN;
 	m_timeToFade = frames;
@@ -4852,6 +4860,9 @@ ClientUpdateModule* Drawable::findClientUpdateModule( NameKeyType key )
 			{
 				return *clientModules;
 			}
+			// TheSuperHackers @bugfix tedovichka 30/12/2026 Look at the next module too: without it, a drawable whose first
+			// module is another one kept the game in this loop for ever.
+			++clientModules;
 		}
 	}
 	return nullptr;

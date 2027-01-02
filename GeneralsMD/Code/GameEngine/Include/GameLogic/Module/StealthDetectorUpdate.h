@@ -32,6 +32,13 @@
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "GameLogic/Module/UpdateModule.h"
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+/// TheSuperHackers @bugfix tedovichka 29/12/2026 The authoritative server tells the player of a detector that it found a
+/// stealthed unit, and the player of that unit that it was found: the message, the sound, EVA and the event on the radar.
+typedef void (*StealthRevealedRecorder)( const Object &detector, const Object &found, Int enemyEvaMessage, Int ownEvaMessage );
+extern StealthRevealedRecorder TheStealthRevealedRecorder;
+#endif
+
 // FORWARD REFERENCES /////////////////////////////////////////////////////////////////////////////
 class Thing;
 

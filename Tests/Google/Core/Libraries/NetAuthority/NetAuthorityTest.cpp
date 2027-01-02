@@ -204,7 +204,7 @@ TEST(NetAuthorityEntityState, DeltaRoundTripsEveryField)
 	state.pitch = quantizeAngle(-0.8f);
 	state.roll = quantizeAngle(0.1f);
 	state.shot = static_cast<uint16_t>(17 | (1 << 8) | (5 << 10));
-	state.supply = 312;
+	state.detail = 312;
 	state.visionSpiedBy = (static_cast<uint64_t>(1) << 3) | (static_cast<uint64_t>(1) << 63);
 	state.shroudRange = 250;
 	state.look = 0xFFFF;
@@ -1003,6 +1003,94 @@ TEST(NetAuthorityMotion, ASpectatorOfTheServerSeesWhereEverythingWasThroughTheWa
 		const MotionTracker::Tolerances tolerances;
 		EXPECT_LE(worstPosition, tolerances.position + static_cast<int32_t>(3.0f * POSITION_STEPS_PER_UNIT) + 2) << "delay " << delay;
 		EXPECT_LE(worstAngle, 2 * tolerances.angle) << "delay " << delay;
+	}
+}
+
+TEST(NetAuthorityMotion, AUnitThatBrakesIsNotShownDrivingOnAndSetBack)
+{
+	// Eight steps a frame, then it brakes to a halt within ten frames, as a tank does.
+	MotionTracker tracker;
+	EntityState shown;
+	int32_t x = 0;
+	int32_t speed = 80;
+	int32_t before = 0;
+	int32_t furthestBack = 0;
+	for (uint32_t frame = 1; frame <= 100; ++frame)
+	{
+		if (frame > 60 && speed > 0)
+			speed -= 8;
+		x += speed;
+		EntityState tracked = makeTank(1, 0.0f, 0.0f);
+		tracked.x = x / 10;
+		tracker.track(frame, 9, tracked);
+		tracker.forgetOthers(frame);
+		shown = stateAt(tracked, frame);
+		furthestBack = std::max(furthestBack, before - shown.x);
+		before = shown.x;
+	}
+	EXPECT_LE(furthestBack, 2);
+	EXPECT_EQ(shown.x, x / 10);
+	EXPECT_EQ(shown.velocityX, 0);
+}
+
+TEST(NetAuthorityMotion, ATurnThatEndsIsNotShownGoingOnAndTurnedBack)
+{
+	// Six degrees a frame, then the tank and its turret have their heading, at once or within three frames.
+	for (const bool eased : { false, true })
+	{
+		MotionTracker tracker;
+		int32_t angle = 60000;
+		int32_t shown = angle;
+		int32_t before = angle;
+		int32_t furthestBack = 0;
+		for (uint32_t frame = 1; frame <= 60; ++frame)
+		{
+			angle += frame <= 20 ? 1092 : eased && frame <= 23 ? 1092 - 300 * static_cast<int32_t>(frame - 20) : 0;
+			EntityState tracked = makeTank(1, 0.0f, 0.0f);
+			tracked.orientation = tracked.turretAngle = angle % 65536;
+			tracker.track(frame, 9, tracked);
+			tracker.forgetOthers(frame);
+			const EntityState now = stateAt(tracked, frame);
+			EXPECT_EQ(now.orientation, now.turretAngle);
+			shown = now.orientation;
+			if (frame > 20)
+				furthestBack = std::max(furthestBack, static_cast<int32_t>(static_cast<int16_t>(before - shown)));
+			before = shown;
+		}
+		EXPECT_LE(furthestBack, 182);	// a degree
+		EXPECT_EQ(shown, angle % 65536);
+	}
+}
+
+// A tank that a blast threw lands on a slope, skids up it and stands: it is not shown rising or turning on with what was
+// left of its rates.
+TEST(NetAuthorityMotion, WhatSkidsUpASlopeAndStopsStandsStill)
+{
+	for (int32_t steepness = 1; steepness <= 8; ++steepness)
+	{
+		MotionTracker tracker;
+		int32_t x = 0;
+		uint32_t stopped = 0;
+		for (uint32_t frame = 1; frame <= 160; ++frame)
+		{
+			const int32_t speed = frame < 20 ? 24 : std::max(0, 24 - 2 * static_cast<int32_t>(frame - 20));
+			x += speed;
+			if (speed == 0 && stopped == 0)
+				stopped = frame;
+			EntityState truth = makeTank(1, 0.0f, 0.0f);
+			truth.x = x;
+			truth.z = 400 + x * steepness / 32;
+			truth.orientation = static_cast<uint16_t>(20000 + x * steepness);
+			EntityState tracked = truth;
+			tracker.track(frame, 9, tracked);
+			tracker.forgetOthers(frame);
+			const EntityState shown = stateAt(tracked, frame);
+			if (stopped == 0 || frame < stopped + 10)
+				continue;
+			EXPECT_EQ(shown.z, truth.z) << "steepness " << steepness << ", frame " << frame;
+			EXPECT_LE(std::abs(static_cast<int16_t>(static_cast<uint16_t>(shown.orientation - truth.orientation))), MotionTracker::Tolerances().angle / 8)
+				<< "steepness " << steepness << ", frame " << frame;
+		}
 	}
 }
 

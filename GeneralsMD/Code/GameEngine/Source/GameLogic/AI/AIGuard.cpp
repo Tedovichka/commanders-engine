@@ -39,7 +39,9 @@
 /*---------------------------------------------------------------------------*/
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/GameRules.h"
 #include "Common/PerfTimer.h"
+#include "Common/Player.h"
 #include "Common/Team.h"
 #include "Common/Xfer.h"
 #include "Common/ThingTemplate.h"
@@ -209,6 +211,14 @@ AIGuardMachine::~AIGuardMachine()
 }
 
 //--------------------------------------------------------------------------------------
+/*static*/ Real AIGuardMachine::getGuardRange(const Object* obj)
+{
+	const AIUpdateInterface* ai = obj->getAI();
+	const Real radius = ai != nullptr ? ai->getGuardRadius() : 0.0f;
+	return radius > 0.0f ? radius : getStdGuardRange(obj);
+}
+
+//--------------------------------------------------------------------------------------
 Bool AIGuardMachine::lookForInnerTarget()
 {
 	Object* owner = getOwner();
@@ -241,6 +251,7 @@ Bool AIGuardMachine::lookForInnerTarget()
 	PartitionFilterRelationship					f5(owner, PartitionFilterRelationship::ALLOW_NEUTRAL);
 	PartitionFilterPossibleToEnter			f6(owner, CMD_FROM_AI);
 	PartitionFilterPossibleToHijack			f7(owner, CMD_FROM_AI);
+	PartitionFilterFreeOfFog						filterFogged(owner->getControllingPlayer()->getPlayerIndex());
 
 	PartitionFilter *filters[16];
 	Int count = 0;
@@ -270,7 +281,12 @@ Bool AIGuardMachine::lookForInnerTarget()
 
 	filters[count++] = &filterMapStatus;
 
-	Real visionRange = AIGuardMachine::getStdGuardRange(owner);
+	// TheSuperHackers @feature tedovichka 29/12/2026 As every other target that a unit takes by itself. An aircraft sees little
+	// of the circle that it guards from where it flies.
+	if (GameRules::has(GameRules::GUARD_IN_SIGHT) && !owner->isKindOf(KINDOF_AIRCRAFT))
+		filters[count++] = &filterFogged;
+
+	Real visionRange = AIGuardMachine::getGuardRange(owner);
 
 	if (area)
 	{
@@ -462,7 +478,7 @@ StateReturnType AIGuardInnerState::onEnter()
 			return STATE_SUCCESS;
 		}
 		m_exitConditions.m_center = pos;
-		m_exitConditions.m_radiusSqr = sqr(AIGuardMachine::getStdGuardRange(getMachineOwner()));
+		m_exitConditions.m_radiusSqr = sqr(AIGuardMachine::getGuardRange(getMachineOwner()));
 		m_exitConditions.m_conditionsToConsider = (ExitConditions::ATTACK_ExitIfOutsideRadius |
 																								ExitConditions::ATTACK_ExitIfNoUnitFound);
 
@@ -594,6 +610,9 @@ StateReturnType AIGuardOuterState::onEnter()
 	Object *obj = getMachineOwner();
 
 	Real range = TheAI->getAdjustedVisionRangeForObject(obj, AI_VISIONFACTOR_OWNERTYPE | AI_VISIONFACTOR_MOOD);
+	// the chase never ends inside the circle that the player gave
+	if (range < obj->getAI()->getGuardRadius())
+		range = obj->getAI()->getGuardRadius();
 
 	const PolygonTrigger *area = getGuardMachine()->getAreaToGuard();
 	if (area)
@@ -640,7 +659,7 @@ StateReturnType AIGuardOuterState::update()
 		deltaAggr.x = m_exitConditions.m_center.x - goalObj->getPosition()->x;
 		deltaAggr.y = m_exitConditions.m_center.y - goalObj->getPosition()->y;
 		deltaAggr.z = m_exitConditions.m_center.z - goalObj->getPosition()->z;
-		Real visionSqr = sqr(AIGuardMachine::getStdGuardRange(getMachineOwner()));
+		Real visionSqr = sqr(AIGuardMachine::getGuardRange(getMachineOwner()));
 		if (deltaAggr.lengthSqr() <= visionSqr)
 		{
 			// reset the counter
@@ -924,7 +943,7 @@ StateReturnType AIGuardAttackAggressorState::onEnter()
 	Coord3D pos = targetToGuard ? *targetToGuard->getPosition() : *getGuardMachine()->getPositionToGuard();
 	//Don't allow guarding units to leave their guard radius!
 	m_exitConditions.m_center = pos;
-	m_exitConditions.m_radiusSqr = sqr(AIGuardMachine::getStdGuardRange(getMachineOwner()));
+	m_exitConditions.m_radiusSqr = sqr(AIGuardMachine::getGuardRange(getMachineOwner()));
 	m_exitConditions.m_attackGiveUpFrame = TheGameLogic->getFrame() + TheAI->getAiData()->m_guardChaseUnitFrames;
 	m_exitConditions.m_conditionsToConsider = (ExitConditions::ATTACK_ExitIfExpiredDuration |
 																						 ExitConditions::ATTACK_ExitIfNoUnitFound |

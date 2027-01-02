@@ -30,8 +30,10 @@ namespace NetAuthority
 /// A percent from 0 to 100 that grows on the server, like the progress of a production or of a construction. Between
 /// two values of the server the client shows it growing at the rate it grew between the last two, at most by the
 /// step between them: a production that waits, for power or for money, stops one step ahead of the server at worst,
-/// and the next value of the server sets it right. Never more than 100. Frames are those of the client; it shows at
-/// any time between them, as a drawing between two frames does.
+/// and goes on once the server passed that. Never more than 100. Frames are those of the client; it shows at any
+/// time between them, as a drawing between two frames does. What it shows never goes back while the value of the server
+/// grows: when a value comes that is behind what was shown, as one that the network brought late, the clock waits for
+/// the server to reach it. A countdown that goes up for a moment is seen at once.
 class ProgressSmoother
 {
 public:
@@ -46,6 +48,7 @@ public:
 			m_frame = frame;
 			m_rate = 0.0f;
 			m_step = 0.0f;
+			m_floor = value;
 			return;
 		}
 		if (value == m_value)
@@ -60,15 +63,19 @@ public:
 	}
 
 	/// What to show at that time, in frames.
-	float shown(double time) const
+	float shown(double time)
 	{
-		if (m_rate <= 0.0f || time <= static_cast<double>(m_frame))
-			return m_value;
-		float ahead = m_rate * static_cast<float>(time - static_cast<double>(m_frame));
-		if (ahead > m_step)
-			ahead = m_step;
-		const float value = m_value + ahead;
-		return value < 100.0f ? value : (m_value < 100.0f ? 100.0f : m_value);
+		float value = m_value;
+		if (m_rate > 0.0f && time > static_cast<double>(m_frame))
+		{
+			const float ahead = m_rate * static_cast<float>(time - static_cast<double>(m_frame));
+			value += ahead < m_step ? ahead : m_step;
+			if (value > 100.0f)
+				value = m_value < 100.0f ? 100.0f : m_value;
+		}
+		if (value > m_floor)
+			m_floor = value;
+		return m_floor;
 	}
 
 	/// The last value of the server.
@@ -79,6 +86,7 @@ private:
 	uint32_t m_frame = 0;   ///< When the value came
 	float m_rate = 0.0f;    ///< Its growth per frame between the last two values
 	float m_step = 0.0f;    ///< How much it grew between them
+	float m_floor = 0.0f;   ///< The most it showed: never less from then on
 	bool m_known = false;
 };
 

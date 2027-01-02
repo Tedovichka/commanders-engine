@@ -33,6 +33,7 @@
 
 class Player;
 class INI;
+class Object;
 
 //------------------------------------------------------------------------------------ Eva Messages
 // Keep in sync with TheEvaMessageNames AND Eva::s_shouldPlayFuncs
@@ -192,6 +193,10 @@ class Eva : public SubsystemInterface
 		const EvaCheckInfo *getEvaCheckInfo(AsciiString name);
 
 		void setShouldPlay(EvaMessage messageToPlay);
+
+	/// TheSuperHackers @bugfix tedovichka 30/12/2026 Plays a message that is for the owner of an object, like that of a building
+	/// that is being captured, if he looks here. No player looks at the authoritative server, so it tells the owner's client.
+	static void tellOwner(const Object *object, EvaMessage messageToPlay);
 
 		void setEvaEnabled(Bool enabled);
 

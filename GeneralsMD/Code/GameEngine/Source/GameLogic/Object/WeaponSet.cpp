@@ -36,6 +36,7 @@
 
 #include "GameLogic/WeaponSet.h"
 
+#include "Common/GameRules.h"
 #include "Common/INI.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
@@ -445,7 +446,7 @@ void WeaponSet::updateWeaponSet(const Object* obj)
 }
 
 //-------------------------------------------------------------------------------------------------
-static Int getVictimAntiMask(const Object* victim)
+/*static*/ Int WeaponSet::getVictimAntiMask(const Object* victim)
 {
 	if( victim->isKindOf( KINDOF_SMALL_MISSILE ) )
 	{
@@ -550,6 +551,9 @@ CanAttackResult WeaponSet::getAbleToAttackSpecificObject( AbleToAttackType attac
 	// And this is the KINDOF version, for things that aren't really game objects, but need to have "life"
 	// so they can have lifetimeupdates and vision
 	if (victim->isKindOf(KINDOF_UNATTACKABLE))
+		return ATTACKRESULT_NOT_POSSIBLE;
+
+	if (victim->isPlannedStructure())
 		return ATTACKRESULT_NOT_POSSIBLE;
 
 	// this object is not currently auto-acquireable
@@ -719,12 +723,17 @@ CanAttackResult WeaponSet::getAbleToUseWeaponAgainstTarget( AbleToAttackType att
 	const Object *containedBy = source->getContainedBy();
 	Bool hasAWeaponInRange = FALSE;
 	Bool hasAWeapon				 = FALSE;
-	for (Int slot = 0; slot < WEAPONSLOT_COUNT - 1; ++slot)
+	// TheSuperHackers @feature tedovichka 29/12/2026 The rule BattleRules (GameRules.h): each weapon is asked for its range and for what it
+	// can hit, not the current one again and again. A garrisoned soldier refused what his other weapon reached.
+	const Bool eachWeapon = GameRules::has( GameRules::BATTLE_RULES );
+	for (Int slot = 0; slot < ( eachWeapon ? WEAPONSLOT_COUNT : WEAPONSLOT_COUNT - 1 ); ++slot)
 	{
-		Weapon *weaponToTestForRange = m_weapons[ m_curWeapon ];
+		Weapon *weaponToTestForRange = m_weapons[ eachWeapon ? slot : m_curWeapon ];
 		if ( weaponToTestForRange )
 		{
 			hasAWeapon = TRUE;
+			if (eachWeapon && (weaponToTestForRange->getAntiMask() & targetAntiMask) == 0)
+				continue;
 			if ((m_totalAntiMask & targetAntiMask) == 0)//we don't care to check for this weapon
 				continue;
 

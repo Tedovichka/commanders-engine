@@ -39,6 +39,9 @@
 #include "GameLogic/ObjectCreationList.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameClient/InGameUI.h"
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+#include "GameNetwork/AuthoritativeServer.h"
+#endif
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
@@ -148,6 +151,10 @@ void CreateObjectDie::onDie( const DamageInfo * damageInfo )
 	if (data->m_transferSelection)
 	{
 		Object* oldObject = getObject();
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		if (AuthoritativeServer::isRequested())
+			AuthoritativeServer::passSelection(*oldObject, *newObject);
+#endif
 		Drawable* selectedDrawable = TheInGameUI->getFirstSelectedDrawable();
 		Bool oldObjectSelected = selectedDrawable && selectedDrawable->getID() == oldObject->getDrawable()->getID();
 

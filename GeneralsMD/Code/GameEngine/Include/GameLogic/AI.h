@@ -494,6 +494,7 @@ public:
 	void reconstitute(AICommandParms& parms) const;
 	void doXfer(Xfer *xfer);
 	AICommandType getCommandType() const { return m_cmd; }
+	ObjectID getTargetObjectID() const { return m_obj; }
 };
 
 /**
@@ -928,6 +929,7 @@ class AIGroup : public MemoryPoolObject, public Snapshot
 {
 private:
 	void groupAttackObjectPrivate( Bool forced, Object *victim, Int maxShotsToFire, CommandSourceType cmdSource );					///< attack given object
+	class NexusFollowers;	///< The rule MobFormation, see AIGroup.cpp
 
 public:
 
@@ -973,7 +975,7 @@ public:
 	void groupEnter( Object *obj, CommandSourceType cmdSource );							///< enter the given object
 	void groupDock( Object *obj, CommandSourceType cmdSource );							///< get near given object and wait for enter clearance
 	void groupExit( Object *objectToExit, CommandSourceType cmdSource );			///< get out of this Object
-	void groupEvacuate( CommandSourceType cmdSource );												///< empty its contents
+	void groupEvacuate( CommandSourceType cmdSource, const Coord3D *at = nullptr );												///< empty its contents
 	void groupExecuteRailedTransport( CommandSourceType cmdSource );					///< execute railed transport events
 	void groupGoProne( const DamageInfo *damageInfo, CommandSourceType cmdSource );												///< life altering state change, if this AI can do it
 	void groupGuardPosition( const Coord3D *pos, GuardMode guardMode, CommandSourceType cmdSource );						///< guard the given spot

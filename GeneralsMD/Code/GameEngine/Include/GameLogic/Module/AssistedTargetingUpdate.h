@@ -66,7 +66,7 @@ public:
 
 	virtual UpdateSleepTime update() override;
 
-	Bool isFreeToAssist() const;
+	Bool isFreeToAssist( const Object *victimObject ) const;
 	void assistAttack( const Object *requestingObject, Object *victimObject );
 
 private:
@@ -74,4 +74,5 @@ private:
 
 	const ThingTemplate *m_laserFromAssisted;
 	const ThingTemplate *m_laserToTarget;
+	ObjectID m_assistVictimID;	///< The rule BattleRules: whom it shoots at for another battery
 };

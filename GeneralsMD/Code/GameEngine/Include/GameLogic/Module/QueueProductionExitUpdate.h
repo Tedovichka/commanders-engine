@@ -94,6 +94,7 @@ public:
 
 	virtual void setRallyPoint( const Coord3D *pos ) override;			///< define a "rally point" for units to move towards
 	virtual const Coord3D *getRallyPoint() const override;			///< define a "rally point" for units to move towards
+	virtual void setRallyPointTarget( ObjectID target ) override { m_rallyTargetID = target; }
 	virtual Bool getExitPosition( Coord3D& exitPosition ) const override;					///< access to the "Door" position of the production object
 	virtual Bool getNaturalRallyPoint( Coord3D& rallyPoint, Bool offset = TRUE ) const override;			///< get the natural "rally point" for units to move towards
 
@@ -104,6 +105,7 @@ protected:
 	UnsignedInt m_currentDelay;							///< When this hits zero, I can exit again
 	Coord3D			m_rallyPoint;								///< Where units should move to after they have reached the "natural" rally point
 	Bool				m_rallyPointExists;					///< Only move to the rally point if this is true
+	ObjectID		m_rallyTargetID;						///< The rule RallyOrders: what units get into at the rally point, INVALID_ID for nothing
 	Real				m_creationClearDistance;		///< I can think of myself as ready when the previous guy is this far away.
 	UnsignedInt m_currentBurstCount;				///< how many times must I still override the delay timer
 
@@ -113,6 +115,7 @@ protected:
 inline void QueueProductionExitUpdate::setRallyPoint( const Coord3D *pos )
 {
 	m_rallyPoint = *pos;
+	m_rallyTargetID = INVALID_ID;
 	m_rallyPointExists = true;
 }
 

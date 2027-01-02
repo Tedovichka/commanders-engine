@@ -31,6 +31,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/GameState.h"
+#include "Common/GameRules.h"
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
@@ -53,6 +54,9 @@
 #include "GameClient/GameClient.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/View.h"
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+#include "GameNetwork/AuthoritativeServer.h"
+#endif
 
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -486,7 +490,12 @@ void GarrisonContain::removeObjectFromGarrisonPoint( Object *obj, Int index )
 
 	// destroy drawable for gun barrel and effects if present
 	if( m_garrisonPointData[ removeIndex ].effect )
+	{
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		AuthoritativeServer::recordGarrisonGun( *getObject(), *m_garrisonPointData[ removeIndex ].effect, TRUE );
+#endif
 		TheGameClient->destroyDrawable( m_garrisonPointData[ removeIndex ].effect );
+	}
 	m_garrisonPointData[ removeIndex ].effect = nullptr;
 
 	// set the position of the object to back to the center of the garrisoned building
@@ -764,6 +773,9 @@ void GarrisonContain::trackTargets()
 
 						// orient the effect object towards the victim position
 						m_garrisonPointData[ ourIndex ].effect->setOrientation( v.toAngle() );
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+						AuthoritativeServer::recordGarrisonGun( *getObject(), *m_garrisonPointData[ ourIndex ].effect, FALSE );
+#endif
 
 					}
 
@@ -872,6 +884,9 @@ void GarrisonContain::updateEffects()
 					{
 						// set the model condition
 						effect->setModelConditionState( MODELCONDITION_FIRING_A );
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+						AuthoritativeServer::recordGarrisonGun( *getObject(), *effect, FALSE );
+#endif
 
 						// mark this "fire frame" so we can turn it off in a little while
 						m_garrisonPointData[ garrisonIndex ].lastEffectFrame = currentFrame;
@@ -896,6 +911,9 @@ void GarrisonContain::updateEffects()
 
 			// clear the model condition
 			m_garrisonPointData[ i ].effect->clearModelConditionState( MODELCONDITION_FIRING_A );
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+			AuthoritativeServer::recordGarrisonGun( *getObject(), *m_garrisonPointData[ i ].effect, FALSE );
+#endif
 
 			// clear the last effect frame
 			m_garrisonPointData[ i ].lastEffectFrame = 0;
@@ -1720,6 +1738,11 @@ Bool GarrisonContain::isPassengerAllowedToFire( ObjectID id ) const
   const Object *self = getObject();
   if ( self && self->isDisabledByType( DISABLED_SUBDUED ) )
     return FALSE;
+
+	// TheSuperHackers @feature tedovichka 29/12/2026 The rule BattleRules (GameRules.h): an EMP or a hacker that silences the building
+	// silences the men in it.
+	if ( self && GameRules::has( GameRules::BATTLE_RULES ) && ( self->isDisabledByType( DISABLED_EMP ) || self->isDisabledByType( DISABLED_HACKED ) ) )
+		return FALSE;
 
 	return TRUE;
 

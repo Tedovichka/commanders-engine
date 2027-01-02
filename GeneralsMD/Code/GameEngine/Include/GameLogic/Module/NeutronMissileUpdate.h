@@ -107,6 +107,10 @@ public:
 	virtual UpdateSleepTime update() override;
 	virtual void onDelete() override;
 
+	/// TheSuperHackers @bugfix tedovichka 30/12/2026 It shakes on its way out of the silo, on a client of the server: the
+	/// logic shakes the drawable only.
+	void friend_shakeOnClient();
+
 private:
 
 	MissileStateType m_state;						///< the behavior state of the missile

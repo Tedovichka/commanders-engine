@@ -153,6 +153,11 @@ void RankInfoStore::friend_parseRankDefinition( INI* ini )
 			//TheRankInfoStore->m_rankInfos.push_back(newInfo);	// NO, BAD, WRONG -- don't add in this case.
 
 		}
+		else if (ini->getLoadType() == INI_LOAD_MULTIFILE && rank >= 1 && rank <= (Int)TheRankInfoStore->m_rankInfos.size())
+		{
+			// A patch (INI::addAfter) edits the rank in place.
+			ini->initFromINI(TheRankInfoStore->m_rankInfos[rank-1], myFieldParse);
+		}
 		else
 		{
 			if (rank != TheRankInfoStore->m_rankInfos.size() + 1)

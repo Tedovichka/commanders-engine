@@ -175,6 +175,7 @@ class HackInternetAIInterface
 public:
 	virtual Bool isHacking() const = 0;
 	virtual Bool isHackingPackingOrUnpacking() const = 0;
+	virtual Bool isHeldByPlayer() const = 0;		///< The last order of the player was to stop or to get out
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -211,6 +212,7 @@ public:
 
 	virtual Bool isHacking() const override;
 	virtual Bool isHackingPackingOrUnpacking() const override;
+	virtual Bool isHeldByPlayer() const override { return m_heldByPlayer; }
 
 protected:
 
@@ -218,4 +220,5 @@ protected:
 
 	AICommandParmsStorage		m_pendingCommand;
 	Bool m_hasPendingCommand;
+	Bool m_heldByPlayer;		///< Stopped or called out of a building by the player: IdleHackerUpdate leaves it be
 };

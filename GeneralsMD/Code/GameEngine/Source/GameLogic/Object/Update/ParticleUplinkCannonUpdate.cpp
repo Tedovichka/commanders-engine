@@ -686,6 +686,12 @@ UpdateSleepTime ParticleUplinkCannonUpdate::update()
 
 				//Create the scorch mark now!
 				Scorches scorchID = (Scorches)GameClientRandomValue( SCORCH_1, SCORCH_4 ); //Yes, this is just client fluff!
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+				if( TheScorchRecorder != nullptr )
+					TheScorchRecorder( m_currentTargetPosition, scorchRadius, scorchID );
+				if( TheSuperweaponHitRecorder != nullptr )
+					TheSuperweaponHitRecorder( me->getControllingPlayer(), m_currentTargetPosition, TRUE );
+#endif
 				TheGameClient->addScorch( &m_currentTargetPosition, scorchRadius, scorchID );
 
 				//Calculate next scorch mark frame.
@@ -810,7 +816,7 @@ UpdateSleepTime ParticleUplinkCannonUpdate::update()
 	Player *localPlayer = rts::getObservedOrLocalPlayer();
 	if( localPlayer )
 	{
-		Bool shrouded = me->getShroudedStatus( localPlayer->getPlayerIndex() ) != OBJECTSHROUD_CLEAR;
+		Bool shrouded = !AreLogicParticlesReplicated() && me->getShroudedStatus( localPlayer->getPlayerIndex() ) != OBJECTSHROUD_CLEAR;
 		if( shrouded )
 		{
 			//We can't see it so any client effects that have been added logically needs to be removed!
@@ -862,7 +868,7 @@ void ParticleUplinkCannonUpdate::createOuterNodeParticleSystems( IntensityTypes 
 			ParticleSystem *system;
 			for( UnsignedInt i = 0; i < data->m_outerEffectNumBones; i++ )
 			{
-				system = TheParticleSystemManager->createParticleSystem( tmp );
+				system = TheParticleSystemManager->createLogicParticleSystem( tmp );
 				if( system )
 				{
 					m_outerSystemIDs[ i ] = system->getSystemID();
@@ -946,7 +952,7 @@ void ParticleUplinkCannonUpdate::createConnectorFlare( IntensityTypes intensity 
 	if( str.isNotEmpty() )
 	{
 		const ParticleSystemTemplate *tmp = TheParticleSystemManager->findTemplate( str );
-		ParticleSystem *system = TheParticleSystemManager->createParticleSystem( tmp );
+		ParticleSystem *system = TheParticleSystemManager->createLogicParticleSystem( tmp );
 		if( system )
 		{
 			m_connectorSystemID = system->getSystemID();
@@ -978,7 +984,7 @@ void ParticleUplinkCannonUpdate::createLaserBaseFlare( IntensityTypes intensity 
 	if( str.isNotEmpty() )
 	{
 		const ParticleSystemTemplate *tmp = TheParticleSystemManager->findTemplate( str );
-		ParticleSystem *system = TheParticleSystemManager->createParticleSystem( tmp );
+		ParticleSystem *system = TheParticleSystemManager->createLogicParticleSystem( tmp );
 		if( system )
 		{
 			m_laserBaseSystemID = system->getSystemID();

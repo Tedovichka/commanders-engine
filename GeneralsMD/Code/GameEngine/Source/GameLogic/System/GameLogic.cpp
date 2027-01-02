@@ -41,6 +41,7 @@
 #include "Common/GameAudio.h"
 #include "Common/GameEngine.h"
 #include "Common/GameLOD.h"
+#include "Common/GameRules.h"
 #include "Common/GameState.h"
 #include "Common/GameUtility.h"
 #include "Common/INI.h"
@@ -93,6 +94,7 @@
 #include "GameLogic/CaveSystem.h"
 #include "GameLogic/CrateSystem.h"
 #include "GameLogic/FPUControl.h"
+#include "GameLogic/FogOrder.h"
 #include "GameLogic/GameLogic.h"
 #include "GameNetwork/AuthoritativeClient.h"
 #include "GameNetwork/AuthoritativeServer.h"
@@ -3903,6 +3905,33 @@ extern __int64 Total_Load_3D_Assets;
 #endif
 
 // ------------------------------------------------------------------------------------------------
+/** TheSuperHackers @feature tedovichka 29/12/2026 The rule NeutralBuildingsMend: tech buildings and buildings that soldiers
+	* can enter mend themselves after ten seconds without a hit, whoever has them, in 80 seconds from nothing to whole. */
+// ------------------------------------------------------------------------------------------------
+static void mendNeutralBuilding( Object *obj )
+{
+	static const UnsignedInt QUIET_FRAMES = 10 * LOGICFRAMES_PER_SECOND;
+	static const Real HEALTH_PER_SECOND = 0.0125f;
+
+	if( !obj->isKindOf( KINDOF_STRUCTURE ) || obj->isEffectivelyDead() || obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) )
+		return;
+
+	const ContainModuleInterface *contain = obj->getContain();
+	if( !obj->isKindOf( KINDOF_TECH_BUILDING ) && !obj->isKindOf( KINDOF_TECH_BASE_DEFENSE ) && !( contain && contain->isGarrisonable() ) )
+		return;
+
+	const BodyModuleInterface *body = obj->getBodyModule();
+	if( body->getHealth() >= body->getMaxHealth() )
+		return;
+
+	const UnsignedInt *lastDamage = body->getLastDamageTimestamp();
+	if( lastDamage && *lastDamage + QUIET_FRAMES > TheGameLogic->getFrame() )
+		return;
+
+	obj->attemptHealing( body->getMaxHealth() * HEALTH_PER_SECOND, obj );
+}
+
+// ------------------------------------------------------------------------------------------------
 /** Update all objects in the world by invoking their update() methods. */
 // ------------------------------------------------------------------------------------------------
 void GameLogic::update()
@@ -4196,6 +4225,16 @@ void GameLogic::update()
 	clock.stop(UPDATE_SECTION_AI);
 #endif
 
+	if (GameRules::has(GameRules::NEUTRAL_BUILDINGS_MEND))
+	{
+		// once a second for each, not all of them on one frame
+		for( Object *obj = m_objList; obj; obj = obj->getNextObject() )
+		{
+			if ((m_frame + obj->getID()) % LOGICFRAMES_PER_SECOND == 0)
+				mendNeutralBuilding( obj );
+		}
+	}
+
 	// production updates
 	{
 		TheBuildAssistant->UPDATE();
@@ -4415,6 +4454,10 @@ void GameLogic::destroyObject( Object *obj )
 	// if already flagged for destruction, ignore
 	if (!obj || obj->isDestroyed())
 		return;
+
+	// One that died told the orders at it in Object::onDie: this one was sold, or it is a supply pile that ran dry.
+	if (!obj->isEffectivelyDead())
+		FogOrder_structureGone(obj);
 
 	// run the object onDestroy event if provided
 	for (BehaviorModule** m = obj->getBehaviorModules(); *m; ++m)

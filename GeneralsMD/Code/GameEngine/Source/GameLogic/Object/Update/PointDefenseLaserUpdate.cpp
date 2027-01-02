@@ -34,8 +34,10 @@
 #include "Common/RandomValue.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
+#include "Common/GameRules.h"
 
 #include "GameClient/Drawable.h"
+#include "GameClient/FXList.h"
 
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/PartitionManager.h"
@@ -81,6 +83,7 @@ PointDefenseLaserUpdate::PointDefenseLaserUpdate( Thing *thing, const ModuleData
 	m_bestTargetID = INVALID_ID;
 	m_nextScanFrames = 0;
 	m_nextShotAvailableInFrames = 0;
+	m_shotsFiredFromClip = 0;
 	m_inRange  					= false;
 	setWakeFrame(getObject(), UPDATE_SLEEP_NONE);// No starting sleep, but we want to sleep later.
 }
@@ -213,6 +216,7 @@ void PointDefenseLaserUpdate::fireWhenReady()
 		{
 			if( !target->isEffectivelyDead() )
 			{
+				const Coord3D hitPosition = *target->getPosition();
 				Weapon* w = TheWeaponStore->allocateNewWeapon( wt, TERTIARY_WEAPON );
 				w->loadAmmoNow( getObject() );
 				w->fireWeapon( getObject(), target );
@@ -220,6 +224,18 @@ void PointDefenseLaserUpdate::fireWhenReady()
 
 				// And now that we have shot, set our internal reload timer.
 				m_nextShotAvailableInFrames = wt->getDelayBetweenShots( bonus );
+
+				// TheSuperHackers @feature tedovichka 30/12/2026 The rule BattleRules: each shot is one of a new weapon,
+				// whose clip never ends, so it is counted here, and nothing else shows where the shot hit.
+				if( GameRules::has(GameRules::BATTLE_RULES) )
+				{
+					FXList::doFXPos( wt->getProjectileDetonateFX( getObject()->getVeterancyLevel() ), &hitPosition );
+					if( wt->getClipSize() > 0 && ++m_shotsFiredFromClip >= wt->getClipSize() )
+					{
+						m_shotsFiredFromClip = 0;
+						m_nextShotAvailableInFrames = wt->getClipReloadTime( bonus );
+					}
+				}
 			}
 
 			if( target->isEffectivelyDead() )

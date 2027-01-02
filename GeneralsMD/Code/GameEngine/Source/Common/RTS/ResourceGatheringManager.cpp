@@ -32,6 +32,9 @@
 #include "Common/ResourceGatheringManager.h"
 
 #include "Common/ActionManager.h"
+#include "Common/GameRules.h"
+#include "Common/Player.h"
+#include "Common/PlayerList.h"
 #include "Common/Xfer.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
@@ -116,7 +119,7 @@ static Real computeRelativeCost( Object *queryObject, Object *destObject, Real *
 	if( queryObject == nullptr  ||  destObject == nullptr )
 		return FLT_MAX;
 
-	if( !TheActionManager->canTransferSuppliesAt(queryObject, destObject) )
+	if( !TheActionManager->canTransferSuppliesAt(queryObject, destObject, CMD_FROM_AI) )
 		return FLT_MAX;// Handles emptiness and alliances
 
 	DockUpdateInterface *dockInterface = destObject->getDockUpdateInterface();
@@ -134,6 +137,24 @@ static Real computeRelativeCost( Object *queryObject, Object *destObject, Real *
 		*pureDistanceSquared = distSquared;
 
 	return distSquared;
+}
+
+/** TheSuperHackers @feature tedovichka 29/12/2026 The rule SupplyLines: a pile with a supply center of another player beside
+	* it is that player's, and no gatherer goes there without an order. */
+static Bool isPileOfAnotherPlayer( const Player *player, const Object *warehouse )
+{
+	static const Real PILE_CLAIM_DISTANCE = 200.0f;
+
+	PartitionFilterAcceptByKindOf filterCenter( MAKE_KINDOF_MASK( KINDOF_FS_SUPPLY_CENTER ), KINDOFMASK_NONE );
+	PartitionFilterAlive filterAlive;
+	PartitionFilterOnMap filterOnMap;
+	PartitionFilter *filters[] = { &filterCenter, &filterAlive, &filterOnMap, nullptr };
+	const Object *center = ThePartitionManager->getClosestObject( warehouse, PILE_CLAIM_DISTANCE, FROM_BOUNDINGSPHERE_2D, filters );
+	if( center == nullptr )
+		return FALSE;
+
+	const Player *owner = center->getControllingPlayer();
+	return owner != player && owner != ThePlayerList->getNeutralPlayer();
 }
 
 Object *ResourceGatheringManager::findBestSupplyWarehouse( Object *queryObject )
@@ -184,7 +205,8 @@ Object *ResourceGatheringManager::findBestSupplyWarehouse( Object *queryObject )
 		{
 			Real distanceSquared;
 			Real currentCost = computeRelativeCost( queryObject, currentWarehouse, &distanceSquared );
-			if( (currentCost < bestCost) && (distanceSquared < maxDistanceSquared) )
+			if( (currentCost < bestCost) && (distanceSquared < maxDistanceSquared)
+					&& !( GameRules::has(GameRules::SUPPLY_LINES) && isPileOfAnotherPlayer( queryObject->getControllingPlayer(), currentWarehouse ) ) )
 			{
 				bestWarehouse = currentWarehouse;
 				bestCost = currentCost;

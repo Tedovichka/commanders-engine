@@ -806,8 +806,13 @@ void DynamicVBAccessClass::Allocate_Sorting_Dynamic_Buffer()
 	_DynamicSortingVertexArrayInUse=true;
 
 	unsigned new_vertex_count=_DynamicSortingVertexArrayOffset+VertexCount;
-	WWASSERT(new_vertex_count<65536);
-	if (new_vertex_count>_DynamicSortingVertexArraySize) {
+	// TheSuperHackers @bugfix tedovichka 31/12/2026 The array's size is 16 bits: vertices past that go into another array,
+	// not into one whose size was cut. What was written into the full one keeps it until the sorting pool is flushed.
+	if (new_vertex_count>65535) {
+		REF_PTR_RELEASE(_DynamicSortingVertexArray);
+		_DynamicSortingVertexArraySize=65535;
+	}
+	else if (new_vertex_count>_DynamicSortingVertexArraySize) {
 		REF_PTR_RELEASE(_DynamicSortingVertexArray);
 		_DynamicSortingVertexArraySize=new_vertex_count;
 		if (_DynamicSortingVertexArraySize<DEFAULT_VB_SIZE) _DynamicSortingVertexArraySize=DEFAULT_VB_SIZE;

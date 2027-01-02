@@ -232,6 +232,7 @@ public:
 	Real						m_pitchRate;
 	Real						m_naturalTurretAngle;
 	Real						m_naturalTurretPitch;
+	Real						m_yawLimit;							///< TurretYawLimit: how far to either side of its natural angle the turret turns; PI is all the way round
 	Real						m_turretFireAngleSweep[WEAPONSLOT_COUNT];	///< if nonzero, sweep within +/- this angle range while firing
 	Real						m_turretSweepSpeedModifier[WEAPONSLOT_COUNT];	///< While sweeping, change your speed by this
 	Real						m_firePitch;						///< if nonzero, I am on target at this fixed pitch, not when pointing at target
@@ -249,6 +250,7 @@ public:
 	Bool						m_initiallyDisabled;		///< manually controlled and disabled.
 	Bool						m_firesWhileTurning;    ///< so the firing state does not instantly expire the turning state
 	Bool						m_isAllowsPitch;				///< This type of turret can pitch up and down as well as spin
+	Bool						m_aimFromMuzzle;				///< AimFromMuzzle, with AllowsPitch: the barrel lies on the line from its muzzle to the middle of the target
 
 	TurretAIData();
 	static void buildFieldParse(MultiIniFieldParse& p);
@@ -285,6 +287,9 @@ public:
 	Real getTurretPitch() const { return m_pitch; }
 	Real getMinPitch() const { return m_data->m_minPitch; }
 	Bool isAllowsPitch() const { return m_data->m_isAllowsPitch; }
+	Bool isAimFromMuzzle() const { return m_data->m_aimFromMuzzle; }
+	Real getYawLimit() const { return m_data->m_yawLimit; }
+	Real getArcShortfall(Real relAngle) const;	///< How far the owner has to turn to bring the angle into the turret's arc
 	Real getTurnRate() const { return m_data->m_turnRate; }
 	Real getNaturalTurretAngle() const { return m_data->m_naturalTurretAngle; }
 	Real getPitchRate() const { return m_data->m_pitchRate; }
@@ -311,6 +316,7 @@ public:
 	void setTurretTargetObject(Object* o, Bool forceAttacking);
 	void setTurretTargetPosition(const Coord3D* pos);
 	void recenterTurret();
+	void stopTurning();		///< the end of the sound and the look of a turn, of an owner whose AI is halted
 	Bool isTurretInNaturalPosition() const;
 
 	void setTurretEnabled( Bool enabled );
@@ -335,6 +341,7 @@ public:
 	Bool friend_getPositiveSweep() const { return m_positiveSweep; }
 	void friend_setPositiveSweep(Bool b) { m_positiveSweep = b; }
 	Bool friend_isSweepEnabled() const;
+	Bool friend_getFiresWhileTurning() const { return m_firesWhileTurning; }
 	WhichTurretType friend_getWhichTurret() const { return m_whichTurret; }
 #ifdef INTER_TURRET_DELAY
 	UnsignedInt friend_getInterTurretDelay();

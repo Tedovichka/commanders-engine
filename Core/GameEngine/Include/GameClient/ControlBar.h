@@ -63,6 +63,7 @@ class ControlBarResizer;
 class GameWindowTransitionsHandler;
 class DisplayString;
 class SpectatorTable;
+class ControlBarTalents;
 
 enum ProductionID CPP_11(: Int);
 
@@ -450,6 +451,7 @@ public:
 	CommandSet* friend_getNext() { return m_next; }
 	const FieldParse* friend_getFieldParse() const { return m_commandSetFieldParseTable; }
 	void friend_addToList(CommandSet** listHead);
+	void friend_clearCommands(); ///< No buttons: a patch (INI::addAfter) states the whole set
 
 private:
 
@@ -716,6 +718,7 @@ public:
 	void showPurchaseScience();
 	void hidePurchaseScience();
 	void togglePurchaseScience();
+	Bool purchaseTalent( const GameWindow *control );	///< FALSE when the control is none of the talents (ControlBarTalents.h)
 
 	Bool hasAnyShortcutSelection() const;
 	Bool canShowSpecialPowerShortcut() const;
@@ -1019,6 +1022,7 @@ protected:
 	Bool m_isObserverCommandBar;												///< If this is true, the command bar behaves greatly different
 	Player *m_observerLookAtPlayer;											///< The current player we're looking at, Null if we're not looking at anyone.
 	Player *m_observedPlayer;														///< The current player we're observing, Null if we're not observing anyone.
+	ControlBarTalents *m_talents;												///< The talents of the general in the window of the sciences
 	SpectatorTable *m_spectatorTable;										///< The table of the players in the observer's panel
 
 	/// The observer's panel as its mode and the watched player say: the table, or the panel's own list or info.

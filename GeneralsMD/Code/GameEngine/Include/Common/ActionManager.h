@@ -69,7 +69,7 @@ public:
 
 	//Single unit to unit check
 	Bool canGetRepairedAt( const Object *obj, const Object *repairDest, CommandSourceType commandSource );
-	Bool canTransferSuppliesAt( const Object *obj, const Object *transferDest );
+	Bool canTransferSuppliesAt( const Object *obj, const Object *transferDest, CommandSourceType commandSource );
 	Bool canDockAt( const Object *obj, const Object *dockDest, CommandSourceType commandSource );
 	Bool canGetHealedAt( const Object *obj, const Object *healDest, CommandSourceType commandSource );
 	Bool canRepairObject( const Object *obj, const Object *objectToRepair, CommandSourceType commandSource );

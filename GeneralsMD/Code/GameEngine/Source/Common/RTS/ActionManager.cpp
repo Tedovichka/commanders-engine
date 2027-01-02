@@ -37,6 +37,7 @@
 
 #include "Common/ActionManager.h"
 #include "Common/BuildAssistant.h"
+#include "Common/GameRules.h"
 #include "Common/GlobalData.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
@@ -72,9 +73,63 @@ ActionManager *TheActionManager = nullptr;
 // LOCAL //////////////////////////////////////////////////////////////////////////////////////////
 
 // ------------------------------------------------------------------------------------------------
+// TheSuperHackers @feature tedovichka 29/12/2026 The rule OrdersInFog, of Zero Hour Reforged: a player's own order at a building
+// that he only remembers is judged by what he last saw of it, so that a refusal does not tell him what has changed there. The
+// unit finds out when it can see the place. Null for the computer, for scripts and without the rule: they go by the real thing.
 // ------------------------------------------------------------------------------------------------
-static Bool appearsToContainFriendlies(const Object* obj, const Object* otherObject)
+static const ObjectSeenState *seenStateForOrder( const Object *source, const Object *target, CommandSourceType commandSource )
 {
+	const Player *asker = source->getControllingPlayer();
+	if( commandSource != CMD_FROM_PLAYER || asker == nullptr || asker->getPlayerType() != PLAYER_HUMAN )
+		return nullptr;
+	return target->getSeenStateFor( asker->getPlayerIndex() );
+}
+
+// ------------------------------------------------------------------------------------------------
+/// Null too when that team is gone since.
+static const Team *teamAsSeen( const Object *source, const Object *target, CommandSourceType commandSource )
+{
+	const ObjectSeenState *seen = seenStateForOrder( source, target, commandSource );
+	return seen ? TheTeamFactory->findTeamByID( seen->teamID ) : nullptr;
+}
+
+// ------------------------------------------------------------------------------------------------
+static Relationship relationshipAsSeen( const Object *source, const Object *target, CommandSourceType commandSource )
+{
+	const Team *seenTeam = teamAsSeen( source, target, commandSource );
+	if( seenTeam == nullptr || source->getIsUndetectedDefector() )
+		return source->getRelationship( target );
+	return source->getTeam()->getRelationship( seenTeam );
+}
+
+// ------------------------------------------------------------------------------------------------
+static const Player *ownerAsSeen( const Object *source, const Object *target, CommandSourceType commandSource )
+{
+	const Team *seenTeam = teamAsSeen( source, target, commandSource );
+	return seenTeam ? seenTeam->getControllingPlayer() : target->getControllingPlayer();
+}
+
+// ------------------------------------------------------------------------------------------------
+static Int nonStealthOccupantsAsSeen( const Object *source, const Object *target, CommandSourceType commandSource )
+{
+	const ObjectSeenState *seen = seenStateForOrder( source, target, commandSource );
+	if( seen )
+		return seen->nonStealthOccupants;
+	const ContainModuleInterface *contain = target->getContain();
+	return static_cast<Int>( contain->getContainCount() ) - static_cast<Int>( contain->getStealthUnitsContained() );
+}
+
+// ------------------------------------------------------------------------------------------------
+// ------------------------------------------------------------------------------------------------
+static Bool appearsToContainFriendlies(const Object* obj, const Object* otherObject, CommandSourceType commandSource)
+{
+	const ObjectSeenState *seen = seenStateForOrder( obj, otherObject, commandSource );
+	if( seen )
+	{
+		return seen->apparentPlayerIndex != ObjectSeenState::NO_APPARENT_PLAYER &&
+			obj->getTeam()->getRelationship( ThePlayerList->getNthPlayer( seen->apparentPlayerIndex )->getDefaultTeam() ) != ENEMIES;
+	}
+
 	// check if the object is a container containing stealth units tricking
 	// the player into thinking it isn't actually an enemy.
 	const ContainModuleInterface *otherContain = otherObject->getContain();
@@ -105,10 +160,23 @@ static Bool isObjectShroudedForAction ( const Object *source, const Object *targ
 
 	// the asking player is human
 	// the asking impetus is not from a script
-	// and the target object is Fogged or worse
+	// and the target object is Fogged or worse (with the rule OrdersInFog: worse than Fogged)
 
 	if( source && target && source->getControllingPlayer() )
 	{
+		// a plan sees nothing, and stands in the fog for its own player too
+		if( target->isPlannedStructure() && source->getControllingPlayer() == target->getControllingPlayer() )
+			return FALSE;
+
+		if( GameRules::has( GameRules::ORDERS_IN_FOG ) )
+		{
+			// A site that waits for its builder sees nothing, not even itself: that must not keep its owner's builders from it.
+			if( source->getControllingPlayer() == target->getControllingPlayer() && target->isAwaitingBuilder() )
+				return FALSE;
+			return source->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN && commandSource != CMD_FROM_SCRIPT &&
+				target->getShroudedStatus( source->getControllingPlayer()->getPlayerIndex() ) == OBJECTSHROUD_SHROUDED;
+		}
+
 		if( source->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN &&
 			commandSource != CMD_FROM_SCRIPT &&
 			target->getShroudedStatus( source->getControllingPlayer()->getPlayerIndex() ) >= OBJECTSHROUD_FOGGED
@@ -146,7 +214,7 @@ Bool ActionManager::canGetRepairedAt( const Object *obj, const Object *repairDes
 	if( obj == nullptr || repairDest == nullptr )
 		return FALSE;
 
-	Relationship r = obj->getRelationship(repairDest);
+	Relationship r = relationshipAsSeen(obj, repairDest, commandSource);
 
 	// only available by our allies
 	if( r != ALLIES )
@@ -204,7 +272,7 @@ Bool ActionManager::canGetRepairedAt( const Object *obj, const Object *repairDes
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
 // note that "dest" is typically a building...
-Bool ActionManager::canTransferSuppliesAt( const Object *obj, const Object *transferDest )
+Bool ActionManager::canTransferSuppliesAt( const Object *obj, const Object *transferDest, CommandSourceType commandSource )
 {
 
 	// sanity
@@ -238,15 +306,20 @@ Bool ActionManager::canTransferSuppliesAt( const Object *obj, const Object *tran
 	static const NameKeyType key_warehouseUpdate = NAMEKEY("SupplyWarehouseDockUpdate");
 	SupplyWarehouseDockUpdate *warehouseModule = (SupplyWarehouseDockUpdate*)transferDest->findUpdateModule( key_warehouseUpdate );
 	if( warehouseModule )
-		if( warehouseModule->getBoxesStored() == 0 || transferDest->getRelationship( obj ) == ENEMIES )
+	{
+		const ObjectSeenState *seen = seenStateForOrder( obj, transferDest, commandSource );
+		const Team *seenTeam = teamAsSeen( obj, transferDest, commandSource );
+		const Relationship warehouseToTruck = seenTeam ? seenTeam->getRelationship( obj->getTeam() ) : transferDest->getRelationship( obj );
+		if( ( seen ? seen->suppliesExhausted : warehouseModule->getBoxesStored() == 0 ) || warehouseToTruck == ENEMIES )
 			return FALSE;
+	}
 
 	// if it is a supply center, I must have boxes, and must be controlled by the same player
 	// (not merely an ally... otherwise you may find yourself funding your allies. ick.)
 	static const NameKeyType key_centerUpdate = NAMEKEY("SupplyCenterDockUpdate");
 	SupplyCenterDockUpdate *centerModule = (SupplyCenterDockUpdate*)transferDest->findUpdateModule( key_centerUpdate );
 	if( centerModule  )
-		if( supplyTruck->getNumberBoxes() == 0  || transferDest->getControllingPlayer() != obj->getControllingPlayer() )
+		if( supplyTruck->getNumberBoxes() == 0  || ownerAsSeen( obj, transferDest, commandSource ) != obj->getControllingPlayer() )
 			return FALSE;
 
 	// if he is not a warehouse or a center, then shut the hell up
@@ -303,7 +376,7 @@ Bool ActionManager::canDockAt( const Object *obj, const Object *dockDest, Comman
 */
 
 	// transferring supplies is a valid docking action
-	if( canTransferSuppliesAt( obj, dockDest ) == TRUE )
+	if( canTransferSuppliesAt( obj, dockDest, commandSource ) == TRUE )
 		return TRUE;
 
 	// units and infantry can dock with a railed transport
@@ -331,7 +404,7 @@ Bool ActionManager::canGetHealedAt( const Object *obj, const Object *healDest, C
 	if( obj == nullptr || healDest == nullptr )
 		return FALSE;
 
-	Relationship r = obj->getRelationship(healDest);
+	Relationship r = relationshipAsSeen(obj, healDest, commandSource);
 
 	// only available by our allies
 	if( r != ALLIES )
@@ -383,7 +456,7 @@ Bool ActionManager::canRepairObject( const Object *obj, const Object *objectToRe
 	if( obj == nullptr || objectToRepair == nullptr )
 		return FALSE;
 
-	Relationship r = obj->getRelationship(objectToRepair);
+	Relationship r = relationshipAsSeen(obj, objectToRepair, commandSource);
 
 	// you can only repair allies, we ignore this restriction for bridges
 	// srj sez: nope, allow neutral too, so civ bldgs can be repaired
@@ -426,7 +499,8 @@ Bool ActionManager::canRepairObject( const Object *obj, const Object *objectToRe
 	BodyModuleInterface *body = objectToRepair->getBodyModule();
 
 	// buildings that are at full health cannot be repaired
-	if( body->getHealth() == body->getMaxHealth() )
+	const ObjectSeenState *seen = seenStateForOrder( obj, objectToRepair, commandSource );
+	if( seen ? seen->atFullHealth : body->getHealth() == body->getMaxHealth() )
 		return FALSE;
 
 	// if the target is in the shroud, we can't do anything
@@ -487,6 +561,10 @@ Bool ActionManager::canResumeConstructionOf( const Object *obj,
 	// in the future)
 	//
 	Object *builder = TheGameLogic->findObjectByID( objectBeingConstructed->getBuilderID() );
+	// The rule BuildersKeepJobs: a player hands a site over to another builder, and the first one drops the task
+	// (DozerActionMoveToActionPosState::update).
+	if( GameRules::has(GameRules::BUILDERS_KEEP_JOBS) && builder != obj && commandSource == CMD_FROM_PLAYER )
+		builder = nullptr;
 #if RETAIL_COMPATIBLE_CRC || PRESERVE_BUILDING_RESUMPTION_DELAY
 	if( builder )
 #else
@@ -684,13 +762,13 @@ Bool ActionManager::canEnterObject( const Object *obj, const Object *objectToEnt
 	}
 	else
 	{
-		Bool checkCapacity = (mode == CHECK_CAPACITY);
-		Int containCount = contain->getContainCount();
+		// What is remembered in the fog may have filled up since: the unit finds out at the door.
+		Bool checkCapacity = (mode == CHECK_CAPACITY) && seenStateForOrder(obj, objectToEnter, commandSource) == nullptr;
 		Int stealthContainCount = contain->getStealthUnitsContained();
-		Int nonStealthContainCount = containCount - stealthContainCount;
+		Int nonStealthContainCount = nonStealthOccupantsAsSeen(obj, objectToEnter, commandSource);
 
 		// not ours... must do special checks.
-		if (objectToEnter->getControllingPlayer() != obj->getControllingPlayer())
+		if (ownerAsSeen(obj, objectToEnter, commandSource) != obj->getControllingPlayer())
 		{
 			// not empty... can't do it.
 			if (nonStealthContainCount > 0)
@@ -939,7 +1017,7 @@ Bool ActionManager::canSabotageBuilding( const Object *obj, const Object *object
 		return FALSE;
 	}
 
-	Relationship r = obj->getRelationship(objectToSabotage);
+	Relationship r = relationshipAsSeen(obj, objectToSabotage, commandSource);
 	//Only sabotage enemy objects
 	if( r != ENEMIES )
 	{
@@ -1067,7 +1145,7 @@ Bool ActionManager::canCaptureBuilding( const Object *obj, const Object *objectT
 	if (isObjectShroudedForAction(obj, objectToCapture, commandSource))
 		return FALSE;
 
-	Relationship r = obj->getRelationship(objectToCapture);
+	Relationship r = relationshipAsSeen(obj, objectToCapture, commandSource);
 
 	// ensure that it's capturable, and not allied
 	// exception: we can always capture enemy bldgs, regardless of kindof
@@ -1087,16 +1165,13 @@ Bool ActionManager::canCaptureBuilding( const Object *obj, const Object *objectT
 	ContainModuleInterface *contain = objectToCapture->getContain();
 	if (contain != nullptr && contain->isGarrisonable())
 	{
-		Int containCount = contain->getContainCount();
-		Int stealthContainCount = contain->getStealthUnitsContained();
-		Int nonStealthContainCount = containCount - stealthContainCount;
-		if (nonStealthContainCount > 0)
+		if (nonStealthOccupantsAsSeen(obj, objectToCapture, commandSource) > 0)
 			return FALSE;
 	}
 
 	// Also check if the object is a container containing stealth units, tricking
 	// the player into thinking it isn't actually an enemy.
-	if (appearsToContainFriendlies(obj, objectToCapture))
+	if (appearsToContainFriendlies(obj, objectToCapture, commandSource))
 		return FALSE;
 
   return TRUE;
@@ -1152,7 +1227,7 @@ Bool ActionManager::canDisableVehicleViaHacking( const Object *obj, const Object
 	if (isObjectShroudedForAction(obj, objectToHack, commandSource))
 		return FALSE;
 
-	Relationship r = obj->getRelationship(objectToHack);
+	Relationship r = relationshipAsSeen(obj, objectToHack, commandSource);
 
 	// Make sure object is an enemy
 	if( r == ENEMIES )
@@ -1174,7 +1249,7 @@ Bool ActionManager::canDisableVehicleViaHacking( const Object *obj, const Object
 
 		//Also check if the object is a container containing stealth units tricking
 		//the player into thinking it isn't actually an enemy.
-		if (appearsToContainFriendlies(obj, objectToHack))
+		if (appearsToContainFriendlies(obj, objectToHack, commandSource))
 			return FALSE;
 
 		return TRUE;
@@ -1270,7 +1345,7 @@ Bool ActionManager::canStealCashViaHacking( const Object *obj, const Object *obj
 	if (isObjectShroudedForAction(obj, objectToHack, commandSource))
 		return FALSE;
 
-	Relationship r = obj->getRelationship(objectToHack);
+	Relationship r = relationshipAsSeen(obj, objectToHack, commandSource);
 
 	// Make sure object is an enemy
 	if( r == ENEMIES )
@@ -1304,7 +1379,7 @@ Bool ActionManager::canStealCashViaHacking( const Object *obj, const Object *obj
 
 		//Also check if the object is a container containing stealth units tricking
 		//the player into thinking it isn't actually an enemy.
-		if (appearsToContainFriendlies(obj, objectToHack))
+		if (appearsToContainFriendlies(obj, objectToHack, commandSource))
 			return FALSE;
 
 		return TRUE;
@@ -1342,7 +1417,7 @@ Bool ActionManager::canDisableBuildingViaHacking( const Object *obj, const Objec
 	if (isObjectShroudedForAction(obj, objectToHack, commandSource))
 		return FALSE;
 
-	Relationship r = obj->getRelationship(objectToHack);
+	Relationship r = relationshipAsSeen(obj, objectToHack, commandSource);
 
 	// Make sure object is an enemy
 	if( r != ENEMIES )
@@ -1377,7 +1452,7 @@ Bool ActionManager::canDisableBuildingViaHacking( const Object *obj, const Objec
 
 	//Also check if the object is a container containing stealth units tricking
 	//the player into thinking it isn't actually an enemy.
-	if (appearsToContainFriendlies(obj, objectToHack))
+	if (appearsToContainFriendlies(obj, objectToHack, commandSource))
 		return FALSE;
 
 	return TRUE;
@@ -1640,7 +1715,7 @@ Bool ActionManager::canDoSpecialPowerAtObject( const Object *obj, const Object *
 		return FALSE;
 	}
 
-	Relationship r = obj->getRelationship(target);
+	Relationship r = relationshipAsSeen(obj, target, commandSource);
 
 	SpecialPowerModuleInterface *mod = obj->getSpecialPowerModule( spTemplate );
 	if( mod )

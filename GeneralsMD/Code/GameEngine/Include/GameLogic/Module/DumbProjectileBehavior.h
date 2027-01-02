@@ -62,6 +62,7 @@ public:
 	KindOfMaskType	m_garrisonHitKillKindofNot;		///< the kind(s) of units that CANNOT be collided with
 	const FXList*		m_garrisonHitKillFX;
 	Real m_flightPathAdjustDistPerFrame;
+	Bool m_straightWhenClear;		///< StraightWhenClear: the straight line when no ground rises into it, for a shell of direct fire
 
 
 	DumbProjectileBehaviorModuleData();
@@ -112,6 +113,8 @@ private:
 	Coord3D								m_flightPathEnd;					///< where flight path ends (in case we must regen it)
 	Real									m_flightPathSpeed;				///< flight path speed (in case we must regen it)
 	Int										m_flightPathSegments;			///< number of segments in the flightpath (in case we must regen it)
+	Real									m_launchSlope;						///< The slope of the barrel it left (in case we must regen it)
+	Coord3D								m_aimOffset;							///< With the rule ShotFlight: the shot's point on its victim, turned with it
 	Int										m_currentFlightPathStep;	///< Our current index in the flight path vector.  Quicker than popping off.
 	WeaponBonusConditionFlags		m_extraBonusFlags;
 

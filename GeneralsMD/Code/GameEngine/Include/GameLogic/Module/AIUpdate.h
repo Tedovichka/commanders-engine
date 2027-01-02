@@ -365,6 +365,16 @@ public:
 	virtual void clearGuardTargetType() { m_guardTargetType[1] = m_guardTargetType[0]; m_guardTargetType[0] = GUARDTARGET_NONE; }
 	virtual GuardMode getGuardMode() const { return m_guardMode; }
 
+	// TheSuperHackers @feature tedovichka 29/12/2026 The rule ExtraOrders (GameRules.h). The stance of a player's unit: an
+	// aggressive one goes after what it sees from where it stands idle, as far as it saw from there, and walks back.
+	Bool hasAggressiveStance() const { return m_aggressiveStance; }
+	void setAggressiveStance( Bool aggressive ) { m_aggressiveStance = aggressive; }
+	void noteIdleChase();
+	Bool isPastLeash( const Object *victim ) const;
+	/// The radius of the circle that a player's order to guard gave, 0 for the unit's own.
+	Real getGuardRadius() const { return m_guardRadius; }
+	void setGuardRadius( Real radius ) { m_guardRadius = radius; }
+
 	virtual Object* construct( const ThingTemplate *what,
 														 const Coord3D *pos, Real angle,
 														 Player *owningPlayer,
@@ -443,11 +453,13 @@ public:
 	void friend_setReplicatedTurretAngle(WhichTurretType tur, Real turretAngle, Real turretPitch);	///< The puppet client of the authoritative server shows the server's turret
 #endif
 	Real getTurretTurnRate(WhichTurretType tur) const;
+	Real getTurretArcShortfall(WhichTurretType tur, Real relAngle) const;	///< TurretAI::getArcShortfall
 	void setTurretTargetObject(WhichTurretType tur, Object* o, Bool isForceAttacking = FALSE);
 	Object *getTurretTargetObject( WhichTurretType tur, Bool clearDeadTargets = TRUE );
 	void setTurretTargetPosition(WhichTurretType tur, const Coord3D* pos);
 	void setTurretEnabled(WhichTurretType tur, Bool enabled);
 	void recenterTurret(WhichTurretType tur);
+	void stopTurretsTurning();
 	Bool isTurretEnabled( WhichTurretType tur ) const;
 	Bool isTurretInNaturalPosition(WhichTurretType tur) const;
 
@@ -499,6 +511,11 @@ public:
 	Path* friend_getPath() { return m_path; }
 
 	void friend_setGoalObject(Object *obj);
+
+	// The rule RallyOrders: where the unit goes from the door of its producer, and what it was told on the way out.
+	void friend_setExitProductionRallyPoint( const Coord3D *pos, ObjectID enterTarget );
+	void friend_dropOrdersAfterExit() { m_hasExitProductionRallyPoint = FALSE; m_ordersAfterExit.clear(); }
+	Bool isExitingProducer() const;		///< still on the path out of the structure that built it
 
 	virtual Bool processCollision(PhysicsBehavior *physics, Object *other); ///< Returns true if the physics collide should apply the force.  Normally not.  jba.
 	// TheSuperHackers @performance tedovichka 01/11/2026 Inline: the pathfinder asks for it for every
@@ -726,6 +743,10 @@ private:
 
 	GuardMode							m_guardMode;
 	GuardTargetType				m_guardTargetType[2];
+	Coord3D								m_leashPost;							///< where an aggressive unit stood as it went after something
+	Real									m_guardRadius;						///< see getGuardRadius
+	Bool									m_hasLeashPost;						///< from the chase until the walk back or another order
+	Bool									m_aggressiveStance;				///< see hasAggressiveStance
 	Coord3D								m_locationToGuard;
 	ObjectID							m_objectToGuard;
 	const PolygonTrigger*	m_areaToGuard;
@@ -835,6 +856,14 @@ private:
 	Bool				m_allowedToChase;						///< Allowed to pursue targets.
 	Bool				m_isInUpdate;								///< If true, we are inside our update method.
 	Bool				m_fixLocoInPostProcess;
+
+	Coord3D			m_exitProductionRallyPoint;
+	ObjectID		m_exitProductionRallyTarget;		///< the building or transport at the rally point to get into, INVALID_ID for none
+	Bool				m_hasExitProductionRallyPoint;	///< the rally point is still to be gone to
+	Bool				m_exitProductionRallyEntered;		///< it was sent into the target; the point is kept in case it is turned away
+	mutable std::vector<AICommandParmsStorage> m_ordersAfterExit;	///< orders of the player given on the way out, in their order
+
+	Bool takeUpAfterExit();		///< the held orders, or the trip to the rally point; whether there was something
 };
 
 //------------------------------------------------------------------------------------------------------------

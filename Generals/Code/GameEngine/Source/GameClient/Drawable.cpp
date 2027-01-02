@@ -4754,6 +4754,9 @@ ClientUpdateModule* Drawable::findClientUpdateModule( NameKeyType key )
 			{
 				return *clientModules;
 			}
+			// TheSuperHackers @bugfix tedovichka 30/12/2026 Look at the next module too: without it, a drawable whose first
+			// module is another one kept the game in this loop for ever.
+			++clientModules;
 		}
 	}
 	return nullptr;

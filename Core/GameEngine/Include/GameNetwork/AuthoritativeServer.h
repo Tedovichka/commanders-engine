@@ -36,6 +36,19 @@
 
 class AudioEventRTS;
 
+/// What the logic tells the owner of an object (AuthoritativeServer::recordNotice).
+enum EngineNotice
+{
+	NOTICE_EVA = 0,               ///< text: the message of EVA
+	NOTICE_INFILTRATION = 1,      ///< Somebody takes or sabotages the object
+	NOTICE_MESSAGE = 2,           ///< text: a label
+	NOTICE_MESSAGE_AT = 3,        ///< The same, and the place on the radar
+	NOTICE_PLAYER_RADAR = 4,      ///< For everybody: an event on the radar in the color of the player
+	NOTICE_SOUND = 5,             ///< text: a sound at the object
+	NOTICE_GAME_SAVED = 6,         ///< The save that the player asked for is written
+	LAST_NOTICE = NOTICE_GAME_SAVED
+};
+
 class AuthoritativeServer
 {
 public:
@@ -78,14 +91,39 @@ public:
 	/// Called by the drawable of an object of the server that the logic flashes, like a building being
 	/// captured. The players who see it get the flash, in the color given or the drawable's own.
 	static void recordFlash(const Object& object, const RGBColor* color);
+	/// Called by a unit that captures a building, with the rule CapturesShow: the players who see the building get how far
+	/// it is and how much comes with each frame, or that it is done.
+	static void recordCapture(const Object& building, const Object& captor, Real progress, Real progressPerFrame, Bool won);
+	/// TheSuperHackers @bugfix tedovichka 30/12/2026 What the logic does to drawables that nobody sees here, for the players
+	/// who see the place: an object that fades in or out, a part of its model that is shown or hidden, and the barrel at a
+	/// window of a garrisoned building, which is told anew when it turned or started or stopped to fire.
+	static void recordFade(const Object& object, Bool in, UnsignedInt frames);
+	static void recordPart(const Object& object, const AsciiString& part, Bool shown);
+	static void recordGarrisonGun(const Object& building, const Drawable& gun, Bool gone);
 
 	/// Called by the logic when a player writes the text of a beacon: the owner and the allies get it.
 	static void recordBeaconText(const Object& beacon, const UnicodeString& text);
+
+	/// Called by the logic for a signal of a player, which goes to the player and its allies, and for money that a
+	/// player gave an ally, which the two of them get (the rule ExtraOrders).
+	static void recordSignal(const Player& player, Int kind, const Coord3D& position, const Coord3D& origin, ObjectID target);
+	static void recordMoneyTransfer(const Player& from, const Player& to, UnsignedInt amount);
+
+	/// TheSuperHackers @bugfix tedovichka 30/12/2026 What the logic tells the owner of an object, whom it takes for the local
+	/// player: a voice of EVA, a message by its label, a warning (EngineNotice). And an event in the color of a player that
+	/// everybody sees on the radar.
+	static void recordNotice(const Object& about, Int notice, const char* text);
+	static void recordRadarEvent(const Player& player, const Coord3D& position, Int type);
 
 	/// Called by the logic when it selects an object for its player, like a Spectre Gunship as it comes:
 	/// the client of that player selects it. The logic of a game selects it on the screen of its local
 	/// player only, which the server is not.
 	static void recordSelection(const Object& object);
+	/// TheSuperHackers @bugfix tedovichka 30/12/2026 Called by the logic where one object takes the place of another on the screen
+	/// of its player, like a combat cycle that a selected worker gets on: selected as the other one was, by what the player's
+	/// client told of the selection. And when the logic changed a group of Ctrl and a number of the player.
+	static void passSelection(const Object& from, const Object& to);
+	static void recordGroupsChanged(const Player& player);
 
 	/// Called by a jet whose lock-on starts, with the frames it lasts, or ends early, with none
 	/// (JetAIUpdate::addTargeter): the players who may see the jet get it, and their client shows the

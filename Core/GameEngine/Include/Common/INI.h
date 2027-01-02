@@ -282,6 +282,12 @@ public:
 	/// to every INI file read from now on. source: its name for the messages.
 	static void addEdits(const char* source, const char* text, size_t size);
 
+	// TheSuperHackers @feature tedovichka 29/12/2026 A file of a mod read after a file of the game (mod.ini: Patch = <file of
+	// the game> <file>, Add = <file of the game> <file>), once loadFileDirectory has read the game's. With INI_LOAD_MULTIFILE
+	// (Patch) a block edits what the game's file built and keeps every field that it does not name; with INI_LOAD_OVERWRITE
+	// (Add) its blocks are new ones, as if they stood at the end of the game's file.
+	static void addAfter(const char* gameFile, const char* file, INILoadType loadType);
+
 	AsciiString getFilename() const { return m_filename; }
 	INILoadType getLoadType() const { return m_loadType; }
 	UnsignedInt getLineNum() const { return m_lineNum; }

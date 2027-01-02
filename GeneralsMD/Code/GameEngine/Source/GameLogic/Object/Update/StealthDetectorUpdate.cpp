@@ -52,6 +52,10 @@
 #include "Common/PlayerList.h"
 #include "Common/Player.h"
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+StealthRevealedRecorder TheStealthRevealedRecorder = nullptr;
+#endif
+
 
 //-------------------------------------------------------------------------------------------------
 void StealthDetectorUpdateModuleData::buildFieldParse(MultiIniFieldParse& p)
@@ -231,6 +235,12 @@ UpdateSleepTime StealthDetectorUpdate::update()
 			if( them->testStatus( OBJECT_STATUS_DETECTED ) == FALSE )
 			{
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+				// TheSuperHackers @bugfix tedovichka 29/12/2026 The players that this tells are at the clients of the server.
+				if( TheStealthRevealedRecorder != nullptr && self->getRelationship( them ) != ALLIES )
+					TheStealthRevealedRecorder( *self, *them, stealth->getEnemyDetectionEvaEvent(), stealth->getOwnDetectionEvaEvent() );
+#endif
+
 				// for the player revealing the stealth unit do some UI feedback
 				if( rts::getObservedOrLocalPlayer() == self->getControllingPlayer() &&
 						self->getRelationship( them ) != ALLIES )
@@ -325,7 +335,7 @@ UpdateSleepTime StealthDetectorUpdate::update()
 			if (data->m_IRGridParticleSysTmpl)
 			{
 				const ParticleSystemTemplate *gridTemplate = data->m_IRGridParticleSysTmpl;
-				ParticleSystem *sys = TheParticleSystemManager->createParticleSystem( gridTemplate );//GRID
+				ParticleSystem *sys = TheParticleSystemManager->createLogicParticleSystem( gridTemplate );//GRID
 				if (sys)
 				{
 					Coord3D gridPosition = *them->getPosition();
@@ -368,9 +378,9 @@ UpdateSleepTime StealthDetectorUpdate::update()
   const Player *localPlayer = rts::getObservedOrLocalPlayer();
 
 	//Make sure the detector is visible to the local player before we add effects or sounds.
-	if ( self->getShroudedStatus( localPlayer->getPlayerIndex() ) <= OBJECTSHROUD_PARTIAL_CLEAR )
+	if ( AreLogicParticlesReplicated() || self->getShroudedStatus( localPlayer->getPlayerIndex() ) <= OBJECTSHROUD_PARTIAL_CLEAR )
 	{
-    if ( self->testStatus( OBJECT_STATUS_STEALTHED ) == FALSE || self->getControllingPlayer() == localPlayer )
+    if ( self->testStatus( OBJECT_STATUS_STEALTHED ) == FALSE || self->getControllingPlayer() == localPlayer || AreLogicParticlesReplicated() )
     {
 		  Drawable *myDraw = self->getDrawable();
 		  Coord3D bonePosition = {-1.66f,5.5f,15};
@@ -383,7 +393,7 @@ UpdateSleepTime StealthDetectorUpdate::update()
 		  else
 			  pingTemplate = data->m_IRParticleSysTmpl;
 
-		  ParticleSystem *sys = TheParticleSystemManager->createParticleSystem( pingTemplate );
+		  ParticleSystem *sys = TheParticleSystemManager->createLogicParticleSystem( pingTemplate );
 		  if (sys)
 		  {
 			  if (myDraw)
@@ -395,7 +405,7 @@ UpdateSleepTime StealthDetectorUpdate::update()
 		  }
 
 		  const ParticleSystemTemplate *beaconTemplate = data->m_IRBeaconParticleSysTmpl;
-		  sys = TheParticleSystemManager->createParticleSystem( beaconTemplate );//BEACON
+		  sys = TheParticleSystemManager->createLogicParticleSystem( beaconTemplate );//BEACON
 		  if (sys)
 		  {
 			  if (myDraw)
@@ -414,7 +424,9 @@ UpdateSleepTime StealthDetectorUpdate::update()
 			  IRPingSound = data->m_pingSound;
 
 		  IRPingSound.setObjectID( self->getID() );
-		  TheAudio->addAudioEvent(&IRPingSound);
+		  // A server gives the sound to everybody near: a detector that hides itself does not give itself away.
+		  if ( !AreLogicParticlesReplicated() || self->testStatus( OBJECT_STATUS_STEALTHED ) == FALSE )
+			  TheAudio->addAudioEvent(&IRPingSound);
 
     }
 

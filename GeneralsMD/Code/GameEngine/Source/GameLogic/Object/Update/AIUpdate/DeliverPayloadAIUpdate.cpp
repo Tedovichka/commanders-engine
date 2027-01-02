@@ -49,6 +49,9 @@
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/WeaponSet.h"
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+#include "GameNetwork/AuthoritativeServer.h"
+#endif
 
 
 //-------------------------------------------------------------------------------------------------
@@ -282,6 +285,9 @@ void DeliverPayloadAIUpdate::deliverPayload(
 				AsciiString name;
 				name.format( "%s%02d", m_data.m_visibleSubObjectName.str(), i );
 				draw->showSubObject( name, true );
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+				AuthoritativeServer::recordPart( *getObject(), name, TRUE );
+#endif
 			}
 		}
 	}
@@ -798,6 +804,9 @@ StateReturnType DeliveringState::update() // Kick a dude out every so often
 					AsciiString name;
 					name.format( "%s%02d", ai->getData()->m_visibleSubObjectName.str(), ai->getVisibleItemsDelivered() + 1 );
 					draw->showSubObject( name, false );
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+					AuthoritativeServer::recordPart( *owner, name, FALSE );
+#endif
 					updateSubObjects = true;
 				}
 

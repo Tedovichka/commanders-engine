@@ -131,10 +131,7 @@ Bool SabotageFakeBuildingCrateCollide::executeCrateBehavior( Object *other )
 
 	//When the sabotage occurs, play the appropriate EVA
 	//event if the local player is the victim!
-	if( other->isLocallyViewed() )
-	{
-		TheEva->setShouldPlay( EVA_BuildingSabotaged );
-	}
+	Eva::tellOwner( other, EVA_BuildingSabotaged );
 
 	Player *player = other->getControllingPlayer();
 	if( player )

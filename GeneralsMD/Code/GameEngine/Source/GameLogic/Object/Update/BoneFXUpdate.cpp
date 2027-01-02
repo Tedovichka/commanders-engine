@@ -335,6 +335,22 @@ void BoneFXUpdate::friend_updateParticlesOnClient()
 		}
 	}
 }
+
+//-------------------------------------------------------------------------------------------------
+void BoneFXUpdate::friend_showStateOnClient( BodyDamageType oldState, BodyDamageType newState, Bool cameIntoSight )
+{
+	m_active = TRUE;
+	changeBodyDamageState( oldState, newState );
+	if( cameIntoSight )
+	{
+		const BoneFXUpdateModuleData *d = getBoneFXUpdateModuleData();
+		for( Int i = 0; i < BONE_FX_MAX_BONES; ++i )
+		{
+			if( d->m_particleSystem[ newState ][ i ].onlyOnce )
+				m_nextParticleSystemFrame[ newState ][ i ] = -1;
+		}
+	}
+}
 #endif
 
 //-------------------------------------------------------------------------------------------------

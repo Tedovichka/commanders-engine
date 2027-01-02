@@ -30,6 +30,7 @@
 
 #include "Common/ActionManager.h"
 #include "Common/DrawModule.h"
+#include "Common/GameRules.h"
 #include "Common/GameState.h"
 #include "Common/GameUtility.h"
 #include "Common/GlobalData.h"
@@ -234,6 +235,8 @@ public:
 		{
 			// A chinook given transport duty loses his supplies.
 			while( ai->loseOneBox() );
+			if( GameRules::has(GameRules::SUPPLY_LINES) )
+				ai->setForceWantingState( FALSE );
 		}
 
 		// kill any drift...
@@ -336,6 +339,43 @@ public:
 EMPTY_DTOR(ChinookTakeoffOrLandingState)
 
 //-------------------------------------------------------------------------------------------------
+static void initRopeParms(Drawable* rope, Real length, Real width, const RGBColor& color, Real wobbleLen, Real wobbleAmp, Real wobbleRate)
+{
+	RopeDrawInterface* tdi = nullptr;
+	for (DrawModule** d = rope->getDrawModules(); *d; ++d)
+	{
+		if ((tdi = (*d)->getRopeDrawInterface()) != nullptr)
+		{
+			tdi->initRopeParms(length, width, color, wobbleLen, wobbleAmp, wobbleRate);
+		}
+	}
+}
+
+static void setRopeCurLen(Drawable* rope, Real length)
+{
+	RopeDrawInterface* tdi = nullptr;
+	for (DrawModule** d = rope->getDrawModules(); *d; ++d)
+	{
+		if ((tdi = (*d)->getRopeDrawInterface()) != nullptr)
+		{
+			tdi->setRopeCurLen(length);
+		}
+	}
+}
+
+static void setRopeSpeed(Drawable* rope, Real curSpeed, Real maxSpeed, Real accel)
+{
+	RopeDrawInterface* tdi = nullptr;
+	for (DrawModule** d = rope->getDrawModules(); *d; ++d)
+	{
+		if ((tdi = (*d)->getRopeDrawInterface()) != nullptr)
+		{
+			tdi->setRopeSpeed(curSpeed, maxSpeed, accel);
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
 class ChinookCombatDropState : public State
 {
 	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(ChinookCombatDropState, "ChinookCombatDropState")
@@ -374,42 +414,6 @@ private:
 				{
 					++oit;
 				}
-			}
-		}
-	}
-
-	static void initRopeParms(Drawable* rope, Real length, Real width, const RGBColor& color, Real wobbleLen, Real wobbleAmp, Real wobbleRate)
-	{
-		RopeDrawInterface* tdi = nullptr;
-		for (DrawModule** d = rope->getDrawModules(); *d; ++d)
-		{
-			if ((tdi = (*d)->getRopeDrawInterface()) != nullptr)
-			{
-				tdi->initRopeParms(length, width, color, wobbleLen, wobbleAmp, wobbleRate);
-			}
-		}
-	}
-
-	static void setRopeCurLen(Drawable* rope, Real length)
-	{
-		RopeDrawInterface* tdi = nullptr;
-		for (DrawModule** d = rope->getDrawModules(); *d; ++d)
-		{
-			if ((tdi = (*d)->getRopeDrawInterface()) != nullptr)
-			{
-				tdi->setRopeCurLen(length);
-			}
-		}
-	}
-
-	static void setRopeSpeed(Drawable* rope, Real curSpeed, Real maxSpeed, Real accel)
-	{
-		RopeDrawInterface* tdi = nullptr;
-		for (DrawModule** d = rope->getDrawModules(); *d; ++d)
-		{
-			if ((tdi = (*d)->getRopeDrawInterface()) != nullptr)
-			{
-				tdi->setRopeSpeed(curSpeed, maxSpeed, accel);
 			}
 		}
 	}
@@ -958,7 +962,77 @@ ChinookAIUpdate::ChinookAIUpdate( Thing *thing, const ModuleData* moduleData ) :
 //-------------------------------------------------------------------------------------------------
 ChinookAIUpdate::~ChinookAIUpdate()
 {
+	friend_setRopesOnClient( FALSE );
+}
 
+//-------------------------------------------------------------------------------------------------
+void ChinookAIUpdate::friend_setRopesOnClient( Bool out )
+{
+	if( !out )
+	{
+		// As ChinookCombatDropState::onExit: they fall.
+		for( size_t i = 0; i < m_clientRopes.size(); ++i )
+		{
+			Drawable *rope = TheGameClient != nullptr ? TheGameClient->findDrawableByID( m_clientRopes[ i ].rope ) : nullptr;
+			if( rope == nullptr )
+				continue;
+			const UnsignedInt ROPE_EXPIRATION_TIME = LOGICFRAMES_PER_SECOND * 5;
+			setRopeSpeed( rope, TheGlobalData->m_gravity * 30, getChinookAIUpdateModuleData()->m_ropeDropSpeed, TheGlobalData->m_gravity );
+			rope->setExpirationDate( TheGameLogic->getFrame() + ROPE_EXPIRATION_TIME );
+		}
+		m_clientRopes.clear();
+		return;
+	}
+	const Object *obj = getObject();
+	const Drawable *draw = obj->getDrawable();
+	const ChinookAIUpdateModuleData *d = getChinookAIUpdateModuleData();
+	const ThingTemplate *ropeTmpl = TheThingFactory->findTemplate( d->m_ropeName );
+	if( !m_clientRopes.empty() || draw == nullptr || ropeTmpl == nullptr )
+		return;
+	const Int MAX_BONES = 32;
+	Coord3D bones[ MAX_BONES ];
+	const Int count = min<Int>( d->m_numRopes, draw->getPristineBonePositions( "RopeStart", 1, bones, nullptr, MAX_BONES ) );
+	for( Int i = 0; i < count; ++i )
+	{
+		Drawable *rope = TheThingFactory->newDrawable( ropeTmpl );
+		if( rope == nullptr )
+			continue;
+		Coord3D pos;
+		obj->convertBonePosToWorldPos( &bones[ i ], nullptr, &pos, nullptr );
+		rope->setPosition( &pos );
+		ClientRope info;
+		info.rope = rope->getID();
+		info.bone = bones[ i ];
+		info.speed = 0.0f;
+		info.length = 1.0f;
+		const PathfindLayerEnum layer = TheTerrainLogic->getHighestLayerForDestination( &pos, TRUE );
+		info.lengthMax = pos.z - TheTerrainLogic->getLayerHeight( pos.x, pos.y, layer ) - d->m_ropeFinalHeight;
+		initRopeParms( rope, info.lengthMax, d->m_ropeWidth, d->m_ropeColor, d->m_ropeWobbleLen, d->m_ropeWobbleAmp, d->m_ropeWobbleRate );
+		m_clientRopes.push_back( info );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void ChinookAIUpdate::friend_moveRopesOnClient()
+{
+	const ChinookAIUpdateModuleData *d = getChinookAIUpdateModuleData();
+	for( size_t i = 0; i < m_clientRopes.size(); ++i )
+	{
+		ClientRope &info = m_clientRopes[ i ];
+		Drawable *rope = TheGameClient->findDrawableByID( info.rope );
+		if( rope == nullptr )
+			continue;
+		// The snapshots may show it stop a little after the ropes came out.
+		Coord3D pos;
+		getObject()->convertBonePosToWorldPos( &info.bone, nullptr, &pos, nullptr );
+		rope->setPosition( &pos );
+		if( info.length < info.lengthMax )
+		{
+			info.speed = min<Real>( info.speed + WWMath::Fabs( TheGlobalData->m_gravity ), d->m_ropeDropSpeed );
+			info.length += info.speed;
+			setRopeCurLen( rope, info.length );
+		}
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1034,6 +1108,22 @@ Bool ChinookAIUpdate::isAvailableForSupplying() const
 }
 
 //-------------------------------------------------------------------------------------------------
+/** The rule SupplyLines: a Chinook that its passengers shoot out of is a gunship for a player. The supply center sends it to
+	* the rally point, and it gathers only when it is ordered to. */
+//-------------------------------------------------------------------------------------------------
+void ChinookAIUpdate::setForceWantingState( Bool v )
+{
+	if( v && GameRules::has(GameRules::SUPPLY_LINES) )
+	{
+		const Player *owner = getObject()->getControllingPlayer();
+		const ContainModuleInterface *contain = getObject()->getContain();
+		if( owner && owner->getPlayerType() == PLAYER_HUMAN && contain && contain->isPassengerAllowedToFire() )
+			return;
+	}
+	SupplyTruckAIUpdate::setForceWantingState( v );
+}
+
+//-------------------------------------------------------------------------------------------------
 Bool ChinookAIUpdate::isAllowedToAdjustDestination() const
 {
 	if (m_flightStatus == CHINOOK_LANDED)
@@ -1080,6 +1170,27 @@ Bool ChinookAIUpdate::chooseLocomotorSet(LocomotorSetType wst)
 	if (m_flightStatus == CHINOOK_LANDED)
 		wst = LOCOMOTORSET_TAXIING;
 	return SupplyTruckAIUpdate::chooseLocomotorSet(wst);
+}
+
+//-------------------------------------------------------------------------------------------------
+void ChinookAIUpdate::friend_washOnClient()
+{
+	const AsciiString& name = getChinookAIUpdateModuleData()->m_rotorWashParticleSystem;
+	const Object *chinook = getObject();
+	const Player *localPlayer = ThePlayerList->getLocalPlayer();
+	if ( name.isEmpty() || chinook->isEffectivelyDead() || localPlayer == NULL
+		|| chinook->getShroudedStatus( localPlayer->getPlayerIndex() ) != OBJECTSHROUD_CLEAR )
+		return;
+	Coord3D pos = *chinook->getPosition();
+	Real chopperElevation = pos.z;
+	pos.z = TheTerrainLogic->getGroundHeight( pos.x, pos.y ) + 3.0f;
+	chopperElevation -= pos.z;
+	const Real WASH_ELEVATION = 40.0f;
+	if ( chopperElevation > WASH_ELEVATION || GameClientRandomValueReal( 0.0f, chopperElevation ) >= 5.0f )
+		return;
+	ParticleSystem *system = TheParticleSystemManager->createParticleSystem( TheParticleSystemManager->findTemplate( name ) );
+	if( system )
+		system->setPosition( &pos );
 }
 
 //-------------------------------------------------------------------------------------------------

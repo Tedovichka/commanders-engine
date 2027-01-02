@@ -65,6 +65,7 @@
 
 #include "GameClient/AnimateWindowManager.h"
 #include "GameClient/ControlBar.h"
+#include "GameClient/ControlBarTalents.h"
 #include "GameClient/SpectatorTable.h"
 #include "GameClient/ControlBarScheme.h"
 #include "GameClient/Drawable.h"
@@ -188,6 +189,7 @@ void ControlBar::populatePurchaseScience( Player* player )
 	Int i;
 	if(TheScriptEngine->isGameEnding())
 		return;
+	m_talents->show( m_contextParent[ CP_PURCHASE_SCIENCE ], player );
 	// get command set
 	if(!player ||!player->getPlayerTemplate() || player->getPlayerTemplate()->getPurchaseScienceCommandSetRank1().isEmpty() ||
 			player->getPlayerTemplate()->getPurchaseScienceCommandSetRank3().isEmpty() ||
@@ -487,6 +489,7 @@ void ControlBar::updateContextPurchaseScience()
 {
 	GameWindow *win =nullptr;
 	Player *player = ThePlayerList->getLocalPlayer();
+	m_talents->update( player );
 	win = TheWindowManager->winGetWindowFromId( m_contextParent[ CP_PURCHASE_SCIENCE ], TheNameKeyGenerator->nameToKey( "GeneralsExpPoints.wnd:ProgressBarExperience" ) );
 	if(win)
 	{
@@ -852,6 +855,14 @@ CommandSet::CommandSet(const AsciiString& name) :
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
+void CommandSet::friend_clearCommands()
+{
+	for( Int i = 0; i < MAX_COMMANDS_PER_SET; i++ )
+		m_command[ i ] = nullptr;
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
 const CommandButton* CommandSet::getCommandButton(Int i) const
 {
 	const CommandButton* button;
@@ -947,6 +958,7 @@ ControlBar::ControlBar()
 	m_specialPowerShortcutParent = nullptr;
 	m_specialPowerLayout = nullptr;
 	m_scienceLayout = nullptr;
+	m_talents = NEW ControlBarTalents;
 	m_rightHUDWindow = nullptr;
 	m_rightHUDCameoWindow = nullptr;
 	for( i = 0; i < MAX_RIGHT_HUD_UPGRADE_CAMEOS; i++ )
@@ -998,6 +1010,8 @@ ControlBar::~ControlBar()
 {
 	delete m_spectatorTable;
 	m_spectatorTable = nullptr;
+	delete m_talents;
+	m_talents = nullptr;
 
 	if(m_scienceLayout)
 	{
@@ -1688,9 +1702,21 @@ void ControlBar::onDrawableDeselected( Drawable *draw )
 
 //-------------------------------------------------------------------------------------------------
 
+static Bool isTalentWaiting(const Player *player)
+{
+#if RTS_ZEROHOUR
+	return player->hasTalentWaiting();
+#else
+	return FALSE;
+#endif
+}
+
 const Image *ControlBar::getStarImage()
 {
-	if(m_lastFlashedAtPointValue > ThePlayerList->getLocalPlayer()->getSciencePurchasePoints() || ThePlayerList->getLocalPlayer()->getSciencePurchasePoints() <= 0)
+	// A talent that waits is worth the star as a point is.
+	if(isTalentWaiting(ThePlayerList->getLocalPlayer()))
+		;
+	else if(m_lastFlashedAtPointValue > ThePlayerList->getLocalPlayer()->getSciencePurchasePoints() || ThePlayerList->getLocalPlayer()->getSciencePurchasePoints() <= 0)
 		m_genStarFlash = FALSE;
 	else
 		m_lastFlashedAtPointValue = ThePlayerList->getLocalPlayer()->getSciencePurchasePoints();
@@ -1730,7 +1756,7 @@ void ControlBar::onPlayerRankChanged(const Player *p)
 	if (!p->isLocalPlayer())
 		return;
 
-	if(!(m_lastFlashedAtPointValue > ThePlayerList->getLocalPlayer()->getSciencePurchasePoints()))
+	if(isTalentWaiting(p) || !(m_lastFlashedAtPointValue > ThePlayerList->getLocalPlayer()->getSciencePurchasePoints()))
 	{
 		if(TheTransitionHandler && TheInGameUI->getInputEnabled())
 			TheTransitionHandler->setGroup("ControlBarArrow");
@@ -2062,6 +2088,11 @@ CommandButton *ControlBar::newCommandButtonOverride( CommandButton *buttonToOver
 		if (ini->getLoadType() == INI_LOAD_CREATE_OVERRIDES) {
 			commandSet->markAsOverride();
 		}
+	}
+	else if( ini->getLoadType() == INI_LOAD_MULTIFILE )
+	{
+		// A patch (INI::addAfter) replaces the whole set in place: every pointer to it stays good.
+		commandSet->friend_clearCommands();
 	}
 	else if( ini->getLoadType() != INI_LOAD_CREATE_OVERRIDES )
 	{
@@ -3032,7 +3063,8 @@ void ControlBar::showPurchaseScience()
 		return;
 	//switchToContext(CB_CONTEXT_PURCHASE_SCIENCE, nullptr);
 	m_contextParent[ CP_PURCHASE_SCIENCE ]->winHide(FALSE);
-	if (TheGlobalData->m_animateWindows)
+	// The fade draws the picture of the window over all of it, the strip of the talents too.
+	if (TheGlobalData->m_animateWindows && !m_talents->isShown())
 		TheTransitionHandler->setGroup("GenExpFade");
 		//m_generalsScreenAnimate->registerGameWindow( m_contextParent[ CP_PURCHASE_SCIENCE ], WIN_ANIMATION_SLIDE_TOP, TRUE, 200 );
 
@@ -3061,6 +3093,11 @@ void ControlBar::hidePurchaseScience()
 //				TheTransitionHandler->reverse("GenExpFade");
 //				//m_generalsScreenAnimate->reverseAnimateWindow();
 //		}
+}
+
+Bool ControlBar::purchaseTalent( const GameWindow *control )
+{
+	return m_talents->purchase( control );
 }
 
 void ControlBar::togglePurchaseScience()

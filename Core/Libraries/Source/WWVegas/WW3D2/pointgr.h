@@ -115,6 +115,11 @@ public:
 	unsigned char			Get_Frame_Row_Column_Count_Log2();
 	void						Set_Frame_Row_Column_Count_Log2(unsigned char frccl2);
 
+	// TheSuperHackers @feature tedovichka 29/12/2026 With it, a frame of the array with the bit FRAME_MIRRORED is drawn flipped
+	// left to right, by the quads of a texture of up to 8 by 8 frames.
+	enum { FRAME_MIRRORED = 0x80 };
+	void						Set_Frame_Mirror(bool on) { FrameMirror = on; }
+
 	int						Get_Polygon_Count();
 
 	void						Render(RenderInfoClass &rinfo);
@@ -160,6 +165,7 @@ protected:
 
 	// See comments for Get/Set_Frame_Row_Column_Count_Log2 above
 	unsigned char			FrameRowColumnCountLog2;		// MUST be equal or lesser than 4
+	bool						FrameMirror;
 
 	// These parameters are passed to the GERD:
 	TextureClass*			Texture;

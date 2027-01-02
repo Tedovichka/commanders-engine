@@ -80,6 +80,7 @@ public:
 	BlastInfo m_blastInfo[ MAX_NEUTRON_BLASTS ];		///< blast information
 	Real m_scorchSize;															///< size of scorch mark
 	const FXList *m_fxList;													///< the actual fx list that creates all the visuals.
+	Real m_blastFrontSpeed;													///< BlastFrontSpeed: how fast the ring of a blast travels out from the middle, zero for the whole radius at once
 
 };
 
@@ -100,12 +101,13 @@ public:
 
 protected:
 
-	void doBlast( const BlastInfo *blastInfo );				 ///< do blast
+	void doBlast( const BlastInfo *blastInfo, Real ringOuter = -1.0f, std::vector<ObjectID> *hit = nullptr );				 ///< do blast, or what its ring has reached and not hit yet
 	void doScorchBlast( const BlastInfo *blastInfo );  ///< do a scorch blast ring
 
 	UnsignedInt m_activationFrame;									///< frame we were activated on
 	Bool m_completedBlasts[ MAX_NEUTRON_BLASTS ];		///< blasts indexes we've already done
 	Bool m_completedScorchBlasts[ MAX_NEUTRON_BLASTS ];		///< scorch blast indexes we've already done
 	Bool m_scorchPlaced;														///< TRUE once we've placed the scorch mark
+	std::vector<ObjectID> m_hitObjects[ MAX_NEUTRON_BLASTS ];	///< What the travelling ring of each blast has hit, sorted
 
 };

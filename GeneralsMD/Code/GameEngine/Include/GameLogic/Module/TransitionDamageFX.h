@@ -254,6 +254,13 @@ public:
 																				BodyDamageType oldState,
 																				BodyDamageType newState ) override;
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	/// On a client of the authoritative server, which runs no logic: the particle systems of a new state of the body, which
+	/// are for the eyes only. The server plays the effects and makes the objects. One that comes into sight in that state
+	/// shows only what lasts.
+	void friend_showStateOnClient( BodyDamageType oldState, BodyDamageType newState, Bool cameIntoSight );
+#endif
+
 protected:
 
 	/// we keep a record of attached particle system so we can detach and kill them when we want to

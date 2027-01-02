@@ -146,7 +146,7 @@ WindowMsgHandledType GeneralsExpPointsSystem( GameWindow *window, UnsignedInt ms
 			{
 				TheControlBar->hidePurchaseScience();
 			}
-			else
+			else if (!TheControlBar->purchaseTalent( control ))
 				TheControlBar->processContextSensitiveButtonClick( control, (GadgetGameMessage)msg );
 			break;
 

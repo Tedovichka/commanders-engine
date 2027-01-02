@@ -29,6 +29,7 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/GameRules.h"
 #include "Common/GlobalData.h"
 #include "Common/Xfer.h"
 #include "GameClient/Drawable.h"
@@ -70,6 +71,7 @@ SupplyWarehouseDockUpdateModuleData::SupplyWarehouseDockUpdateModuleData()
 SupplyWarehouseDockUpdate::SupplyWarehouseDockUpdate( Thing *thing, const ModuleData* moduleData ) : DockUpdate( thing, moduleData )
 {
 	m_boxesStored = getSupplyWarehouseDockUpdateModuleData()->m_startingBoxesData;
+	m_nextRegrowFrame = 0;
 }
 
 SupplyWarehouseDockUpdate::~SupplyWarehouseDockUpdate()
@@ -99,6 +101,68 @@ void SupplyWarehouseDockUpdate::friend_setReplicatedBoxes( Int boxes )
 }
 #endif
 
+// ------------------------------------------------------------------------------------------------
+/** The cash buildings that stand close to this pile, whoever owns them. */
+// ------------------------------------------------------------------------------------------------
+Int SupplyWarehouseDockUpdate::countCashBuildingsNear( Real range ) const
+{
+	Object *self = const_cast<Object *>( getObject() );
+	PartitionFilterAlive filterAlive;
+	PartitionFilterSameMapStatus filterMapStatus( self );
+	PartitionFilter *filters[] = { &filterAlive, &filterMapStatus, nullptr };
+	ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange( self, range, FROM_CENTER_2D, filters );
+	MemoryPoolObjectHolder hold( iter );
+
+	Int count = 0;
+	for( Object *obj = iter->first(); obj; obj = iter->next() )
+	{
+		if( obj != self && obj->isKindOf( KINDOF_CASH_GENERATOR )
+				&& !obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) && !obj->testStatus( OBJECT_STATUS_SOLD ) )
+			++count;
+	}
+	return count;
+}
+
+// ------------------------------------------------------------------------------------------------
+/** TheSuperHackers @feature tedovichka 29/12/2026 The rule SupplyLines: a pile that is not full gets a load back every 40
+	* seconds, and sooner with cash buildings near it: one halves the wait, two make it a third. The wait is counted when
+	* the clock starts, so that the search does not run each frame. */
+// ------------------------------------------------------------------------------------------------
+UpdateSleepTime SupplyWarehouseDockUpdate::update()
+{
+	UpdateSleepTime ret = DockUpdate::update();
+	if( !GameRules::has(GameRules::SUPPLY_LINES) )
+		return ret;
+
+	static const UnsignedInt REGROW_FRAMES = 40 * LOGICFRAMES_PER_SECOND;
+	static const Real CASH_BUILDING_RANGE = 250.0f;
+	static const Int REGROW_CASH = 600;
+
+	const Int startingBoxes = getSupplyWarehouseDockUpdateModuleData()->m_startingBoxesData;
+	if( m_boxesStored >= startingBoxes )
+	{
+		m_nextRegrowFrame = 0;
+		return ret;
+	}
+
+	const UnsignedInt now = TheGameLogic->getFrame();
+	if( m_nextRegrowFrame == 0 )
+		m_nextRegrowFrame = now + max<UnsignedInt>( 1, REGROW_FRAMES / ( countCashBuildingsNear( CASH_BUILDING_RANGE ) + 1 ) );
+	if( now < m_nextRegrowFrame )
+		return ret;
+
+	const Int boxValue = TheGlobalData->m_baseValuePerSupplyBox;
+	const Int boxes = boxValue > 0 ? max( 1, REGROW_CASH / boxValue ) : 1;
+	m_boxesStored = min( m_boxesStored + boxes, startingBoxes );
+	m_nextRegrowFrame = 0;
+
+	Drawable *draw = getObject()->getDrawable();
+	if( draw )
+		draw->updateDrawableSupplyStatus( startingBoxes, m_boxesStored );
+
+	return ret;
+}
+
 Bool SupplyWarehouseDockUpdate::action( Object* docker, Object *drone )
 {
 	if( m_boxesStored == 0 )
@@ -124,6 +188,18 @@ Bool SupplyWarehouseDockUpdate::action( Object* docker, Object *drone )
 	SupplyTruckAIInterface *ai = docker->getAIUpdateInterface()->getSupplyTruckAIInterface();
 	if( ai && ai->gainOneBox( m_boxesStored ) )
 	{
+		// TheSuperHackers @feature tedovichka 30/12/2026 The rule SupplyLines: the whole load at once, see SupplyLoad_delay.
+		const Bool wholeLoad = GameRules::has(GameRules::SUPPLY_LINES);
+		while( wholeLoad && m_boxesStored > 0 && ai->getNumberBoxes() < ai->getMaxBoxes() )
+		{
+			--m_boxesStored;
+			if( !ai->gainOneBox( m_boxesStored ) )
+			{
+				++m_boxesStored;
+				break;
+			}
+		}
+
 		if( m_boxesStored == 0 && getSupplyWarehouseDockUpdateModuleData()->m_deleteWhenEmpty )
 		{
 			TheGameLogic->destroyObject( getObject() );
@@ -138,7 +214,7 @@ Bool SupplyWarehouseDockUpdate::action( Object* docker, Object *drone )
 			}
 		}
 
-		return TRUE;
+		return !wholeLoad;
 	}
 	else
 		++m_boxesStored; //take it back, since there was noone to gain the box
@@ -206,13 +282,18 @@ void SupplyWarehouseDockUpdate::crc( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Xfer method
 	* Version Info:
-	* 1: Initial version */
+	* 1: Initial version
+	* 2: TheSuperHackers @feature tedovichka 29/12/2026 When the pile gets its next load back */
 // ------------------------------------------------------------------------------------------------
 void SupplyWarehouseDockUpdate::xfer( Xfer *xfer )
 {
 
 	// version
+#if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
+#else
+	XferVersion currentVersion = 2;
+#endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -221,6 +302,9 @@ void SupplyWarehouseDockUpdate::xfer( Xfer *xfer )
 
 	// boxes stored
 	xfer->xferInt( &m_boxesStored );
+
+	if( version >= 2 )
+		xfer->xferUnsignedInt( &m_nextRegrowFrame );
 
 }
 

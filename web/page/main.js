@@ -801,6 +801,12 @@ function onWorkerMessage(e) {
 			break;
 		setStatus('The game has closed');
 		worker.postMessage({ type: 'save' });
+		// Nothing in the lobby closes the engine: one that does so by itself stopped, and the gate says it instead of
+		// waiting for a start that never comes.
+		if (embedded) {
+			crashed('the game closed by itself');
+			break;
+		}
 		commanders.state = 'quit';
 		fire('quit', {});
 		break;
@@ -1687,8 +1693,9 @@ function storedZip(files) {
 	return new Blob([...parts, ...central, end.buffer], { type: 'application/zip' });
 }
 
-// The version of the page: the commit in its path on the site (/engine/<commit>/), or "dev".
-const pageVersion = (/\/engine\/([0-9a-f]+)\//.exec(location.pathname) || [])[1] || 'dev';
+// The version of the page: the commit in its path on the site (/engine/<commit>/, or /engine/<commit>-<engine>/ for a mod
+// with an engine of its own), or "dev".
+const pageVersion = (/\/engine\/([0-9a-f]+(?:-[a-z0-9]+)?)\//.exec(location.pathname) || [])[1] || 'dev';
 
 function reportProblem(reason, text) {
 	log('A problem the page reports: ' + text, true);
@@ -1850,7 +1857,7 @@ function benchmarkDeviceAverages(lines, from) {
 	let frames = 0, draws = 0, upload = 0, engineMs = 0, gpuFrames = 0, gpuMs = 0, last = from, lastFrames = 0;
 	const rings = { uniforms: 0, records: 0, stream: 0 };
 	for (const [time, text] of lines) {
-		const main = /Frames: ([0-9.]+) per second, the engine ([0-9.]+) ms each.*each frame ([0-9]+) draws.* ([0-9.]+) KB uploaded/.exec(text);
+		const main = /Frames: ([0-9.]+) (?:per|a) second, the engine ([0-9.]+) ms each.*each frame ([0-9]+) draws.* ([0-9.]+) KB uploaded/.exec(text);
 		if (main) {
 			const count = Number(main[1]) * Math.max(0, time - last) / 1000;
 			last = time;
@@ -1988,7 +1995,7 @@ async function modEntries(archives) {
 	if (!archives)
 		return [];
 	if (typeof archives === 'string') {
-		const indexUrl = new URL(archives, location.href);
+		const indexUrl = new URL(archives, document.baseURI);
 		const response = await fetch(indexUrl);
 		if (!response.ok)
 			throw new Error('the index of the mod did not load: ' + response.status);
@@ -2004,8 +2011,8 @@ async function modEntries(archives) {
 			: { name: a.name || baseName(a.url), url: new URL(a.url || a.name, indexUrl).href, size: a.size || sizeOf(a.name || baseName(a.url)) });
 	}
 	return archives.map((a) => typeof a === 'string'
-		? { name: decodeURIComponent(baseName(new URL(a, location.href).pathname)), url: new URL(a, location.href).href }
-		: { name: a.name || baseName(a.url), url: a.url && new URL(a.url, location.href).href, data: a.data, size: a.size || 0 });
+		? { name: decodeURIComponent(baseName(new URL(a, document.baseURI).pathname)), url: new URL(a, document.baseURI).href }
+		: { name: a.name || baseName(a.url), url: a.url && new URL(a.url, document.baseURI).href, data: a.data, size: a.size || 0 });
 }
 
 // Whether an archive of the Community Patch is for all languages or for the one of the game

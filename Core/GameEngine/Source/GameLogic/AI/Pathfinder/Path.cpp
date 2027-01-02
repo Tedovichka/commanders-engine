@@ -933,7 +933,7 @@ void Path::computePointOnPath(
 	Returns the goal position in goalPos.  This is intended for use with flying paths, that go
 	directly to the goal and don't consider obstacles.  jba.
  */
-Real Path::computeFlightDistToGoal( const Coord3D *pos, Coord3D& goalPos )
+Real Path::computeFlightDistToGoal( const Coord3D *pos, Coord3D& goalPos, Real nodeReachedDist )
 {
 	if (m_path == nullptr)
 	{
@@ -976,7 +976,7 @@ Real Path::computeFlightDistToGoal( const Coord3D *pos, Coord3D& goalPos )
 
 		// Dot product is the posToGoal vector projected onto the path vector.
 		Real dotProduct = posToGoalVector.x*pathVector.x	+ posToGoalVector.y*pathVector.y;
-		if (dotProduct>=0) {
+		if (dotProduct>=nodeReachedDist) {
 			distance += dotProduct;
 			useNext = false;
 		}	else if (useNext) {
@@ -987,4 +987,45 @@ Real Path::computeFlightDistToGoal( const Coord3D *pos, Coord3D& goalPos )
 	}
 	return distance;
 
+}
+
+//-----------------------------------------------------------------------------------
+Real Path::computeFlightRouteLeft( const Coord3D *pos, Real *bendDist, Real *bendCos ) const
+{
+	// A rounded corner is many small bends: the one to brake for is the whole turn within this far past the next node.
+	const Real BEND_LOOK = 4.0f * PATHFIND_CELL_SIZE_F;
+
+	*bendDist = 0.0f;
+	*bendCos = 1.0f;
+	const PathNode *curNode = m_cpopRecentStart != nullptr ? m_cpopRecentStart : m_path;
+	const PathNode *nextNode = curNode != nullptr ? curNode->getNextOptimized() : nullptr;
+	if (nextNode == nullptr)
+		return 0.0f;
+
+	Coord2D dir;
+	dir.x = nextNode->getPosition()->x - curNode->getPosition()->x;
+	dir.y = nextNode->getPosition()->y - curNode->getPosition()->y;
+	dir.normalize();
+	const Real toNext = max(0.0f, (nextNode->getPosition()->x - pos->x) * dir.x + (nextNode->getPosition()->y - pos->y) * dir.y);
+	Real left = toNext;
+	for (const PathNode *node = nextNode; (nextNode = node->getNextOptimized()) != nullptr; node = nextNode)
+	{
+		Coord2D out;
+		out.x = nextNode->getPosition()->x - node->getPosition()->x;
+		out.y = nextNode->getPosition()->y - node->getPosition()->y;
+		const Real length = out.length();
+		if (length <= 0.0f)
+			continue;
+		if (left - toNext < BEND_LOOK)
+		{
+			const Real turnCos = (dir.x * out.x + dir.y * out.y) / length;
+			if (turnCos < *bendCos)
+			{
+				*bendCos = turnCos;
+				*bendDist = toNext;
+			}
+		}
+		left += length;
+	}
+	return left;
 }

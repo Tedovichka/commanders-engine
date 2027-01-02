@@ -92,6 +92,12 @@ public:
 	Int getTotalTechBuildingsCaptured() { return m_totalTechBuildingsCaptured; }
 	Int getTotalFactionBuildingsCaptured() { return m_totalFactionBuildingsCaptured; }
 	Int getTotalObjectsBuilt( const ThingTemplate *pTemplate ); // get a count of objects built matching a specific thing template
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	/// TheSuperHackers @feature tedovichka 29/12/2026 What the units cost that the player lost, and those that he destroyed, without the
+	/// structures, for the record of the match (MatchRecorder).
+	Int getUnitValueLost() const;
+	Int getUnitValueDestroyed() const;
+#endif
 
 	// for battle honor calculation.  done once at the end of each online game
 	Int getTotalUnitsBuilt( KindOfMaskType validMask, KindOfMaskType invalidMask );
@@ -126,6 +132,9 @@ private:
 	ObjectCountMap m_objectsLost;				///< how many and what kinds of objects did we loose
 	ObjectCountMap m_objectsCaptured;
 	void xferObjectCountMap( Xfer *xfer, ObjectCountMap *map );
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	static Int unitValueOf( const ObjectCountMap &map, Int ownerIndex );
+#endif
 
 };
 

@@ -610,6 +610,12 @@ public:
 		MSG_SET_QUEUE_LOCK,													///< Turn the lock of the queue of the selected producers on or off (a Bool)
 		MSG_DO_GARRISON_EVENLY,											///< The selected infantry garrisons the buildings around a location, evenly
 
+		// The orders of the rule ExtraOrders (GameRules.h), under the names that the client of Zero Hour Reforged has for them.
+		MSG_SET_STANCE,															///< The stance of the selected units: 1 goes after what it sees, 0 stays (an Int)
+		MSG_SET_REPEAT_UNIT,												///< A producer builds a unit again and again (Int template, ObjectID producer, Bool)
+		MSG_TRANSFER_MONEY,													///< Money to an ally (Int player index, Int amount)
+		MSG_PLACE_SIGNAL,														///< A signal that the allies see (Location, Int kind[, ObjectID on it])
+
 		MSG_BEGIN_DEBUG_NETWORK_MESSAGES = 1900,		///< network messages that exist only in debug/internal builds. all grouped separately.
 
 #if defined(RTS_DEBUG) || defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)

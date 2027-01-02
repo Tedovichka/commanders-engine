@@ -43,9 +43,80 @@ ExperienceTracker::ExperienceTracker(Object *parent) :
 	m_currentLevel(LEVEL_REGULAR),
 	m_experienceSink(INVALID_ID),
 	m_experienceScalar( 1.0f ),
-	m_currentExperience(0)
+	m_currentExperience(0),
+	m_healCarry(0.0f)
 {
+	for( Int i = 0; i < DAMAGER_COUNT; ++i )
+	{
+		m_damagers[i].id = INVALID_ID;
+		m_damagers[i].damage = 0;
+		m_damagers[i].frame = 0;
+	}
 	resetTrainable();
+}
+
+//-------------------------------------------------------------------------------------------------
+Int ExperienceTracker::liveDamage( Int i ) const
+{
+	const UnsignedInt WINDOW_FRAMES = 10 * LOGICFRAMES_PER_SECOND;
+	const KillXPDamager &damager = m_damagers[i];
+	return damager.id == INVALID_ID || TheGameLogic->getFrame() - damager.frame > WINDOW_FRAMES ? 0 : damager.damage;
+}
+
+//-------------------------------------------------------------------------------------------------
+void ExperienceTracker::recordDamage( ObjectID source, Int damage )
+{
+	Int pick = -1;
+	for( Int i = 0; i < DAMAGER_COUNT && pick < 0; ++i )
+		if( m_damagers[i].id == source )
+			pick = i;
+
+	if( pick < 0 )
+	{
+		// a new one takes the place of the weakest: the least damage of late, then the oldest hit
+		pick = 0;
+		for( Int i = 1; i < DAMAGER_COUNT; ++i )
+		{
+			const Int a = liveDamage( i ), b = liveDamage( pick );
+			if( a < b || ( a == b && m_damagers[i].frame < m_damagers[pick].frame ) )
+				pick = i;
+		}
+		m_damagers[pick].id = source;
+		m_damagers[pick].damage = 0;
+	}
+	else if( liveDamage( pick ) == 0 )
+		m_damagers[pick].damage = 0;
+
+	m_damagers[pick].damage += damage;
+	m_damagers[pick].frame = TheGameLogic->getFrame();
+}
+
+//-------------------------------------------------------------------------------------------------
+Int ExperienceTracker::splitKill( Int total, Int shares[DAMAGER_COUNT] ) const
+{
+	const Int KILLING_BLOW_PERCENT = 25;
+	Int sum = 0;
+	for( Int i = 0; i < DAMAGER_COUNT; ++i )
+		sum += liveDamage( i );
+
+	const Int byDamage = total - total * KILLING_BLOW_PERCENT / 100;
+	Int left = total;
+	for( Int i = 0; i < DAMAGER_COUNT; ++i )
+	{
+		shares[i] = sum != 0 ? (Int)( (Int64)byDamage * liveDamage( i ) / sum ) : 0;
+		left -= shares[i];
+	}
+	return left;
+}
+
+//-------------------------------------------------------------------------------------------------
+Int ExperienceTracker::accrueHealExperience( Int value, Real restored, Real maxHealth )
+{
+	const Real HEAL_SHARE = 0.5f;	// of a kill, for the whole health
+	m_healCarry += value * HEAL_SHARE * restored / maxHealth;
+	const Int points = REAL_TO_INT_FLOOR( m_healCarry );
+	m_healCarry -= points;
+	return points;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -259,6 +330,7 @@ void ExperienceTracker::crc( Xfer *xfer )
 	* Version Info:
 	* 1: Initial version
 	* 2: TheSuperHackers @tweak Serialize m_isTrainable
+	* 3: TheSuperHackers @feature Who hit it lately and what its heals earned, for the rule BattleRules
 	*/
 // ----------------------------------------------------------------------------
 void ExperienceTracker::xfer( Xfer *xfer )
@@ -268,7 +340,7 @@ void ExperienceTracker::xfer( Xfer *xfer )
 #if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
 #else
-	XferVersion currentVersion = 2;
+	XferVersion currentVersion = 3;
 #endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
@@ -290,6 +362,17 @@ void ExperienceTracker::xfer( Xfer *xfer )
 
 	if (version >= 2)
 		xfer->xferBool(&m_isTrainable);
+
+	if (version >= 3)
+	{
+		for( Int i = 0; i < DAMAGER_COUNT; ++i )
+		{
+			xfer->xferObjectID( &m_damagers[i].id );
+			xfer->xferInt( &m_damagers[i].damage );
+			xfer->xferUnsignedInt( &m_damagers[i].frame );
+		}
+		xfer->xferReal( &m_healCarry );
+	}
 }
 
 //-----------------------------------------------------------------------------

@@ -80,6 +80,9 @@ public:
 	SubObjectsUpgrade( Thing *thing, const ModuleData* moduleData );
 	// virtual destructor prototype defined by MemoryPoolObject
 
+	/// Shows and hides the parts, whatever upgrades the object has: a client of the server knows only those of its own units.
+	void friend_showParts();
+
 protected:
 	virtual void upgradeImplementation( ) override; ///< Here's the actual work of Upgrading
 	virtual Bool isSubObjectsUpgrade() override { return true; }

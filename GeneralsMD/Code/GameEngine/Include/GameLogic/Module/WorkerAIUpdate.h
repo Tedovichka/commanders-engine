@@ -252,7 +252,9 @@ protected:
 
 // Supply Truck data
 	Int m_numberBoxes;
+	UnsignedInt m_loadEndFrame;	///< The rule SupplyLines: when its last load was done, 0 for never
 	ObjectID									m_preferredDock;			///< Instead of searching, try this one first
+	ObjectID									m_dockBeforeBuilding;	///< The rule SupplyLines: the dock it left to build, INVALID_ID for none
 	Bool m_forcePending; // To prevent a function from doing a setState, forceWanting will latch into here until serviced.
 	Bool m_isRebuild;	// is our current construction task a rebuild?
 	Bool m_forcedBusyPending;	// A supply truck can't tell the difference between Idle since

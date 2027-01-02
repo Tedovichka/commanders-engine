@@ -90,6 +90,7 @@ public:
 
 	virtual ProjectileUpdateInterface* getProjectileUpdateInterface() override { return this; }
 	virtual void projectileFireAtObjectOrPosition( const Object *victim, const Coord3D *victimPos, const WeaponTemplate *detWeap, const ParticleSystemTemplate* exhaustSysOverride ) override;
+	virtual void projectileLeadVictim( const Object *victim ) override;
 	virtual void projectileLaunchAtObjectOrPosition(const Object *victim, const Coord3D* victimPos, const Object *launcher, WeaponSlotType wslot, Int specificBarrelToUse, const WeaponTemplate* detWeap, const ParticleSystemTemplate* exhaustSysOverride) override;
 	virtual Bool projectileHandleCollision( Object *other ) override;
 	virtual Bool projectileIgnoresProjectilesOfFriends() const override;
@@ -129,6 +130,8 @@ private:
 	Bool									m_isArmed;								///< if true, missile will explode on contact
 	Bool									m_noDamage;								///< if true, missile will not cause damage when it detonates. (Used for flares).
 	Bool									m_isJammed;								///< No target, just shooting at a scattered position
+	Bool									m_isSpent;								///< With the rule ShotFlight: its target went in the air, so it coasts to the ground
+	Coord3D								m_aimOffset;							///< With the rule ShotFlight: the shot's point on its victim, turned with it
 
 	void doPrelaunchState();
 	void doLaunchState();
@@ -139,6 +142,7 @@ private:
 	void doDeadState();
 
 	void airborneTargetGone();											///< My airborne target has died, so I have to do something cool to make up for that
+	void updateChaseOffset();												///< With the rule ShotFlight: where beside its goal it steers in this frame
 
 	void tossExhaust();
 	void switchToState(MissileStateType s);

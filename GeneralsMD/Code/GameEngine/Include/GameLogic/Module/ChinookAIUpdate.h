@@ -94,10 +94,21 @@ public:
 	virtual Bool isAllowedToAdjustDestination() const override;
 	virtual ObjectID getBuildingToNotPathAround() const override;
 
+	/// TheSuperHackers @bugfix tedovichka 29/12/2026 The dust of the rotors near the ground, on a client of the server,
+	/// which does not know the flight status: a Chinook that flies on its way is high above the ground.
+	void friend_washOnClient();
+
+	/// TheSuperHackers @bugfix tedovichka 30/12/2026 The ropes of a combat drop are drawables with no object, which the state
+	/// of the drop makes: the server tells whether they are out, and the client lets them down and drops them itself.
+	Bool friend_areRopesOut() const { return m_flightStatus == CHINOOK_DOING_COMBAT_DROP; }
+	void friend_setRopesOnClient( Bool out );
+	void friend_moveRopesOnClient();
+
 	// this is present for subclasses (eg, Chinook) to override, to
 	// prevent supply-ferry behavior in some cases (eg, when toting passengers)
 	virtual Bool isAvailableForSupplying() const override;
 	virtual Bool isCurrentlyFerryingSupplies() const override;
+	virtual void setForceWantingState( Bool v ) override;
 
 	virtual Bool isIdle() const override;
 
@@ -136,4 +147,14 @@ private:
 	ObjectID								m_airfieldForHealing;
 	Coord3D									m_originalPos;
 	Bool										m_hasPendingCommand;
+
+	struct ClientRope
+	{
+		DrawableID						rope;
+		Coord3D								bone;			///< Where it hangs, on the model
+		Real									speed;
+		Real									length;
+		Real									lengthMax;
+	};
+	std::vector<ClientRope>	m_clientRopes;
 };

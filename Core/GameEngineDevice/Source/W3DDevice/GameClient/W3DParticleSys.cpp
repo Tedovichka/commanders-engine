@@ -52,6 +52,7 @@ W3DParticleSystemManager::W3DParticleSystemManager()
 	m_drawsInWalk = TRUE;
 	m_batchParticleAlignment = ParticleSystemInfo::PARTICLE_ALIGNMENT_BILLBOARD;
 	m_batchShaderType = ParticleSystemInfo::INVALID_SHADER;
+	m_batchFlipbookGridLog2 = 0;
 
 	m_pointGroup = nullptr;
 	m_streakLine = nullptr;
@@ -60,6 +61,7 @@ W3DParticleSystemManager::W3DParticleSystemManager()
 	m_RGBABuffer = nullptr;
 	m_sizeBuffer = nullptr;
 	m_angleBuffer = nullptr;
+	m_frameBuffer = nullptr;
 	m_readyToRender = false;
 
 	m_onScreenParticleCount = 0;
@@ -73,6 +75,7 @@ W3DParticleSystemManager::W3DParticleSystemManager()
 	m_RGBABuffer = NEW_REF( ShareBufferClass<Vector4>, (MAX_POINTS_PER_GROUP, "W3DParticleSystemManager::m_RGBABuffer") );
 	m_sizeBuffer = NEW_REF( ShareBufferClass<float>, (MAX_POINTS_PER_GROUP, "W3DParticleSystemManager::m_sizeBuffer") );
 	m_angleBuffer = NEW_REF( ShareBufferClass<uint8>, (MAX_POINTS_PER_GROUP, "W3DParticleSystemManager::m_angleBuffer") );
+	m_frameBuffer = NEW_REF( ShareBufferClass<uint8>, (MAX_POINTS_PER_GROUP, "W3DParticleSystemManager::m_frameBuffer") );
 }
 
 W3DParticleSystemManager::~W3DParticleSystemManager()
@@ -93,6 +96,7 @@ W3DParticleSystemManager::~W3DParticleSystemManager()
 	REF_PTR_RELEASE(m_RGBABuffer);
 	REF_PTR_RELEASE(m_sizeBuffer);
 	REF_PTR_RELEASE(m_angleBuffer);
+	REF_PTR_RELEASE(m_frameBuffer);
 }
 
 /**
@@ -124,6 +128,7 @@ struct VisibleParticle
 	Real red, green, blue, alpha;
 	unsigned int personality;
 	uint8 angle;
+	uint8 frame;
 };
 }
 
@@ -173,6 +178,13 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 	// Number of particles/points being rendered.
 	UnsignedInt pointCount = 0;
 
+	// The place of the light is the way it shines: the sun stands on the other side.
+	const Matrix3D &cameraTransform = rinfo.Camera.Get_Transform();
+	const Vector3 cameraRight = cameraTransform.Get_X_Vector();
+	const Vector3 towardsCamera = cameraTransform.Get_Z_Vector();
+	const Coord3D &sunShines = TheGlobalData->m_terrainLightPos[0];
+	Particle::noteSunOnRight(cameraRight.X * sunShines.x + cameraRight.Y * sunShines.y + cameraRight.Z * sunShines.z < 0.0f);
+
 	// TheSuperHackers @performance tedovichka 17/11/2026 The systems that have particles, in the order of the list of all
 	// of them: four systems of five of a battle have none, and were read from memory in every frame to find that out.
 	const Real moveBy = takeDrawTimeScale();
@@ -199,6 +211,9 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		// walks were 3.8% of the engine's thread in a battle).
 		static std::vector<VisibleParticle> visible;
 		visible.clear();
+		const UnsignedInt flipbookGridLog2 = sys->getTemplate()->getFlipbookGridLog2();
+		const Bool flipbookTurns = flipbookGridLog2 != 0 && sys->isUsingParticles()
+			&& (sys->getShaderType() == ParticleSystemInfo::ALPHA || sys->getShaderType() == ParticleSystemInfo::ADDITIVE);
 		for (Particle* vp = sys->getFirstParticle(); vp; vp = vp->m_systemNext)
 		{
 			if (moves)
@@ -228,6 +243,43 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			seen.alpha = vp->getAlpha();
 			seen.angle = (uint8)(vp->getAngle() * 255.0f / (2.0f * PI));
 			seen.personality = vp->getPersonality();
+			seen.frame = 0;
+			if (flipbookGridLog2 != 0)
+			{
+				// TheSuperHackers @feature tedovichka 29/12/2026 A flipbook turns from a picture into the next: the next one is
+				// drawn over the first, with weights that leave the particle as thick as it is.
+				const Particle::FlipbookMoment moment = vp->getFlipbookMoment();
+				const uint8 mirrored = vp->isFlipbookMirrored() && flipbookGridLog2 < 4 ? static_cast<uint8>(PointGroupClass::FRAME_MIRRORED) : 0;
+				seen.frame = moment.frame | mirrored;
+				if (flipbookTurns && moment.next != moment.frame && moment.turned > 0.95f)
+					seen.frame = moment.next | mirrored;
+				else if (flipbookTurns && moment.next != moment.frame && moment.turned > 0.05f)
+				{
+					VisibleParticle next = seen;
+					next.frame = moment.next | mirrored;
+					// the sort by depth is to leave it over the first
+					next.x += towardsCamera.X * 0.05f;
+					next.y += towardsCamera.Y * 0.05f;
+					next.z += towardsCamera.Z * 0.05f;
+					if (sys->getShaderType() == ParticleSystemInfo::ADDITIVE)
+					{
+						const Real left = 1.0f - moment.turned;
+						seen.red *= left;
+						seen.green *= left;
+						seen.blue *= left;
+						next.red *= moment.turned;
+						next.green *= moment.turned;
+						next.blue *= moment.turned;
+					}
+					else
+					{
+						next.alpha = seen.alpha * moment.turned;
+						seen.alpha = seen.alpha * (1.0f - moment.turned) / (1.0f - next.alpha);
+					}
+					visible.push_back(seen);
+					seen = next;
+				}
+			}
 			visible.push_back(seen);
 		}
 
@@ -281,6 +333,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		Real *sizeArray = m_sizeBuffer->Get_Array();
 		Vector4 *RGBAArray = m_RGBABuffer->Get_Array();
 		uint8 *angleArray = m_angleBuffer->Get_Array();
+		uint8 *frameArray = m_frameBuffer->Get_Array();
 		const Int fieldParticle = ( sys->getPriority() == AREA_EFFECT && sys->isFieldParticle() );
 
 		//set-up all the per-particle
@@ -305,6 +358,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			RGBAArray[pointCount].W = seen.alpha;
 
 			angleArray[pointCount] = seen.angle;
+			frameArray[pointCount] = seen.frame;
 
 			if (++pointCount == MAX_POINTS_PER_GROUP)
 			{
@@ -406,11 +460,12 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 
 			/// @todo Use both QUADS and TRIS for particles
 			m_pointGroup->Set_Point_Mode( PointGroupClass::QUADS );
-			m_pointGroup->Set_Arrays( m_posBuffer, m_RGBABuffer, nullptr, m_sizeBuffer, m_angleBuffer, nullptr, pointCount );
+			m_pointGroup->Set_Arrays( m_posBuffer, m_RGBABuffer, nullptr, m_sizeBuffer, m_angleBuffer,
+				flipbookGridLog2 != 0 ? m_frameBuffer : nullptr, pointCount );
+			m_pointGroup->Set_Frame_Row_Column_Count_Log2( static_cast<unsigned char>( flipbookGridLog2 ) );
+			m_pointGroup->Set_Frame_Mirror( true );
 			m_pointGroup->Set_Billboard(sys->getParticleAlignment() == ParticleSystemInfo::PARTICLE_ALIGNMENT_BILLBOARD);
 
-			/// @todo Support animated texture particles
-			/// @todo lorenzen sez: unimplemented code wastes cpu cycles
 			m_pointGroup->Set_Point_Frame( 0 );
 
 			m_pointGroup->RenderVolumeParticle( rinfo, volumeParticleDepth);
@@ -464,6 +519,7 @@ Bool W3DParticleSystemManager::finishedBatch(const ParticleSystem& system, const
 {
 	return texture.Peek() != m_batchTexture.Peek() ||
 		system.getShaderType() != m_batchShaderType ||
+		system.getTemplate()->getFlipbookGridLog2() != m_batchFlipbookGridLog2 ||
 		system.getParticleAlignment() != m_batchParticleAlignment;
 }
 
@@ -471,6 +527,7 @@ void W3DParticleSystemManager::initializeBatch(const ParticleSystem& system, con
 {
 	m_batchTexture = texture;
 	m_batchShaderType = system.getShaderType();
+	m_batchFlipbookGridLog2 = system.getTemplate()->getFlipbookGridLog2();
 	m_batchParticleAlignment = system.getParticleAlignment();
 }
 
@@ -509,7 +566,10 @@ void W3DParticleSystemManager::flushParticleBatch(RenderInfoClass& rinfo, Unsign
 			m_pointGroup->Set_Shader(shader);
 			m_pointGroup->Set_Flag(PointGroupClass::TRANSFORM, true);
 			m_pointGroup->Set_Point_Mode(PointGroupClass::QUADS);
-			m_pointGroup->Set_Arrays(m_posBuffer, m_RGBABuffer, nullptr, m_sizeBuffer, m_angleBuffer, nullptr, pointCount);
+			m_pointGroup->Set_Arrays(m_posBuffer, m_RGBABuffer, nullptr, m_sizeBuffer, m_angleBuffer,
+				m_batchFlipbookGridLog2 != 0 ? m_frameBuffer : nullptr, pointCount);
+			m_pointGroup->Set_Frame_Row_Column_Count_Log2(static_cast<unsigned char>(m_batchFlipbookGridLog2));
+			m_pointGroup->Set_Frame_Mirror(true);
 			m_pointGroup->Set_Billboard(m_batchParticleAlignment == ParticleSystemInfo::PARTICLE_ALIGNMENT_BILLBOARD);
 			m_pointGroup->Set_Point_Frame(0);
 			m_pointGroup->Render(rinfo);
@@ -521,4 +581,5 @@ void W3DParticleSystemManager::flushParticleBatch(RenderInfoClass& rinfo, Unsign
 	m_batchTexture.Clear();
 	m_batchParticleAlignment = ParticleSystemInfo::PARTICLE_ALIGNMENT_BILLBOARD;
 	m_batchShaderType = ParticleSystemInfo::INVALID_SHADER;
+	m_batchFlipbookGridLog2 = 0;
 }

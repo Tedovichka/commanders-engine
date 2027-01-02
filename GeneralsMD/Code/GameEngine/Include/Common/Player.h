@@ -677,6 +677,8 @@ public:
 
 	// fills an AIGroup object that is the currently selected group.
 	void getCurrentSelectionAsAIGroup(AIGroup *group);
+	/// Whether the object is in the selection of the player as the game logic knows it, from the player's messages.
+	Bool hasSelected(const Object *object) const;
 
 	// sets the currently selected group to be the given AIGroup
 	void setCurrentlySelectedAIGroup(AIGroup *group);
@@ -774,6 +776,10 @@ public:
 
 	/** return true attemptToPurchaseScience() would succeed for this science. */
 	Bool isCapableOfPurchasingScience(ScienceType science) const;
+
+	// The talents of the player's general (Science.h).
+	Bool isTalent(ScienceType science) const;
+	Bool hasTalentWaiting() const; ///< One of them can be picked now
 
 protected:
 
@@ -885,3 +891,10 @@ private:
 	Bool									m_isPlayerDead;
 	Bool									m_logicalRetaliationModeEnabled;
 };
+
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+/// TheSuperHackers @feature tedovichka 29/12/2026 Set on the authoritative server: a player finished a unit or a structure, but
+/// not one that comes back by itself.
+typedef void (*ObjectBuiltRecorder)( const Player *player, const Object *object );
+extern ObjectBuiltRecorder TheObjectBuiltRecorder;
+#endif

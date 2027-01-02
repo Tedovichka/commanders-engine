@@ -622,7 +622,7 @@ void SlavedUpdate::setRepairState( RepairStates repairState )
 				if( !data->m_weldingSysName.isEmpty() )
 				{
 					const ParticleSystemTemplate *tmp = TheParticleSystemManager->findTemplate( data->m_weldingSysName );
-					ParticleSystem *weldingSys = TheParticleSystemManager->createParticleSystem(tmp);
+					ParticleSystem *weldingSys = TheParticleSystemManager->createLogicParticleSystem(tmp);
 					if( weldingSys )
 					{
 						Coord3D pos;

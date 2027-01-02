@@ -183,6 +183,7 @@ public:
 	virtual Bool isSpecialPower() const override { return false; }
 	virtual Bool isActive() const override { return m_active; }
 	virtual Bool doesSpecialPowerHaveOverridableDestinationActive() const override { return false; } //Is it active now?
+	virtual ObjectID getCaptureTarget() const override;
 	virtual Bool doesSpecialPowerHaveOverridableDestination() const override { return false; }	//Does it have it, even if it's not active?
 	virtual void setSpecialPowerOverridableDestination( const Coord3D *loc ) override {}
 	virtual Bool isPowerCurrentlyInUse( const CommandButton *command = nullptr ) const override;
@@ -201,6 +202,28 @@ public:
 	// TheSuperHackers @feature tedovichka 02/11/2026 The client of the authoritative server takes the number of the objects placed,
 	// like the charges of Colonel Burton, from the server: the button that detonates them needs it.
 	void friend_setReplicatedSpecialObjectCount( UnsignedInt count ) { m_specialObjectEntries = count; }
+	// TheSuperHackers @bugfix tedovichka 30/12/2026 The same with the ability that the unit is using.
+	static const Int LAST_REPLICATED_STEP = 4;	///< STATE_UNPACKED
+	const SpecialPowerTemplate *friend_getPower() const { return getSpecialAbilityUpdateModuleData()->m_specialPowerTemplate; }
+	Bool friend_getUse( UnsignedInt &target, Int &packing, Bool &inReach ) const
+	{
+		target = static_cast<UnsignedInt>(m_targetID);
+		packing = m_packingState;
+		inReach = m_withinStartAbilityRange;
+		return m_active || m_packingState != STATE_NONE;
+	}
+	/// Returns whether anything changed.
+	Bool friend_setReplicatedUse( Bool inUse, UnsignedInt target, Int packing, Bool inReach )
+	{
+		const PackingState step = inUse ? static_cast<PackingState>(packing) : STATE_NONE;
+		const Bool changed = m_active != inUse || m_packingState != step || m_withinStartAbilityRange != (inUse && inReach);
+		m_active = inUse;
+		m_packingState = step;
+		m_withinStartAbilityRange = inUse && inReach;
+		if( inUse )
+			m_targetID = static_cast<ObjectID>(target);
+		return changed;
+	}
 #endif
 	Object* findSpecialObjectWithProducerID( const Object *target );
 	SpecialPowerType getSpecialPowerType() const;

@@ -55,6 +55,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <list>
+#include <optional>
 
 
 bool SortingRendererClass::_EnableTriangleDraw=true;
@@ -757,7 +758,49 @@ struct SortingFlushContext
 	float ambient[3];
 	D3DMATRIX projection;
 	bool cull_clockwise;
+	// The pool has more vertices than 16-bit indices reach: the triangles keep the indices of their own node.
+	bool split;
 };
+
+// TheSuperHackers @bugfix tedovichka 31/12/2026 A flush with more vertices than 16-bit indices reach was written past
+// the end of its vertex buffer: the count of the buffer is 16 bits too, and the buffer was made too small. Such a pool
+// is made in memory and drawn in pieces, in the same order of depth, each with a vertex buffer of its own.
+static const unsigned MAX_INDEXED_VERTICES = 65535;
+static std::vector<VertexFormatXYZNDUV2> split_vertices;	// of all the nodes of the pool, by the places of the nodes
+static std::vector<unsigned> piece_vertices;	// of those the ones that the piece uses, in the order of its first use
+static std::vector<ShortVectorIStruct> piece_triangles;	// their indices among those
+
+// The next piece, from the first of these triangles on: as many as fit into one vertex buffer and one index buffer.
+static unsigned Take_Pool_Piece(const TempIndexStruct* tis, unsigned count, const SortingPlaceStruct* places)
+{
+	const unsigned short unused = 0xFFFF;
+	static std::vector<unsigned short> piece_index;	// of each vertex of the pool in the piece
+	if (piece_index.size() < split_vertices.size())
+		piece_index.resize(split_vertices.size(), unused);
+	piece_vertices.clear();
+	piece_triangles.clear();
+	auto index_of = [&](unsigned vertex) -> unsigned short {
+		if (piece_index[vertex] == unused) {
+			piece_index[vertex] = (unsigned short)piece_vertices.size();
+			piece_vertices.push_back(vertex);
+		}
+		return piece_index[vertex];
+	};
+	count = std::min<unsigned>(count, MAX_INDEXED_VERTICES / 3);
+	unsigned taken = 0;
+	while (taken < count && piece_vertices.size() + 3 <= MAX_INDEXED_VERTICES) {
+		const TempIndexStruct& triangle = tis[taken++];
+		const unsigned first = places[triangle.idx].vertex;
+		ShortVectorIStruct tri;
+		tri.i = index_of(first + triangle.tri.i);
+		tri.j = index_of(first + triangle.tri.j);
+		tri.k = index_of(first + triangle.tri.k);
+		piece_triangles.push_back(tri);
+	}
+	for (unsigned vertex : piece_vertices)
+		piece_index[vertex] = unused;
+	return taken;
+}
 
 void SortingRendererClass::Flush_Sorting_Node(int index, void * context)
 {
@@ -795,6 +838,7 @@ void SortingRendererClass::Flush_Sorting_Node(int index, void * context)
 	WWASSERT(indices);
 	indices+=state->start_index;
 	indices+=state->sorting_state.iba_offset;
+	const unsigned first_index = c.split ? 0 : c.places[node_id].vertex;
 
 	if (mtx[0][2] == 0.0f && mtx[1][2] == 0.0f && mtx[3][2] == 0.0f && mtx[2][2] == 1.0f) {
 		// The common case for particle systems.
@@ -811,9 +855,9 @@ void SortingRendererClass::Flush_Sorting_Node(int index, void * context)
 			unsigned array_index=i+c.places[node_id].polygon;
 			WWASSERT(array_index<overlapping_polygon_count);
 			TempIndexStruct *tis_ptr = c.tis + array_index;
-			tis_ptr->tri.i = idx1 + c.places[node_id].vertex;
-			tis_ptr->tri.j = idx2 + c.places[node_id].vertex;
-			tis_ptr->tri.k = idx3 + c.places[node_id].vertex;
+			tis_ptr->tri.i = idx1 + first_index;
+			tis_ptr->tri.j = idx2 + first_index;
+			tis_ptr->tri.k = idx3 + first_index;
 			tis_ptr->idx = node_id;
 			tis_ptr->z = (v1->z + v2->z + v3->z)/3.0f;
 			DEBUG_ASSERTCRASH((! _isnan(tis_ptr->z) && _finite(tis_ptr->z)), ("Triangle has invalid center"));
@@ -832,9 +876,9 @@ void SortingRendererClass::Flush_Sorting_Node(int index, void * context)
 			unsigned array_index=i+c.places[node_id].polygon;
 			WWASSERT(array_index<overlapping_polygon_count);
 			TempIndexStruct *tis_ptr = c.tis + array_index;
-			tis_ptr->tri.i = idx1 + c.places[node_id].vertex;
-			tis_ptr->tri.j = idx2 + c.places[node_id].vertex;
-			tis_ptr->tri.k = idx3 + c.places[node_id].vertex;
+			tis_ptr->tri.i = idx1 + first_index;
+			tis_ptr->tri.j = idx2 + first_index;
+			tis_ptr->tri.k = idx3 + first_index;
 			tis_ptr->idx = node_id;
 			tis_ptr->z = (mtx[0][2]*(v1->x + v2->x + v3->x) +
 										mtx[1][2]*(v1->y + v2->y + v3->y) +
@@ -846,9 +890,10 @@ void SortingRendererClass::Flush_Sorting_Node(int index, void * context)
 	// The draw of sprites culls nothing: the triangles of a sprite that Direct3D would cull lose their area here. The
 	// particles face the camera, as their quads are made.
 	if (sprite != nullptr && sprite->cull && sprite->kind == POOL_LIT) {
+		const VertexFormatXYZNDUV2* verts = placed_verts - first_index;
 		for (int i=0;i<state->polygon_count;++i) {
 			TempIndexStruct *tis_ptr = c.tis + i + c.places[node_id].polygon;
-			if (Pool_Culled(c.dest_verts[tis_ptr->tri.i], c.dest_verts[tis_ptr->tri.j], c.dest_verts[tis_ptr->tri.k], c.projection, c.cull_clockwise)) {
+			if (Pool_Culled(verts[tis_ptr->tri.i], verts[tis_ptr->tri.j], verts[tis_ptr->tri.k], c.projection, c.cull_clockwise)) {
 				tis_ptr->tri.j = tis_ptr->tri.i;
 				tis_ptr->tri.k = tis_ptr->tri.i;
 			}
@@ -866,12 +911,13 @@ void SortingRendererClass::Flush_Sorting_Pool()
 	// Fill dynamic index buffer with sorting index buffer vertices
 	TempIndexStruct* tis=Get_Temp_Index_Array(overlapping_polygon_count);
 
+	const bool split = overlapping_vertex_count > MAX_INDEXED_VERTICES;
 	unsigned vertexAllocCount = overlapping_vertex_count;
 	if (DynamicVBAccessClass::Get_Default_Vertex_Count() < DEFAULT_SORTING_VERTEX_COUNT)
 		vertexAllocCount = DEFAULT_SORTING_VERTEX_COUNT;	//make sure that we force the DX8 dynamic vertex buffer to maximum size
 	if (overlapping_vertex_count > vertexAllocCount)
 		vertexAllocCount = overlapping_vertex_count;
-	WWASSERT(DEFAULT_SORTING_VERTEX_COUNT == 1 || vertexAllocCount <= DEFAULT_SORTING_VERTEX_COUNT);
+	WWASSERT(split || DEFAULT_SORTING_VERTEX_COUNT == 1 || vertexAllocCount <= DEFAULT_SORTING_VERTEX_COUNT);
 	// TheSuperHackers @feature tedovichka 16/11/2026 The modern renderer: which nodes are sprites, and the slots of
 	// their textures, when the device draws sprites.
 	const bool sprites = DX8Modern::Enabled(DX8Modern::FEATURE_SPRITES);
@@ -887,15 +933,23 @@ void SortingRendererClass::Flush_Sorting_Pool()
 	stats.poolNodes += overlapping_node_count;
 	stats.poolPolygons += overlapping_polygon_count;
 
-	DynamicVBAccessClass dyn_vb_access(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,vertexAllocCount/*overlapping_vertex_count*/);
+	std::optional<DynamicVBAccessClass> dyn_vb_access;
+	static std::vector<SortingPlaceStruct> places;
 	{
-		DynamicVBAccessClass::WriteLockClass lock(&dyn_vb_access);
-		VertexFormatXYZNDUV2* dest_verts=(VertexFormatXYZNDUV2 *)lock.Get_Formatted_Vertex_Array();
+		std::optional<DynamicVBAccessClass::WriteLockClass> lock;
+		VertexFormatXYZNDUV2* dest_verts;
+		if (split) {
+			split_vertices.resize(overlapping_vertex_count);
+			dest_verts=split_vertices.data();
+		} else {
+			dyn_vb_access.emplace((unsigned)BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,(unsigned short)vertexAllocCount/*overlapping_vertex_count*/);
+			lock.emplace(&*dyn_vb_access);
+			dest_verts=(VertexFormatXYZNDUV2 *)lock->Get_Formatted_Vertex_Array();
+		}
 
 		// TheSuperHackers @performance tedovichka 10/11/2026 The places of the nodes first, then each node's vertices and
 		// the depths of its triangles into its places on the threads of the game's pool: 10% of the engine's thread in a
 		// battle of bench-gfx-p17-v2. A node's indices are made relative to its old first vertex, which changes after.
-		static std::vector<SortingPlaceStruct> places;
 		places.resize(overlapping_node_count);
 		unsigned polygon_array_offset=0;
 		unsigned vertex_array_offset=0;
@@ -917,6 +971,7 @@ void SortingRendererClass::Flush_Sorting_Pool()
 		context.ambient[2] = (ambient & 0xFF) / 255.0f;
 		DX8Wrapper::_Get_DX8_Transform(D3DTS_PROJECTION, context.projection);
 		context.cull_clockwise = !ShaderClass::Is_Backface_Culling_Inverted();
+		context.split = split;
 		if (overlapping_node_count >= 16)
 			WW3D::Parallel_For((int)overlapping_node_count, &Flush_Sorting_Node, &context);
 		else
@@ -959,6 +1014,15 @@ void SortingRendererClass::Flush_Sorting_Pool()
 		if (chunkCount * 3 > MAX_INDEX_CHUNK) {
 			chunkCount = MAX_INDEX_CHUNK / 3;
 		}
+		if (split) {
+			chunkCount = Take_Pool_Piece(tis + chunkOffset,chunkCount,places.data());
+			dyn_vb_access.reset();	// the vertices of the piece before
+			dyn_vb_access.emplace((unsigned)BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,(unsigned short)piece_vertices.size());
+			DynamicVBAccessClass::WriteLockClass lock(&*dyn_vb_access);
+			VertexFormatXYZNDUV2* dest_verts=(VertexFormatXYZNDUV2 *)lock.Get_Formatted_Vertex_Array();
+			for (size_t v=0;v<piece_vertices.size();++v)
+				dest_verts[v]=split_vertices[piece_vertices[v]];
+		}
 		const unsigned chunkEnd = chunkOffset + chunkCount;
 
 		DynamicIBAccessClass dyn_ib_access(BUFFER_TYPE_DYNAMIC_DX8,chunkCount*3);
@@ -967,14 +1031,14 @@ void SortingRendererClass::Flush_Sorting_Pool()
 			ShortVectorIStruct* sorted_polygon_index_array=(ShortVectorIStruct*)lock.Get_Index_Array();
 
 			for (unsigned a=0;a<chunkCount;++a) {
-				sorted_polygon_index_array[a]=tis[chunkOffset + a].tri;
+				sorted_polygon_index_array[a]=split ? piece_triangles[a] : tis[chunkOffset + a].tri;
 			}
 		}
 
 		// Set index buffer and render!
 
 		DX8Wrapper::Set_Index_Buffer(dyn_ib_access,0); // Override with this buffer (do something to prevent need for this!)
-		DX8Wrapper::Set_Vertex_Buffer(dyn_vb_access); // Override with this buffer (do something to prevent need for this!)
+		DX8Wrapper::Set_Vertex_Buffer(*dyn_vb_access); // Override with this buffer (do something to prevent need for this!)
 
 		DX8Wrapper::Apply_Render_State_Changes();
 
@@ -992,6 +1056,10 @@ void SortingRendererClass::Flush_Sorting_Pool()
 			return Same_Render_State(overlapping_nodes[a]->sorting_state,overlapping_nodes[b]->sorting_state);
 		};
 		auto draw_run = [&](unsigned id, unsigned first_polygon, unsigned polygons, unsigned first_vertex, unsigned end_vertex) {
+			if (split) {
+				first_vertex=0;	// the vertices of a node are anywhere in the piece
+				end_vertex=(unsigned)piece_vertices.size();
+			}
 			SortingNodeStruct* state=overlapping_nodes[id];
 			stats.poolRuns++;
 			if (is_sprite(id)) {

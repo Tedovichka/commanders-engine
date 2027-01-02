@@ -35,6 +35,7 @@
 #include "Common/Money.h"
 #include "Common/Player.h"
 #include "Common/ThingTemplate.h"
+#include "GameClient/FXList.h"
 #include "GameClient/InGameUI.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/Locomotor.h"
@@ -814,6 +815,10 @@ void POWTruckAIUpdate::unloadPrisonersToPrison( Object *prison )
 
 				pos.z += prison->getGeometryInfo().getMaxHeightAbovePosition();
 				moneyString.format( TheGameText->fetch( "GUI:AddCash" ), prisonUnloadData.bounty );
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+				if( TheMoneyTextRecorder != nullptr )
+					TheMoneyTextRecorder( static_cast<Int>( prisonUnloadData.bounty ), player, FALSE );
+#endif
 				TheInGameUI->addFloatingText( moneyString, &pos, moneyColor );
 
 			}

@@ -537,6 +537,7 @@ GLuint compile(GLenum type, const std::string& source)
 
 Program* build(const Key& key)
 {
+	noteBlackStage(key);
 	const GLuint vs = compile(GL_VERTEX_SHADER, vertexShader(key));
 	const GLuint fs = compile(GL_FRAGMENT_SHADER, fragmentShader(key));
 	if (vs == 0 || fs == 0)
@@ -626,6 +627,21 @@ struct KeyHash
 std::unordered_map<Key, Program*, KeyHash> thePrograms;
 
 } // namespace
+
+void noteBlackStage(const Key& key)
+{
+	for (int i = 1; i < key.stageCount; ++i)
+	{
+		const Stage& stage = key.stages[i];
+		if (stage.textured || stage.colorOp == D3DTOP_DISABLE)
+			continue;
+		const bool first = (stage.colorArg1 & D3DTA_SELECTMASK) == D3DTA_TEXTURE && stage.colorOp != D3DTOP_SELECTARG2;
+		const bool second = (stage.colorArg2 & D3DTA_SELECTMASK) == D3DTA_TEXTURE && stage.colorOp != D3DTOP_SELECTARG1;
+		if (first || second)
+			printf("WebD3D8: draws with stage %d on and no texture for it, their color is black (operation %d, %s%s)\n", i, (int)stage.colorOp,
+				key.sprites ? "sprites" : "no sprites", key.alphaFunc ? ", alpha test" : "");
+	}
+}
 
 Program* getProgram(const Key& key)
 {

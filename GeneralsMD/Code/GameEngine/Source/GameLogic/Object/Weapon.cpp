@@ -41,8 +41,10 @@
 #include "Common/crc.h"
 #include "Common/CRCDebug.h"
 #include "Common/GameAudio.h"
+#include "Common/GameRules.h"
 #include "Common/GameState.h"
 #include "Common/INI.h"
+#include "Common/MapObject.h"
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
 #include "Common/ThingFactory.h"
@@ -93,6 +95,47 @@
 
 // damage is ALWAYS 3d
 const DistanceCalculationType DAMAGE_RANGE_CALC_TYPE = FROM_BOUNDINGSPHERE_3D;
+
+//-------------------------------------------------------------------------------------------------
+static const Real HIGH_GROUND_RANGE_CAP = 0.5f;
+static const Real LOW_GROUND_RANGE_CAP = 0.25f;
+
+Real Weapon_highGroundRangeBonus( Real range, Real heightAboveTarget )
+{
+	if( range <= 0.0f )
+		return 0.0f;
+
+	// The curve gives the share c of the range at a height of range * (c + c*c), past which the cap holds.
+	if( heightAboveTarget >= range * ( HIGH_GROUND_RANGE_CAP + sqr( HIGH_GROUND_RANGE_CAP ) ) )
+		return range * HIGH_GROUND_RANGE_CAP;
+	if( heightAboveTarget <= range * ( sqr( LOW_GROUND_RANGE_CAP ) - LOW_GROUND_RANGE_CAP ) )
+		return -range * LOW_GROUND_RANGE_CAP;
+
+	return range * 0.5f * ( sqrtf( 1.0f + 4.0f * heightAboveTarget / range ) - 1.0f );
+}
+
+Real Weapon_elevatedRange( const Object *source, Real range, Real targetZ, const Coord3D *from )
+{
+	if( !GameRules::has( GameRules::HIGH_GROUND_RANGE ) )
+		return range;
+
+	// Who fires out of a helicopter is as high as it flies and stands on no hill.
+	const Object *container = source->getContainedBy();
+	if( source->isKindOf( KINDOF_AIRCRAFT ) || ( container != nullptr && container->isKindOf( KINDOF_AIRCRAFT ) ) )
+		return range;
+
+	const Real sourceZ = from != nullptr ? from->z : source->getPosition()->z;
+	return range + Weapon_highGroundRangeBonus( range, sourceZ - targetZ );
+}
+
+Real Weapon_elevatedRange( const Object *source, Real range, const Object *target, const Coord3D *from )
+{
+	// Without the rule nothing more is asked of the target. An anti-air gun reaches a helicopter as far from a valley.
+	if( !GameRules::has( GameRules::HIGH_GROUND_RANGE ) || target->isSignificantlyAboveTerrain() )
+		return range;
+
+	return Weapon_elevatedRange( source, range, target->getPosition()->z, from );
+}
 
 //-------------------------------------------------------------------------------------------------
 static void parsePerVetLevelAsciiString( INI* ini, void* /*instance*/, void * store, const void* /*userData*/ )
@@ -187,6 +230,7 @@ const FieldParse WeaponTemplate::TheWeaponTemplateFieldParseTable[] =
 	{ "WeaponSpeed",							INI::parseVelocityReal,									nullptr,							offsetof(WeaponTemplate, m_weaponSpeed) },
 	{ "MinWeaponSpeed",						INI::parseVelocityReal,									nullptr,							offsetof(WeaponTemplate, m_minWeaponSpeed) },
 	{ "ScaleWeaponSpeed",					INI::parseBool,													nullptr,							offsetof(WeaponTemplate, m_isScaleWeaponSpeed) },
+	{ "BallisticRange",						INI::parseReal,													nullptr,							offsetof(WeaponTemplate, m_ballisticRange) },
 	{ "WeaponRecoil",							INI::parseAngleReal,										nullptr,							offsetof(WeaponTemplate, m_weaponRecoil) },
 	{ "MinTargetPitch",						INI::parseAngleReal,										nullptr,							offsetof(WeaponTemplate, m_minTargetPitch) },
 	{ "MaxTargetPitch",						INI::parseAngleReal,										nullptr,							offsetof(WeaponTemplate, m_maxTargetPitch) },
@@ -275,6 +319,7 @@ WeaponTemplate::WeaponTemplate() : m_nextTemplate(nullptr)
 	m_weaponSpeed										= 999999.0f;	// effectively instant
 	m_minWeaponSpeed								= 999999.0f;	// effectively instant
 	m_isScaleWeaponSpeed						= FALSE;
+	m_ballisticRange								= 0.0f;
 	m_weaponRecoil									= 0.0f;		// no recoil
 	m_minTargetPitch								= -PI;
 	m_maxTargetPitch								= PI;
@@ -500,6 +545,62 @@ Real WeaponTemplate::getMinimumAttackRange() const
 Real WeaponTemplate::getUnmodifiedAttackRange() const
 {
 	return m_attackRange;
+}
+
+//-------------------------------------------------------------------------------------------------
+// A parabola that peaks h over the line in the middle of the flight takes T = sqrt(8h / g) to land and leaves at
+// (run, rise + 4h) / T; at the speed v that gives h = (v^2 - g rise -+ sqrt(D)) / 4g, D = (v^2 - g rise)^2 - g^2 distance^2.
+// The gun fires the low one of the two, and the high one when a building stands on the line or the ground rises into the low
+// one. A target out of reach (D < 0) gets the shot of the least speed, which peaks a quarter of the distance up.
+Real WeaponTemplate::getBallisticPeakHeight(const Coord3D& from, const Coord3D& to, ObjectID shooterID) const
+{
+	const Real gravity = getBallisticGravity();
+	const Real rise = to.z - from.z;
+	const Real distance = WWMath::Sqrt(sqr(to.x - from.x) + sqr(to.y - from.y) + sqr(rise));
+	const Real reach = m_weaponSpeed * m_weaponSpeed - gravity * rise;
+	const Real discriminant = sqr(reach) - sqr(gravity * distance);
+	const Real groundPeakHeight = getBallisticGroundPeakHeight(from, to);
+	if (discriminant <= 0.0f)
+		return max(0.25f * distance, groundPeakHeight);
+
+	const Real lowPeakHeight = (reach - WWMath::Sqrt(discriminant)) / (4.0f * gravity);
+	const Bool buildingInTheWay = TheAI != nullptr && TheAI->pathfinder()->isGroundViewBlockedByObstacle(from, to, shooterID);
+	if (lowPeakHeight >= groundPeakHeight && !buildingInTheWay)
+		return lowPeakHeight;
+	return max((reach + WWMath::Sqrt(discriminant)) / (4.0f * gravity), groundPeakHeight);
+}
+
+//-------------------------------------------------------------------------------------------------
+Real WeaponTemplate::getBallisticLaunchPitch(const Coord3D& from, const Coord3D& to, ObjectID shooterID) const
+{
+	const Real run = WWMath::Sqrt(sqr(to.x - from.x) + sqr(to.y - from.y));
+	return WWMath::Atan2(to.z - from.z + 4.0f * getBallisticPeakHeight(from, to, shooterID), run);
+}
+
+//-------------------------------------------------------------------------------------------------
+// At the share t of the run the parabola stands 4 * peak * t * (1 - t) over the line, so each sample of the ground asks for a
+// peak and the highest one wins. The ground next to either end is the shooter's and the target's own and is left out.
+Real WeaponTemplate::getBallisticGroundPeakHeight(const Coord3D& from, const Coord3D& to) const
+{
+	const Real SAMPLE_STEP = MAP_XY_FACTOR;
+	const Real END_SKIP = 2.0f * MAP_XY_FACTOR;
+	const Real CLEARANCE = 2.0f;
+	const Real MAX_PEAK_HEIGHT_PER_RUN = 0.75f;	// A launch of about 72 degrees on level ground.
+	const Real dx = to.x - from.x;
+	const Real dy = to.y - from.y;
+	const Real dz = to.z - from.z;
+	const Real run = WWMath::Sqrt(sqr(dx) + sqr(dy));
+	Real peakHeight = 0.0f;
+	const Int samples = REAL_TO_INT_FLOOR((run - 2.0f * END_SKIP) / SAMPLE_STEP) + 1;
+	for (Int i = 0; i < samples; ++i)
+	{
+		const Real t = (END_SKIP + i * SAMPLE_STEP) / run;
+		const Real ground = TheTerrainLogic->getGroundHeight(from.x + t * dx, from.y + t * dy);
+		const Real ask = (ground + CLEARANCE - (from.z + t * dz)) / (4.0f * t * (1.0f - t));
+		if (ask > peakHeight)
+			peakHeight = ask;
+	}
+	return min(peakHeight, MAX_PEAK_HEIGHT_PER_RUN * run);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -903,7 +1004,9 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 	//Only perform this check if the weapon isn't a leech range weapon (which can have unlimited range!)
 	if( !ignoreRanges && !isLeechRangeWeapon() )
 	{
-		Real attackRangeSqr = sqr(getAttackRange(bonus));
+		const Real attackRange = getAttackRange(bonus);
+		Real attackRangeSqr = sqr(victimObj ? Weapon_elevatedRange(sourceObj, attackRange, victimObj)
+			: Weapon_elevatedRange(sourceObj, attackRange, victimPos->z));
 		if (distSqr > attackRangeSqr)
 		{
 			//DEBUG_ASSERTCRASH(distSqr < 5*5 || distSqr < attackRangeSqr*1.2f, ("*** victim is out of range (%f vs %f) of this weapon -- why did we attempt to fire?",sqrtf(distSqr),sqrtf(attackRangeSqr)));
@@ -941,11 +1044,28 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 		}
 	}
 
+	// TheSuperHackers @feature tedovichka 30/12/2026 The rule ShotFlight (GameRules.h), from Zero Hour Reforged: a shot at an object
+	// has a point of its own on it. The blobs of a stream all go to its middle, since the stream is drawn as one line through them,
+	// and a bridge keeps its attack point.
+	Coord3D aimPos;
+	const Bool aimsOnBody = GameRules::has( GameRules::SHOT_FLIGHT ) && victimObj != nullptr && !victimObj->isKindOf( KINDOF_BRIDGE );
+	if( aimsOnBody )
+	{
+		if( m_projectileStreamName.isEmpty() )
+			Weapon::randomPointOnBody( victimObj, aimPos );
+		else
+			victimObj->getGeometryInfo().getCenterPosition( *victimObj->getPosition(), aimPos );
+	}
+
 	// call this even if FXList is null, because this also handles stuff like Gun Barrel Recoil
 	if (sourceObj && sourceObj->getDrawable())
 	{
 		Coord3D targetPos;
-		if( victimObj )
+		if( aimsOnBody )
+		{
+			targetPos = aimPos;
+		}
+		else if( victimObj )
 		{
 			victimObj->getGeometryInfo().getCenterPosition( *victimObj->getPosition(), targetPos );
 		}
@@ -1200,8 +1320,10 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 			}
 			else
 			{
-				pui->projectileLaunchAtObjectOrPosition(victimObj, &projectileDestination, sourceObj, wslot, specificBarrelToUse, this, m_projectileExhausts[v]);
+				pui->projectileLaunchAtObjectOrPosition(victimObj, aimsOnBody ? &aimPos : &projectileDestination, sourceObj, wslot, specificBarrelToUse, this, m_projectileExhausts[v]);
 			}
+			if( victimObj != nullptr && GameRules::has( GameRules::BATTLE_RULES ) )
+				pui->projectileLeadVictim( victimObj );
 		}
 		else
 		{
@@ -1427,6 +1549,11 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 
 		Real primaryRadiusSqr = sqr(primaryRadius);
 		Real radius = max(primaryRadius, secondaryRadius);
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+		// A flame of any size lights what grows there, a blast as wide as a shell's throws it down.
+		if (TheFoliageHitRecorder != nullptr && pos != nullptr && (damageType == DAMAGE_FLAME ? radius > 0.0f : radius >= 20.0f))
+			TheFoliageHitRecorder(*pos, radius, damageType == DAMAGE_FLAME);
+#endif
 		if (radius > 0.0f)
 		{
 			iter = ThePartitionManager->iterateObjectsInRange(pos, radius, DAMAGE_RANGE_CALC_TYPE);
@@ -1895,9 +2022,13 @@ void WeaponStore::postProcessLoad()
 	{
 		if (ini->getLoadType() == INI_LOAD_CREATE_OVERRIDES)
 			weapon = TheWeaponStore->newOverride(weapon);
-		else
+		else if (ini->getLoadType() != INI_LOAD_MULTIFILE) // A patch (INI::addAfter) edits the weapon in place.
 		{
 			DEBUG_CRASH(("Weapon '%s' already exists, but OVERRIDE not specified", c));
+			// The first one stays: read the rest of this block to nowhere, or the next line would be taken for a new block.
+			WeaponTemplate *unused = newInstance(WeaponTemplate);
+			ini->initFromINI(unused, unused->getFieldParse());
+			deleteInstance(unused);
 			return;
 		}
 
@@ -2162,7 +2293,16 @@ void Weapon::onWeaponBonusChange(const Object *source)
 
 	if( needUpdate )
 	{
-		m_whenLastReloadStarted = TheGameLogic->getFrame();
+		const UnsignedInt now = TheGameLogic->getFrame();
+		UnsignedInt elapsed = 0;
+		// TheSuperHackers @feature tedovichka 29/12/2026 The rule BattleRules (GameRules.h): half through the old wait is half through the
+		// new one. The wait began anew each time that the unit came into or left the reach of a propaganda tower.
+		if( GameRules::has( GameRules::BATTLE_RULES ) && m_whenWeCanFireAgain > m_whenLastReloadStarted && newDelay > 0 )
+		{
+			const UnsignedInt oldDelay = m_whenWeCanFireAgain - m_whenLastReloadStarted;
+			elapsed = (UnsignedInt)( INT_TO_REAL( min( now - m_whenLastReloadStarted, oldDelay ) ) / INT_TO_REAL( oldDelay ) * newDelay );
+		}
+		m_whenLastReloadStarted = now - min( elapsed, now );
 		m_whenWeCanFireAgain = m_whenLastReloadStarted + newDelay;
 
 		if (source->isReloadTimeShared())
@@ -2325,7 +2465,9 @@ Bool Weapon::isSourceObjectWithGoalPositionWithinAttackRange( const Object *sour
 	else
 		return false;
 
-	Real attackRangeSqr = sqr( getAttackRange( source ) );
+	const Real attackRange = getAttackRange( source );
+	Real attackRangeSqr = sqr( target ? Weapon_elevatedRange( source, attackRange, target )
+		: Weapon_elevatedRange( source, attackRange, targetPos->z ) );
 	Real minAttackRangeSqr = sqr(m_template->getMinimumAttackRange());
 #ifdef RATIONALIZE_ATTACK_RANGE
 	if (distSqr < minAttackRangeSqr)
@@ -2342,7 +2484,7 @@ Bool Weapon::isSourceObjectWithGoalPositionWithinAttackRange( const Object *sour
 Bool Weapon::isWithinAttackRange(const Object *source, const Coord3D* pos) const
 {
 	Real distSqr = ThePartitionManager->getDistanceSquared( source, pos, ATTACK_RANGE_CALC_TYPE );
-	Real attackRangeSqr = sqr(getAttackRange(source));
+	Real attackRangeSqr = sqr(Weapon_elevatedRange(source, getAttackRange(source), pos->z));
 	Real minAttackRangeSqr = sqr(m_template->getMinimumAttackRange());
 #ifdef RATIONALIZE_ATTACK_RANGE
 	if (distSqr < minAttackRangeSqr)
@@ -2359,7 +2501,7 @@ Bool Weapon::isWithinAttackRange(const Object *source, const Coord3D* pos) const
 Bool Weapon::isWithinAttackRange(const Object *source, const Object *target) const
 {
 	Real distSqr;
-	Real attackRangeSqr = sqr(getAttackRange(source));
+	Real attackRangeSqr = sqr(Weapon_elevatedRange(source, getAttackRange(source), target));
 
 	if( !target->isKindOf(KINDOF_BRIDGE) )
 	{
@@ -2452,7 +2594,9 @@ Bool Weapon::isGoalPosWithinAttackRange(const Object *source, const Coord3D* goa
 	// of firing range.  jba.
 	// Note 2 - even with RATIONALIZE_ATTACK_RANGE, we still need to subtract 1/4 of a pathfind cell,
 	// otherwise if it teters on the edge, attacks can fail.  jba.
-	Real attackRangeSqr = sqr(getAttackRange(source)-(PATHFIND_CELL_SIZE_F*0.25f));
+	const Real attackRange = target != nullptr ? Weapon_elevatedRange(source, getAttackRange(source), target, goalPos)
+		: Weapon_elevatedRange(source, getAttackRange(source), targetPos->z, goalPos);
+	Real attackRangeSqr = sqr(attackRange-(PATHFIND_CELL_SIZE_F*0.25f));
 
 	if (target != nullptr)
 	{
@@ -3112,7 +3256,7 @@ static void makeAssistanceRequest( Object *requestOf, void *userData )
 		return;
 
 	// and say yes
-	if( !assistModule->isFreeToAssist() )
+	if( !assistModule->isFreeToAssist( requestData->m_victimObject ) )
 		return;
 
 	assistModule->assistAttack( requestData->m_requestingObject, requestData->m_victimObject );
@@ -3253,6 +3397,45 @@ void Weapon::processRequestAssistance( const Object *requestingObject, Object *v
 		launcherPhys->transferVelocityTo(missilePhys);
 		missilePhys->setIgnoreCollisionsWith(launcher);
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// The box of an object is mostly air at its edges and corners: seven tenths of the footprint and of the height.
+/*static*/ void Weapon::randomPointOnBody(const Object* victim, Coord3D& point)
+{
+	const Real FOOTPRINT_SHARE = 0.7f;
+	const Real HEIGHT_MARGIN = 0.15f;
+	const GeometryInfo& geometry = victim->getGeometryInfo();
+	Coord3D offset;
+	geometry.makeRandomOffsetWithinFootprint(offset);
+	offset.x *= FOOTPRINT_SHARE;
+	offset.y *= FOOTPRINT_SHARE;
+	const Real low = -geometry.getMaxHeightBelowPosition();
+	const Real high = geometry.getMaxHeightAbovePosition();
+	offset.z = GameLogicRandomValueReal(low + (high - low) * HEIGHT_MARGIN, high - (high - low) * HEIGHT_MARGIN);
+	pointFromBodyOffset(victim, offset, point);
+}
+
+//-------------------------------------------------------------------------------------------------
+/*static*/ void Weapon::bodyOffsetFromPoint(const Object* victim, const Coord3D& point, Coord3D& offset)
+{
+	const Real c = Cos(victim->getOrientation());
+	const Real s = Sin(victim->getOrientation());
+	const Coord3D delta = point - *victim->getPosition();
+	offset.x = delta.x * c + delta.y * s;
+	offset.y = delta.y * c - delta.x * s;
+	offset.z = delta.z;
+}
+
+//-------------------------------------------------------------------------------------------------
+/*static*/ void Weapon::pointFromBodyOffset(const Object* victim, const Coord3D& offset, Coord3D& point)
+{
+	const Real c = Cos(victim->getOrientation());
+	const Real s = Sin(victim->getOrientation());
+	point = *victim->getPosition();
+	point.x += offset.x * c - offset.y * s;
+	point.y += offset.x * s + offset.y * c;
+	point.z += offset.z;
 }
 
 //-------------------------------------------------------------------------------------------------

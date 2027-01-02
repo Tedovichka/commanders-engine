@@ -31,10 +31,12 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/CRCDebug.h"
+#include "Common/GameRules.h"
 #include "Common/TedovichkaPatch.h"
 #include "Common/FramePacer.h"
 #include "Common/GameAudio.h"
 #include "Common/GameEngine.h"
+#include "Common/GameRules.h"
 #include "Common/GlobalData.h"
 #include "Common/NameKeyGenerator.h"
 #include "Common/ThingFactory.h"
@@ -52,6 +54,9 @@
 #include "Common/Radar.h"
 
 #include "GameLogic/AIPathfind.h"
+#if RTS_ZEROHOUR
+#include "GameLogic/FogOrder.h"
+#endif
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Object.h"
@@ -137,7 +142,7 @@ static void doMoveTo( Object *obj, const Coord3D *pos )
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
-static void doSetRallyPoint( Object *obj, const Coord3D& pos )
+static void doSetRallyPoint( Object *obj, const Coord3D& pos, Object *enterTarget = nullptr )
 {
 	Bool isLocalPlayer = obj->isLocallyControlled();
 
@@ -157,7 +162,8 @@ static void doSetRallyPoint( Object *obj, const Coord3D& pos )
 	NameKeyType key = NAMEKEY( "BasicHumanLocomotor" );
 	LocomotorSet locomotorSet;
 	locomotorSet.addLocomotor( TheLocomotorStore->findLocomotorTemplate( key ) );
-	if( TheAI->pathfinder()->clientSafeQuickDoesPathExist( locomotorSet, obj->getPosition(), &pos ) == FALSE )
+	// no path ends inside a building that units are to get into; each one asks when it comes out
+	if( enterTarget == nullptr && TheAI->pathfinder()->clientSafeQuickDoesPathExist( locomotorSet, obj->getPosition(), &pos ) == FALSE )
 	{
 
 		// user feedback
@@ -208,9 +214,45 @@ static void doSetRallyPoint( Object *obj, const Coord3D& pos )
 	{
 		// set the rally point
 		exitInterface->setRallyPoint( &pos );
+#if !RTS_GENERALS
+		if( enterTarget )
+			exitInterface->setRallyPointTarget( enterTarget->getID() );
+#endif
 
 	}
 
+}
+
+// ------------------------------------------------------------------------------------------------
+/** TheSuperHackers @feature tedovichka 29/12/2026 The rule RallyOrders: the building or transport that a rally point was set
+	* on, for the units to get into. The message names it with a third argument; a client that does not is set right by the
+	* point, which it takes from the position of the object under the pointer. */
+// ------------------------------------------------------------------------------------------------
+static Object *findRallyPointTarget( GameMessage *msg, const Object *producer, const Coord3D& pos )
+{
+	if( !GameRules::has(GameRules::RALLY_ORDERS) )
+		return nullptr;
+
+	Object *target = nullptr;
+	if( msg->getArgumentCount() > 2 && msg->getArgumentDataType( 2 ) == ARGUMENTDATATYPE_OBJECTID )
+	{
+		target = TheGameLogic->findObjectByID( msg->getArgument( 2 )->objectID );
+	}
+	else
+	{
+		static const Real SAME_PLACE = 2.0f;
+		ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange( &pos, SAME_PLACE, FROM_CENTER_2D );
+		MemoryPoolObjectHolder hold( iter );
+		for( Object *obj = iter->first(); obj && target == nullptr; obj = iter->next() )
+		{
+			if( obj->getContain() && obj->getControllingPlayer() && !obj->isKindOf( KINDOF_PROJECTILE ) )
+				target = obj;
+		}
+	}
+
+	if( target == nullptr || target == producer || target->getContain() == nullptr || target->isEffectivelyDead() )
+		return nullptr;
+	return target;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -348,7 +390,7 @@ void GameLogic::clearGameData( Bool showScoreScreen )
 #endif
 
 	TheGameEngine->reset();
-#if RTS_WEB
+#if RTS_WEB && !defined(DISABLE_GAMEMEMORY)
 	// TheSuperHackers @performance tedovichka 09/11/2026 The next match in the same engine gets its blocks in the order
 	// of their addresses, as the first did (MemoryPoolBlob::restartEmpty).
 	TheMemoryPoolFactory->restartEmptyBlobs();
@@ -802,6 +844,26 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 			onGarrisonEvenly(msg, currentlySelectedGroup);
 			break;
 		}
+		case GameMessage::MSG_SET_STANCE:
+		{
+			onSetStance(msg, currentlySelectedGroup);
+			break;
+		}
+		case GameMessage::MSG_SET_REPEAT_UNIT:
+		{
+			onSetRepeatUnit(msg);
+			break;
+		}
+		case GameMessage::MSG_TRANSFER_MONEY:
+		{
+			onTransferMoney(msg);
+			break;
+		}
+		case GameMessage::MSG_PLACE_SIGNAL:
+		{
+			onPlaceSignal(msg, currentlySelectedGroup);
+			break;
+		}
 
 #ifdef ALLOW_SURRENDER
 		case GameMessage::MSG_DO_SURRENDER:
@@ -1086,7 +1148,10 @@ bool GameLogic::onSetRallyPoint(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &curre
 	}
 #endif
 
-	doSetRallyPoint( obj, dest );
+	Object *enterTarget = findRallyPointTarget( msg, obj, dest );
+	if( enterTarget )
+		dest = *enterTarget->getPosition();
+	doSetRallyPoint( obj, dest, enterTarget );
 
 	// The Tedovichka Patch: the same point for the other selected buildings of the player that have one, as several
 	// factories of a kind selected show the bar of one (ControlBar::evaluateContextUI).
@@ -1099,7 +1164,7 @@ bool GameLogic::onSetRallyPoint(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &curre
 			if( other == nullptr || other == obj || other->isEffectivelyDead() || other->getControllingPlayer() != obj->getControllingPlayer()
 					|| !other->isKindOf( KINDOF_STRUCTURE ) || other->getObjectExitInterface() == nullptr )
 				continue;
-			doSetRallyPoint( other, dest );
+			doSetRallyPoint( other, dest, other != enterTarget ? enterTarget : nullptr );
 		}
 	}
 
@@ -1404,6 +1469,10 @@ bool GameLogic::onDoSpecialPowerAtObject(MAYBE_UNUSED GameMessage *msg, AIGroupP
 	// argument 2 is target object
 	ObjectID targetID = msg->getArgument(1)->objectID;
 	Object *target = findObjectByID( targetID );
+#if RTS_ZEROHOUR
+	if( FogOrder_goToEmptySpot( msg, target, currentlySelectedGroup ) )
+		return true;
+#endif
 	if( !target )
 	{
 		return false;
@@ -1507,12 +1576,34 @@ bool GameLogic::onAddWaypoint(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &current
 	return true;
 }
 
+// The rule ExtraOrders: an order to guard may give the radius of the circle for all of the group (its argument after
+// the mode). Without it each unit guards by its own sight, as ever.
+static void setGroupGuardRadius(AIGroup &group, const GameMessage &msg)
+{
+	if (!GameRules::has(GameRules::EXTRA_ORDERS))
+		return;
+	const Real GUARD_RADIUS_MAX = 800.0f;
+	Real radius = 0.0f;
+	if (msg.getArgumentCount() > 2 && msg.getArgumentDataType( 2 ) == ARGUMENTDATATYPE_REAL)
+		radius = msg.getArgument( 2 )->real;
+	if (!(radius > 0.0f))
+		radius = 0.0f;
+	const VecObjectID &ids = group.getAllIDs();
+	for (size_t i = 0; i < ids.size(); ++i)
+	{
+		Object *obj = TheGameLogic->findObjectByID( ids[ i ] );
+		if (obj != nullptr && obj->getAIUpdateInterface() != nullptr)
+			obj->getAIUpdateInterface()->setGuardRadius( min( radius, GUARD_RADIUS_MAX ) );
+	}
+}
+
 bool GameLogic::onDoGuardPosition(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &currentlySelectedGroup)
 {
 	Coord3D loc = msg->getArgument( 0 )->location;
 	GuardMode gm = (GuardMode)msg->getArgument( 1 )->integer;
 	if (currentlySelectedGroup)
 	{
+		setGroupGuardRadius(*currentlySelectedGroup, *msg);
 		currentlySelectedGroup->groupGuardPosition(&loc, gm, CMD_FROM_PLAYER);
 	}
 
@@ -1528,6 +1619,7 @@ bool GameLogic::onDoGuardObject(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &curre
 	GuardMode gm = (GuardMode)msg->getArgument( 1 )->integer;
 	if (currentlySelectedGroup)
 	{
+		setGroupGuardRadius(*currentlySelectedGroup, *msg);
 		currentlySelectedGroup->groupGuardObject(obj, gm, CMD_FROM_PLAYER);
 	}
 
@@ -1711,7 +1803,10 @@ bool GameLogic::onEvacuate(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &currentlyS
 		//if (hasArgs)
 		//	currentlySelectedGroup->groupMoveToAndEvacuate( &pos, CMD_FROM_PLAYER );
 		//else
-		currentlySelectedGroup->groupEvacuate( CMD_FROM_PLAYER );
+		// TheSuperHackers @feature tedovichka 29/12/2026 The rule ExtraOrders: a vehicle unloads at the place that was given.
+		const Bool hasPlace = GameRules::has(GameRules::EXTRA_ORDERS) && msg->getArgumentCount() > 0
+			&& msg->getArgumentDataType( 0 ) == ARGUMENTDATATYPE_LOCATION;
+		currentlySelectedGroup->groupEvacuate( CMD_FROM_PLAYER, hasPlace ? &msg->getArgument( 0 )->location : nullptr );
 
 		// no, this is bad, don't do here, do when POSTING message
 		//			pickAndPlayUnitVoiceResponse( TheInGameUI->getAllSelectedDrawables(), GameMessage::MSG_EVACUATE );
@@ -1765,6 +1860,10 @@ bool GameLogic::onGetRepaired(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &current
 bool GameLogic::onDock(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &currentlySelectedGroup)
 {
 	Object *dockBuilding = findObjectByID( msg->getArgument( 0 )->objectID );
+#if RTS_ZEROHOUR
+	if( FogOrder_goToEmptySpot( msg, dockBuilding, currentlySelectedGroup ) )
+		return true;
+#endif
 
 	// sanity
 	if( dockBuilding == nullptr )
@@ -1889,6 +1988,10 @@ bool GameLogic::onDoSpecialPowerOverrideDestination(MAYBE_UNUSED GameMessage *ms
 bool GameLogic::onDoAttackObject(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &currentlySelectedGroup)
 {
 	Object *enemy = findObjectByID( msg->getArgument( 0 )->objectID );
+#if RTS_ZEROHOUR
+	if( FogOrder_goToEmptySpot( msg, enemy, currentlySelectedGroup ) )
+		return true;
+#endif
 
 	// Check enemy, as it is possible that he died this frame.
 	if (enemy)
@@ -2459,6 +2562,126 @@ bool GameLogic::onSetQueueLock(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &curren
 		if( production != nullptr )
 			production->setQueueLocked( locked );
 	}
+
+	return true;
+}
+
+// TheSuperHackers @feature tedovichka 29/12/2026 The orders of the rule ExtraOrders (GameRules.h). They come from
+// clients, so what they carry is checked here.
+
+bool GameLogic::onSetStance(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &currentlySelectedGroup)
+{
+	Player *msgPlayer = getMessagePlayer(msg);
+	if( !GameRules::has(GameRules::EXTRA_ORDERS) || !currentlySelectedGroup || msgPlayer == nullptr || msg->getArgumentCount() < 1
+			|| msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_INTEGER )
+		return false;
+	const Int stance = msg->getArgument( 0 )->integer;
+	if( stance != 0 && stance != 1 )
+		return false;
+
+	const VecObjectID &ids = currentlySelectedGroup->getAllIDs();
+	for( size_t i = 0; i < ids.size(); ++i )
+	{
+		Object *obj = findObjectByID( ids[ i ] );
+		if( obj != nullptr && obj->getControllingPlayer() == msgPlayer && obj->getAIUpdateInterface() != nullptr )
+			obj->getAIUpdateInterface()->setAggressiveStance( stance == 1 );
+	}
+
+	return true;
+}
+
+bool GameLogic::onSetRepeatUnit(MAYBE_UNUSED GameMessage *msg)
+{
+	Player *msgPlayer = getMessagePlayer(msg);
+	if( !GameRules::has(GameRules::EXTRA_ORDERS) || msgPlayer == nullptr || msg->getArgumentCount() < 3
+			|| msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_INTEGER || msg->getArgumentDataType( 1 ) != ARGUMENTDATATYPE_OBJECTID
+			|| msg->getArgumentDataType( 2 ) != ARGUMENTDATATYPE_BOOLEAN )
+		return false;
+	const ThingTemplate *unit = TheThingFactory->findByTemplateID( (UnsignedShort)msg->getArgument( 0 )->integer );
+	Object *producer = findObjectByID( msg->getArgument( 1 )->objectID );
+	const Bool on = msg->getArgument( 2 )->boolean;
+	if( unit == nullptr || producer == nullptr || producer->isEffectivelyDead() || producer->getControllingPlayer() != msgPlayer )
+		return false;
+	ProductionUpdateInterface *production = producer->getProductionUpdateInterface();
+	if( production == nullptr )
+		return false;
+
+	// one unit at a time: another one takes the place of the one before
+	if( on && !producer->testStatus( OBJECT_STATUS_SOLD ) && TheBuildAssistant->isPossibleToMakeUnit( producer, unit ) )
+		production->setRepeatUnit( unit );
+	else if( !on && production->getRepeatUnit() == unit )
+		production->setRepeatUnit( nullptr );
+
+	return true;
+}
+
+// Whether two players still in the match are allies, each of the other.
+static Bool areMutualAllies( const Player &one, const Player &other )
+{
+	return one.isPlayableSide() && one.isPlayerActive() && other.isPlayableSide() && other.isPlayerActive()
+		&& one.getRelationship( other.getDefaultTeam() ) == ALLIES && other.getRelationship( one.getDefaultTeam() ) == ALLIES;
+}
+
+bool GameLogic::onTransferMoney(MAYBE_UNUSED GameMessage *msg)
+{
+	Player *msgPlayer = getMessagePlayer(msg);
+	if( !GameRules::has(GameRules::EXTRA_ORDERS) || msgPlayer == nullptr || msg->getArgumentCount() < 2
+			|| msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_INTEGER || msg->getArgumentDataType( 1 ) != ARGUMENTDATATYPE_INTEGER )
+		return false;
+	const Int targetIndex = msg->getArgument( 0 )->integer;
+	const Int amount = msg->getArgument( 1 )->integer;
+	if( amount <= 0 || targetIndex < 0 || targetIndex >= ThePlayerList->getPlayerCount() )
+		return false;
+	Player *target = ThePlayerList->getNthPlayer( targetIndex );
+	if( target == nullptr || target == msgPlayer || !areMutualAllies( *msgPlayer, *target ) )
+		return false;
+
+	// no more than there is
+	const UnsignedInt moved = msgPlayer->getMoney()->withdraw( (UnsignedInt)amount );
+	if( moved == 0 )
+		return false;
+	target->getMoney()->deposit( moved );
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	if( AuthoritativeServer::isRequested() )
+		AuthoritativeServer::recordMoneyTransfer( *msgPlayer, *target, moved );
+#endif
+
+	return true;
+}
+
+// The kinds of signals as the client of Zero Hour Reforged numbers them (its SignalKind).
+static const Int SIGNAL_KIND_ON_MY_WAY = 5;
+static const Int SIGNAL_KINDS = 8;
+
+bool GameLogic::onPlaceSignal(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &currentlySelectedGroup)
+{
+	Player *msgPlayer = getMessagePlayer(msg);
+	if( !GameRules::has(GameRules::EXTRA_ORDERS) || msgPlayer == nullptr || msg->getArgumentCount() < 2
+			|| msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_LOCATION || msg->getArgumentDataType( 1 ) != ARGUMENTDATATYPE_INTEGER
+			|| ( msg->getArgumentCount() > 2 && msg->getArgumentDataType( 2 ) != ARGUMENTDATATYPE_OBJECTID ) )
+		return false;
+	const Int kind = msg->getArgument( 1 )->integer;
+	if( kind < 0 || kind >= SIGNAL_KINDS )
+		return false;
+
+	// One a second from each player. The frames start anew with each match.
+	static UnsignedInt s_lastFrames[ MAX_PLAYER_COUNT ];
+	UnsignedInt &lastFrame = s_lastFrames[ msgPlayer->getPlayerIndex() ];
+	if( lastFrame != 0 && getFrame() >= lastFrame && getFrame() - lastFrame < LOGICFRAMES_PER_SECOND )
+		return false;
+	lastFrame = getFrame();
+
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	if( AuthoritativeServer::isRequested() )
+	{
+		// "On my way" is shown from where the selected units are.
+		const Coord3D position = msg->getArgument( 0 )->location;
+		Coord3D origin = position;
+		if( kind == SIGNAL_KIND_ON_MY_WAY && currentlySelectedGroup && !currentlySelectedGroup->getCenter( &origin ) )
+			origin = position;
+		AuthoritativeServer::recordSignal( *msgPlayer, kind, position, origin, msg->getArgumentCount() > 2 ? msg->getArgument( 2 )->objectID : INVALID_ID );
+	}
+#endif
 
 	return true;
 }

@@ -183,6 +183,6 @@ protected:
 
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 /// TheSuperHackers @feature tedovichka 01/11/2026 Set on the authoritative server, which tells every client when a special power starts.
-typedef void (*SpecialPowerLaunchRecorder)( const Object *object, const SpecialPowerTemplate *power );
+typedef void (*SpecialPowerLaunchRecorder)( const Object *object, const SpecialPowerTemplate *power, const Coord3D *location );
 extern SpecialPowerLaunchRecorder TheSpecialPowerLaunchRecorder;
 #endif

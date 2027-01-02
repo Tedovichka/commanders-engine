@@ -66,9 +66,11 @@ private:
 	ShareBufferClass<Vector4> *m_RGBABuffer;		///< array of particle color and alpha
 	ShareBufferClass<float> *m_sizeBuffer;			///< array of particle sizes
 	ShareBufferClass<uint8> *m_angleBuffer;			///< array of particle orientations
+	ShareBufferClass<uint8> *m_frameBuffer;			///< array of the pictures of a flipbook, with PointGroupClass::FRAME_MIRRORED
 	AABoxClass m_currentBoundingBox;
 
 	ParticleSystemInfo::ParticleShaderType m_batchShaderType;
+	UnsignedInt m_batchFlipbookGridLog2;				///< of the texture of the batch (ParticleSystemTemplate::getFlipbookGridLog2)
 	Bool m_readyToRender;											///< if true, it is OK to render
 	ParticleSystemInfo::ParticleAlignmentType m_batchParticleAlignment;
 };

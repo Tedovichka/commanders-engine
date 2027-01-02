@@ -32,6 +32,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/BuildAssistant.h"
+#include "Common/GameRules.h"
 #include "Common/GlobalData.h"
 #include "Common/Player.h"
 #include "Common/ThingTemplate.h"
@@ -52,6 +53,7 @@
 #include "GameLogic/Module/BehaviorModule.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/CreateModule.h"
+#include "GameLogic/Module/DozerAIUpdate.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/ParkingPlaceBehavior.h"
 
@@ -362,7 +364,15 @@ Object *BuildAssistant::buildObjectNow( Object *constructorObject, const ThingTe
 
 		if( ai )
 		{
-			ai->aiIdle(CMD_FROM_AI); // stop any current behavior.
+			// TheSuperHackers @feature tedovichka 29/12/2026 The rule BuildersKeepJobs: a builder of a player that builds
+			// something goes on with it. The new plan waits, until this one or another idle builder takes it up
+			// (findUnfinishedStructure). One that still leaves its factory does that first, and forgets where it was to go.
+			DozerAIInterface *dozer = ai->getDozerAIInterface();
+			const Bool rule = GameRules::has(GameRules::BUILDERS_KEEP_JOBS);
+			if( rule && ai->isExitingProducer() )
+				ai->friend_dropOrdersAfterExit();
+			else if( !rule || dozer == nullptr || !DozerAIUpdate::keepsCurrentJob( dozer, owningPlayer ) )
+				ai->aiIdle(CMD_FROM_AI); // stop any current behavior.
 			return ai->construct( what, pos, angle, owningPlayer, FALSE );
 		}
 		return nullptr;
@@ -946,7 +956,8 @@ LegalBuildCode BuildAssistant::isLocationLegalToBuild( const Coord3D *worldPos,
 			if (builderObject && builderObject->getControllingPlayer())
 				playerIndex = builderObject->getControllingPlayer()->getPlayerIndex();
 			DEBUG_ASSERTCRASH(playerIndex >= 0, ("isLocationLegalToBuild() needs a builderObject with a team to check for shroud"));
-			if( ThePartitionManager->getShroudStatusForPlayer(playerIndex, x, y) != CELLSHROUD_CLEAR )
+			const CellShroudStatus shroud = ThePartitionManager->getShroudStatusForPlayer(playerIndex, x, y);
+			if( shroud != CELLSHROUD_CLEAR && ( shroud != CELLSHROUD_FOGGED || !GameRules::has(GameRules::BUILD_ON_EXPLORED_GROUND) ) )
 			{
 				return LBC_SHROUD;
 			}
@@ -1501,7 +1512,8 @@ void BuildAssistant::clearRemovableForConstruction( const ThingTemplate *whatToB
 Bool BuildAssistant::moveObjectsForConstruction( const ThingTemplate *whatToBuild,
 																								 const Coord3D *pos,
 																								 Real angle,
-																								 Player *playerToBuild )
+																								 Player *playerToBuild,
+																								 const Object *ignore )
 {
 	GeometryInfo gi (GEOMETRY_BOX, false, 10, whatToBuild->getTemplateGeometryInfo().getMajorRadius(),
 		whatToBuild->getTemplateGeometryInfo().getMajorRadius());
@@ -1520,6 +1532,9 @@ Bool BuildAssistant::moveObjectsForConstruction( const ThingTemplate *whatToBuil
 
 	for( Object *them = iter->first(); them; them = iter->next() )
 	{
+		if (them == ignore)
+			continue;
+
 		//ignore land mines, cluster mines and demo traps, since you can build on them
 		// doing so will damage them during construction, by the way
 		if (them->isKindOf( KINDOF_MINE ))

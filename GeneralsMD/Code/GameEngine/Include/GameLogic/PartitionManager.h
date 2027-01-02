@@ -50,6 +50,7 @@
 //           Includes
 //-----------------------------------------------------------------------------
 #include "Common/GameCommon.h"	// ensure we get DUMP_PERF_STATS, or not
+#include "Common/GameRules.h"
 #include "GameLogic/ObjectIter.h"
 #include "Common/ObjectStatusTypes.h"
 #include "Common/KindOf.h"
@@ -88,6 +89,7 @@ class PartitionCell;
 class Player;
 class PolygonTrigger;
 class Squad;
+class Bridge;
 class Team;
 class ThingTemplate;
 class GhostObject;
@@ -195,6 +197,7 @@ private:
 	CellAndObjectIntersection *m_prevCoi, *m_nextCoi;		///< if in use, next/prev in this cell. if not in use, next/prev free in this module.
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	Int												m_owner;									///< if in use, the player the cell counts the module to, or -1 (see getOwner)
+	Bool											m_blocksSight;						///< if in use, whether the cell counts it among what may hide the ground behind it (PartitionManager::countSightBlocker)
 #endif
 
 public:
@@ -241,6 +244,7 @@ public:
 	// as PartitionData::getPresenceOwner, or -1 if none: a search with owners passes over the objects of
 	// other players without reading their modules and objects, as it passes over whole cells.
 	Int getOwner() const { return m_owner; }
+	Bool blocksSight() const { return m_blocksSight; }
 	void friend_setOwner(Int owner) { m_owner = (owner >= 0 && owner < MAX_PLAYER_COUNT) ? owner : -1; }
 #endif
 
@@ -268,6 +272,11 @@ public:
 
 	UnsignedInt			m_data;			// Threat and value use as the value.  Sighting uses it for a Timestamp
 
+	// TheSuperHackers @feature tedovichka 29/12/2026 With the rule BlockedSight the cells of a look, as SightCellFlags, row by row
+	// of the square around m_where: undoing it takes away what it gave, though a building fell since. Empty: a whole circle.
+	std::vector<UnsignedByte> m_revealedCells;
+	Bool						m_isTimed;	///< doTimedShroudReveal(): the end of a reveal with no looker
+
 protected:
 
 	// snapshot method
@@ -275,6 +284,13 @@ protected:
 	virtual void xfer( Xfer *xfer ) override;
 	virtual void loadPostProcess() override;
 
+};
+
+/// What a look with the rule BlockedSight gives of a cell (SightingInfo::m_revealedCells).
+enum SightCellFlags CPP_11(: UnsignedByte)
+{
+	SIGHT_CELL_GROUND = 0x01,	///< the cell is looked at
+	SIGHT_CELL_AIR = 0x02			///< the aircraft over it are, whatever hides the ground
 };
 
 //=====================================
@@ -394,6 +410,9 @@ public:
 	void removeCashValue( Int playerIndex, UnsignedInt cashValue );
 
 	void invalidateShroudedStatusForAllCois(Int playerIndex);
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	void updateSeenStructures( Int playerIndex, Bool wentOutOfSight );
+#endif
 
 #ifdef PM_CACHE_TERRAIN_HEIGHT
 	Real getLoTerrain() const { return m_loTerrainZ; }
@@ -527,6 +546,11 @@ private:
 	*/
 	void addSubPixToCoverage(PartitionCell *cell);
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	/// With the rule BlockedSight: each cell that the shape overlaps, for the client of the mod sees and hides by those.
+	void doExactFill(GeometryType geom, Real centerX, Real centerY, Real majorRadius, Real minorRadius, Real angle);
+#endif
+
 	/**
 		fill in the pixels covered by the given 'small' shape with the given
 		center and radius. 'small' shapes are special in that they
@@ -610,6 +634,9 @@ public:
 	void invalidateShroudedStatusForAllPlayers();
 
 	ObjectShroudStatus getShroudedStatus(Int playerIndex);
+
+	/// Whether any of the cells that the object covers is like that for the player.
+	Bool hasCell( Int playerIndex, CellShroudStatus status ) const;
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 	/// What getShroudedStatus() returns when it would return its last status without doing anything,
 	/// else OBJECTSHROUD_INVALID: then getShroudedStatus() must be asked.
@@ -1387,6 +1414,24 @@ private:
 	std::vector<UnsignedInt64>	m_exploredRows;	///< noteExplored(): for each row of cells, the players of whom a cell of it changed
 	UnsignedInt			m_shownGeneration;	///< noteShownForGood()
 	Bool						m_foggedStructuresKnown;	///< setFoggedStructuresKnown()
+
+	// TheSuperHackers @feature tedovichka 29/12/2026 The rule BlockedSight, see doBlockedShroudReveal(). Beside the cells rather
+	// than in them, and empty without the rule.
+	struct QueuedLook
+	{
+		SightingInfo*	sighting;
+		const Object*	looker;
+		Real					flatRange;
+	};
+	std::vector<UnsignedShort>	m_sightBlockers;	///< for each cell, the structures and shrubs in it
+	std::vector<Short>					m_airLookers;			///< for each cell and player, the looks that take in the air over it
+	std::vector<Real>						m_sightGround;		///< for each cell, its highest ground or standing bridge deck
+	std::vector<Real>						m_sightLowest;		///< the lowest of m_sightGround in each block of cells
+	std::vector<std::pair<const Bridge*, Bool> >	m_sightBridges;	///< the bridges as m_sightGround has them, and whether each stood
+	std::vector<QueuedLook>			m_queuedLooks;
+	Bool												m_queueingLooks;	///< update() moves the objects: they look once all stand in their cells
+	std::vector<UnsignedByte>		m_timedReveals;		///< for each cell and player, the reveals of doTimedShroudReveal; empty without the rule RevealAttackers
+	UnsignedInt64								m_timedRevealsChanged;	///< the players of whom one of them began or ended (takeTimedRevealsChanged())
 #endif
 	PartitionData*	m_dirtyModules;
 	Bool						m_updatedSinceLastReset;	///< Used to force a return of OBJECTSHROUD_INVALID before update has been called.
@@ -1394,7 +1439,7 @@ private:
 	static Bool				s_skipFriendProjectilePairs;	///< setSkipFriendProjectilePairs()
 	static UnsignedInt	s_friendTeamUpdate;			///< counts the updates that noted the teams of the dirty projectiles
 
-	std::queue<SightingInfo *> m_pendingUndoShroudReveals;	///< Anything can queue up an Undo to happen later. This is a queue, because "later" is a constant
+	std::deque<SightingInfo *> m_pendingUndoShroudReveals;	///< Anything can queue up an Undo to happen later. This is a queue, because "later" is a constant
 
 #ifdef FASTER_GCO
 	Int							m_maxGcoRadius;
@@ -1472,6 +1517,17 @@ protected:
 
 	void processPendingUndoShroudRevealQueue(Bool considerTimestamp = TRUE);				///< keep popping and processing until you get to one that is in the future
 	void resetPendingUndoShroudRevealQueue();					///< Just delete everything in the queue without doing anything with them
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	Int sightCellRadius( Real radius ) { const Int cells = worldToCellDist( radius ); return cells < 1 ? 1 : cells; }
+	void updateSightGround();
+	Real sightBlockingHeight( Int cellIndex, const Object *looker, const Object *lookerContainer );
+	void findRevealedCells( const QueuedLook& look );
+	void runQueuedLooks();
+	void applyRevealedCells( const SightingInfo& sighting, Bool reveal );
+	void insertUndoShroudReveal( SightingInfo *sighting );
+	void countTimedReveal( const SightingInfo& sighting, Bool reveal );
+	template <class Visit> void visitRevealedCells( const SightingInfo& sighting, Visit visit ) const;
+#endif
 
 public:
 
@@ -1507,6 +1563,26 @@ public:
 	/// client that joins later never saw it itself. Off again with reset().
 	void setFoggedStructuresKnown(Bool known) { m_foggedStructuresKnown = known; }
 	Bool areFoggedStructuresKnown() const { return m_foggedStructuresKnown; }
+
+	// TheSuperHackers @feature tedovichka 29/12/2026 The rule BlockedSight, of the fog of Zero Hour Reforged, whose client works
+	// out the same cells from the objects it gets: a hill, a building or a tree hides the ground behind it, but not the
+	// aircraft over it, and the eye is at the top of the looker. High ground sees further, up to half its range more.
+	/// Looks for sighting.m_forWhom from the top of the looker, over flatRange on level ground, and notes the rest in the sighting.
+	void doBlockedShroudReveal( SightingInfo *sighting, const Object *looker, Real flatRange );
+	/// Queues the undo of a look with its cells, which it takes out of the sighting.
+	void queueUndoShroudReveal( SightingInfo *sighting );
+	void countSightBlocker( const PartitionCell *cell, Int change );
+	Bool isAirSeenByPlayer( const PartitionCell *cell, Int playerIndex ) const { return m_airLookers[static_cast<size_t>(cell - m_cells) * MAX_PLAYER_COUNT + static_cast<size_t>(playerIndex)] > 0; }
+	/// After a load put the sightings of the objects and of the queue back.
+	void friend_recountLookers();
+
+	// TheSuperHackers @feature tedovichka 29/12/2026 The rule RevealAttackers. No object of the player looks there, so his
+	// client gets the cells from the server, with those that are shown for good (AuthoritativeServer, sendExplored).
+	/// Looks for the players of the mask at a circle for that many frames.
+	void doTimedShroudReveal( const Coord3D *center, Real radius, PlayerMaskType playerMask, UnsignedInt frames );
+	Bool isRevealedForNow( Int x, Int y, Int playerIndex ) const { return !m_timedReveals.empty() && m_timedReveals[static_cast<size_t>( y * m_cellCountX + x ) * MAX_PLAYER_COUNT + static_cast<size_t>( playerIndex )] != 0; }
+	Bool haveTimedRevealsChanged( Int playerIndex ) const { return ( m_timedRevealsChanged >> playerIndex & 1 ) != 0; }
+	void clearTimedRevealsChanged( Int playerIndex ) { m_timedRevealsChanged &= ~( static_cast<UnsignedInt64>( 1 ) << playerIndex ); }
 #endif
 	// TheSuperHackers @performance tedovichka 04/12/2026 A pair of projectiles of one team (not its own enemy) that both ignore
 	// the projectiles of their friends is not noted as a contact: their collision did nothing but mark them dirty again,
@@ -1536,6 +1612,8 @@ public:
 		Real howFar;
 		PlayerMaskType forWhom;
 		UnsignedInt data;
+		std::vector<UnsignedByte> cells;
+		Bool timed;
 	};
 	/// The shroud, threat and value of every cell (PartitionCell::friend_getState) and the queue of sightings to undo: a load
 	/// lets every object look again where it is, which changes both after the save put them back.
@@ -1592,6 +1670,7 @@ public:
 
 	// given a distance in world coords, return the number of cells needed to cover that distance (rounding up)
 	Int worldToCellDist(Real w);
+	static Int wholeCells(Real cells);
 
 	Object *getClosestObject(
 		const Object *obj,
@@ -1790,7 +1869,15 @@ inline void PartitionManager::worldToCell(Real wx, Real wy, Int *cx, Int *cy) co
 //-----------------------------------------------------------------------------
 inline Int PartitionManager::worldToCellDist(Real w)
 {
-	return REAL_TO_INT_CEIL(w  * m_cellSizeInv);
+	return wholeCells(w  * m_cellSizeInv);
+}
+
+//-----------------------------------------------------------------------------
+/// TheSuperHackers @feature tedovichka 29/12/2026 The macro makes 6 of 5.0, so a circle whose radius is a multiple of the cells is
+/// one cell wider, and so is such a map. The client of the rule BlockedSight has that mended, and must get the same cells.
+inline Int PartitionManager::wholeCells(Real cells)
+{
+	return GameRules::has(GameRules::BLOCKED_SIGHT) ? static_cast<Int>(ceilf(cells)) : REAL_TO_INT_CEIL(cells);
 }
 
 //-----------------------------------------------------------------------------

@@ -54,6 +54,9 @@
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/StealthUpdate.h"
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+#include "GameNetwork/AuthoritativeServer.h"
+#endif
 
 
 // GLOBALS ////////////////////////////////////////////////////////////////////////////////////////
@@ -951,6 +954,15 @@ void Radar::createPlayerEvent( Player *player, const Coord3D *world,
 	if( player == nullptr || world == nullptr )
 		return;
 
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	// Everybody sees this one on his radar, like the place of a new battle plan.
+	if( AuthoritativeServer::isRequested() )
+	{
+		AuthoritativeServer::recordRadarEvent( *player, *world, type );
+		return;
+	}
+#endif
+
 	// figure out the two colors we should use
 	Color c;
 	UnsignedByte r, g, b, a;
@@ -1146,6 +1158,15 @@ void Radar::tryInfiltrationEvent( const Object *obj )
 	{
 		return;
 	}
+
+#ifdef RTS_HAS_AUTHORITATIVE_SERVER
+	// TheSuperHackers @bugfix tedovichka 30/12/2026 The server has no local player: the client of the owner warns him.
+	if( AuthoritativeServer::isRequested() )
+	{
+		AuthoritativeServer::recordNotice( *obj, NOTICE_INFILTRATION, "" );
+		return;
+	}
+#endif
 
 	Player *player = rts::getObservedOrLocalPlayer();
 

@@ -66,6 +66,7 @@ public:
 
 	virtual void setModelName(AsciiString name, Color color, ShadowType t) override;
 	virtual void setAnimNames(AsciiString initial, AsciiString flying, AsciiString finalAnim, const FXList* finalFX) override;
+	virtual UnsignedInt getLookKey() const override { return m_lookKey; }
 
 	virtual DebrisDrawInterface* getDebrisDrawInterface() override { return this; }
 	virtual const DebrisDrawInterface* getDebrisDrawInterface() const override { return this; }
@@ -81,11 +82,14 @@ private:
 		STATECOUNT
 	};
 
+	void updateLookKey();
+
 	AsciiString								m_modelName;
 	Color											m_modelColor;
 	AsciiString								m_animInitial;
 	AsciiString								m_animFlying;
 	AsciiString								m_animFinal;
+	UnsignedInt								m_lookKey;												///< Of the names, kept because threads ask for it
 	RenderObjClass*						m_renderObject;										///< W3D Render object for this drawable
 	HAnimClass*								m_anims[STATECOUNT];
 	const FXList*							m_fxFinal;

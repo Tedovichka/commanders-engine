@@ -209,6 +209,19 @@ public:
 
 	UnsignedInt getElapsedFrames() const;
 
+	/// TheSuperHackers @feature tedovichka 29/12/2026 The picture of the flipbook of the template (FlipbookGrid) that the particle
+	/// shows, counted row by row from the top left, the one it turns into, and how far it has turned, 0 to 1.
+	struct FlipbookMoment
+	{
+		UnsignedByte frame;
+		UnsignedByte next;
+		Real turned;
+	};
+	FlipbookMoment getFlipbookMoment() const;
+	Bool isFlipbookMirrored() const { return m_flipbookMirrored; }
+	/// Set by the renderer in each frame: the side of the screen the sun stands on (FlipbookSunSide).
+	static void noteSunOnRight( Bool onRight ) { s_sunOnRight = onRight; }
+
 protected:
 
 	// snapshot methods
@@ -245,6 +258,10 @@ protected:
 
 
 	Bool							m_isCulled;														///< status of particle relative to screen bounds
+	UnsignedByte			m_flipbookVariant;										///< the run of pictures it plays (FlipbookVariants); not saved
+	UnsignedByte			m_flipbookStart;											///< the picture of the run it starts on; not saved
+	Bool							m_flipbookMirrored;										///< drawn flipped left to right; not saved
+	static Bool				s_sunOnRight;
 	Bool							m_xferSystemUnderControl;							///< union tag to signal which field is active for systemUnderControl
 
 public:
@@ -586,6 +603,27 @@ public:
 	ParticleSystem *createSlaveSystem( Bool createSlaves = TRUE ) const ;					///< if returns non-null, it is a slave system for use
 
 	const FieldParse *getFieldParse() const { return m_fieldParseTable; }	///< Parsing from INI access
+
+	// TheSuperHackers @feature tedovichka 29/12/2026 Fields of the particle systems of Zero Hour Reforged.
+	// FlipbookGrid = 8: the texture is a square of 8 by 8 pictures (2, 4, 8 or 16 a side), row by row from the top left, and
+	// each particle plays them over its life; FlipbookRate plays them in a loop, that many a second. FlipbookVariants cuts
+	// them into equal runs of which each particle plays one. FlipbookRandomStart starts on any picture. FlipbookMirror draws
+	// half of the particles flipped left to right; FlipbookSunSide flips those born while the sun is on the right, as the
+	// pictures are lit from the left. GroundCollision: the particles bounce off the terrain, GroundBounce of the speed into it
+	// and GroundFriction of the speed along it are left.
+	UnsignedInt getFlipbookGridLog2() const { return m_flipbookGridLog2; }
+	UnsignedInt getFlipbookVariants() const { return m_flipbookVariants; }
+	Real getFlipbookRate() const { return m_flipbookRate; }
+	Bool isFlipbookRandomStart() const { return m_flipbookRandomStart; }
+	Bool isFlipbookMirror() const { return m_flipbookMirror; }
+	Bool isFlipbookSunSide() const { return m_flipbookSunSide; }
+	/// The pictures in one run.
+	UnsignedInt getFlipbookRun() const;
+	Bool isGroundCollision() const { return m_groundCollision; }
+	Real getGroundBounce() const { return m_groundBounce; }
+	Real getGroundFriction() const { return m_groundFriction; }
+
+	static void parseFlipbookGrid( INI* ini, void *instance, void *store, const void* /*userData*/ );
 	static void parseRGBColorKeyframe( INI* ini, void *instance, void *store, const void* /*userData*/ );
 	static void parseRandomKeyframe( INI* ini, void *instance, void *store, const void* /*userData*/ );
 	static void parseRandomRGBColor( INI* ini, void *instance, void *store, const void* /*userData*/ );
@@ -608,6 +646,16 @@ protected:
 
 	// This has to be mutable because of the delayed initialization thing in createSlaveSystem
 	mutable const ParticleSystemTemplate *m_slaveTemplate;		///< if non-null, use this to create a slave system
+
+	UnsignedByte							m_flipbookGridLog2;							///< log2 of the pictures a side, 0 for a plain texture
+	UnsignedByte							m_flipbookVariants;
+	Bool											m_flipbookRandomStart;
+	Bool											m_flipbookMirror;
+	Bool											m_flipbookSunSide;
+	Bool											m_groundCollision;
+	Real											m_flipbookRate;
+	Real											m_groundBounce;
+	Real											m_groundFriction;
 
 	// template attribute data inherited from ParticleSystemInfo class
 };
@@ -715,6 +763,19 @@ public:
 
 	UnsignedInt getStartFrame() { return m_startTimestamp; }	///< return frame when this system was created
 	Bool isDestroyed() const { return m_isDestroyed; }
+	Bool isStopped() const { return m_isStopped; }
+
+	// What the game logic set on a system that is only replicated (ParticleSystemManager::createLogicParticleSystem).
+	UnsignedInt friend_getDelayLeft() const { return m_delayLeft; }
+	UnsignedInt friend_getSystemLifetime() const { return m_systemLifetimeLeft; }
+	Bool friend_hasOwnSystemLifetime() const { return m_systemLifetimeLeft != m_template->m_systemLifetime; }
+	const Matrix3D& friend_getLocalTransform() const { return m_localTransform; }
+	const GameClientRandomVariable& friend_getParticleLifetime() const { return m_lifetime; }
+	Bool friend_hasOwnParticleLifetime() const
+	{
+		return m_lifetime.getMinimumValue() != m_template->m_lifetime.getMinimumValue()
+			|| m_lifetime.getMaximumValue() != m_template->m_lifetime.getMaximumValue();
+	}
 
 	void setSaveable( Bool b );
 	Bool isSaveable() const { return m_isSaveable; }
@@ -727,7 +788,7 @@ public:
 	static ParticleInfo mergeRelatedParticleSystems( ParticleSystem *masterParticleSystem, ParticleSystem *slaveParticleSystem, Bool slaveNeedsFullPromotion);
 
 	/// @todo Const this (MSB)
-	const ParticleSystemTemplate *getTemplate() { return m_template; }	///< get the template used to create this system
+	const ParticleSystemTemplate *getTemplate() const { return m_template; }	///< get the template used to create this system
 
 	// @todo Const this jkmcd
 	Particle *getFirstParticle() { return m_systemParticlesHead; }
@@ -743,6 +804,7 @@ public:
 	// Access to dynamically changing part of a particle system.
 	void setEmissionVolumeSphereRadius( Real newRadius ) { if (m_emissionVolumeType == SPHERE) m_emissionVolume.sphere.radius = newRadius; }
 	void setEmissionVolumeCylinderRadius( Real newRadius ) { if (m_emissionVolumeType == CYLINDER) m_emissionVolume.cylinder.radius = newRadius; }
+	void setEmissionVolumeBox( const Coord3D& halfSize ) { m_emissionVolumeType = BOX; m_emissionVolume.box.halfSize = halfSize; }
 	EmissionVolumeType getEmisionVolumeType() const { return m_emissionVolumeType; }
 	ParticlePriorityType getPriority() const { return m_priority; }
 
@@ -893,6 +955,10 @@ public:
 		if attachTo is not null, attach the particle system to the given object.
 		return the particle system's ID, NOT its pointer.
 	*/
+	/// TheSuperHackers @bugfix tedovichka 29/12/2026 A particle system that the game logic makes itself, not through an
+	/// FXList: on the server, which shows none, it is made for its clients only (TheLogicParticleRecorder).
+	ParticleSystem *createLogicParticleSystem( const ParticleSystemTemplate *sysTemplate );
+
 	ParticleSystemID createAttachedParticleSystemID( const ParticleSystemTemplate *sysTemplate,
 																				Object* attachTo,
 																				Bool createSlaves = TRUE );
@@ -1020,11 +1086,20 @@ protected:
 /// The particle system manager singleton
 extern ParticleSystemManager *TheParticleSystemManager;
 
+/// Whether the particle systems of the game logic are for the players of a server: each sees those that are in sight
+/// for it, so the logic makes them whatever the local player sees.
+extern Bool AreLogicParticlesReplicated();
+
 #ifdef RTS_HAS_AUTHORITATIVE_SERVER
 /// TheSuperHackers @feature tedovichka 01/11/2026 The authoritative server records the particle systems that the
 /// game logic attaches to objects, like the exhaust trail of a missile, so that the clients show them too.
 typedef void (*AttachedParticleRecorder)( const ParticleSystemTemplate *tmpl, const Object *object );
 extern AttachedParticleRecorder TheAttachedParticleRecorder;
+
+/// TheSuperHackers @bugfix tedovichka 29/12/2026 The server also records the particle systems that the game logic makes
+/// and places itself, like the sparks of an EMP or the trail of a piece of debris.
+typedef void (*LogicParticleRecorder)( ParticleSystem &system );
+extern LogicParticleRecorder TheLogicParticleRecorder;
 #endif
 
 class DebugDisplayInterface;
